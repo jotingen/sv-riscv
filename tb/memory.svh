@@ -90,5 +90,13 @@ class memory;
       end
       return {memory[addr[31:1]+'d1][15:0], memory[addr[31:1]][15:0]};
    endfunction
+
+   function automatic void memory_write(logic [31:0] addr, logic [31:0] data);
+      memory[addr[31:1]+'d1][15:0] = data[31:16];
+      memory[addr[31:1]][15:0] = data[15:0];
+      $display("%0t [MEM] Write - Addr:%08x Data:%08x", $time, addr + 'd2,
+               {memory[addr[31:1]+'d1][15:0], memory[addr[31:1]][15:0]});
+   endfunction
+
 endclass
 

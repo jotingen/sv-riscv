@@ -724,7 +724,7 @@ class instruction;
       end
 
 
-      return;
+      return "ERROR";
 
    endfunction
 

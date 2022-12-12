@@ -13,6 +13,18 @@
 			}
 		},
 		{
+			"label": "Rvfi Monitor",
+			"type": "shell",
+			"options": {
+				"cwd": "${workspaceFolder}\\submodules\\riscv-formal\\monitor"
+			},
+			"command": "python generate.py -i rv32imc -c 3 -a -p riscv_rvfimon > ..\\..\\..\\tb\\riscv_rvfimon.v",
+			"group": "build",
+			"presentation": {
+				"reveal": "always",
+			}
+		},
+		{
 			"label": "Compile",
 			"type": "shell",
 			"dependsOn": "Setup",
@@ -31,7 +43,7 @@
 		{
 			"label": "Build",
 			"type": "shell",
-			"dependsOn": "Compile",
+			"dependsOn": ["Rvfi Monitor", "Compile"],
 			"options": {
 				"cwd": "${workspaceFolder}\\sim"
 			},

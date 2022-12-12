@@ -1,6 +1,6 @@
 package riscv_pkg;
 
-   parameter REGISTER_PORTS = 2;
+   parameter REGISTER_PORTS = 3;
 
    typedef struct packed {
       logic [31:2] base;

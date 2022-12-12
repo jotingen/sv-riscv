@@ -1,31 +1,31 @@
 // DO NOT EDIT -- auto-generated from riscv-formal/monitor/generate.py
 //
-// Command line options: -i rv32imc -c 2 -a -p riscv_rvfimon
+// Command line options: -i rv32imc -c 3 -a -p riscv_rvfimon
 
 module riscv_rvfimon (
   input clock,
   input reset,
-  input [1:0] rvfi_valid,
-  input [127:0] rvfi_order,
-  input [63:0] rvfi_insn,
-  input [1:0] rvfi_trap,
-  input [1:0] rvfi_halt,
-  input [1:0] rvfi_intr,
-  input [3:0] rvfi_mode,
-  input [9:0] rvfi_rs1_addr,
-  input [9:0] rvfi_rs2_addr,
-  input [63:0] rvfi_rs1_rdata,
-  input [63:0] rvfi_rs2_rdata,
-  input [9:0] rvfi_rd_addr,
-  input [63:0] rvfi_rd_wdata,
-  input [63:0] rvfi_pc_rdata,
-  input [63:0] rvfi_pc_wdata,
-  input [63:0] rvfi_mem_addr,
-  input [7:0] rvfi_mem_rmask,
-  input [7:0] rvfi_mem_wmask,
-  input [63:0] rvfi_mem_rdata,
-  input [63:0] rvfi_mem_wdata,
-  input [1:0] rvfi_mem_extamo,
+  input [2:0] rvfi_valid,
+  input [191:0] rvfi_order,
+  input [95:0] rvfi_insn,
+  input [2:0] rvfi_trap,
+  input [2:0] rvfi_halt,
+  input [2:0] rvfi_intr,
+  input [5:0] rvfi_mode,
+  input [14:0] rvfi_rs1_addr,
+  input [14:0] rvfi_rs2_addr,
+  input [95:0] rvfi_rs1_rdata,
+  input [95:0] rvfi_rs2_rdata,
+  input [14:0] rvfi_rd_addr,
+  input [95:0] rvfi_rd_wdata,
+  input [95:0] rvfi_pc_rdata,
+  input [95:0] rvfi_pc_wdata,
+  input [95:0] rvfi_mem_addr,
+  input [11:0] rvfi_mem_rmask,
+  input [11:0] rvfi_mem_wmask,
+  input [95:0] rvfi_mem_rdata,
+  input [95:0] rvfi_mem_wdata,
+  input [2:0] rvfi_mem_extamo,
   output reg [15:0] errcode
 );
   wire ch0_rvfi_valid = rvfi_valid[0];
@@ -330,6 +330,157 @@ module riscv_rvfimon (
     end
   end
 
+  wire ch2_rvfi_valid = rvfi_valid[2];
+  wire [63:0] ch2_rvfi_order = rvfi_order[191:128];
+  wire [31:0] ch2_rvfi_insn = rvfi_insn[95:64];
+  wire ch2_rvfi_trap = rvfi_trap[2];
+  wire ch2_rvfi_halt = rvfi_halt[2];
+  wire ch2_rvfi_intr = rvfi_intr[2];
+  wire [4:0] ch2_rvfi_rs1_addr = rvfi_rs1_addr[14:10];
+  wire [4:0] ch2_rvfi_rs2_addr = rvfi_rs2_addr[14:10];
+  wire [31:0] ch2_rvfi_rs1_rdata = rvfi_rs1_rdata[95:64];
+  wire [31:0] ch2_rvfi_rs2_rdata = rvfi_rs2_rdata[95:64];
+  wire [4:0] ch2_rvfi_rd_addr = rvfi_rd_addr[14:10];
+  wire [31:0] ch2_rvfi_rd_wdata = rvfi_rd_wdata[95:64];
+  wire [31:0] ch2_rvfi_pc_rdata = rvfi_pc_rdata[95:64];
+  wire [31:0] ch2_rvfi_pc_wdata = rvfi_pc_wdata[95:64];
+  wire [31:0] ch2_rvfi_mem_addr = rvfi_mem_addr[95:64];
+  wire [3:0] ch2_rvfi_mem_rmask = rvfi_mem_rmask[11:8];
+  wire [3:0] ch2_rvfi_mem_wmask = rvfi_mem_wmask[11:8];
+  wire [31:0] ch2_rvfi_mem_rdata = rvfi_mem_rdata[95:64];
+  wire [31:0] ch2_rvfi_mem_wdata = rvfi_mem_wdata[95:64];
+  wire ch2_rvfi_mem_extamo = rvfi_mem_extamo[2];
+
+  wire ch2_spec_valid;
+  wire ch2_spec_trap;
+  wire [4:0] ch2_spec_rs1_addr;
+  wire [4:0] ch2_spec_rs2_addr;
+  wire [4:0] ch2_spec_rd_addr;
+  wire [31:0] ch2_spec_rd_wdata;
+  wire [31:0] ch2_spec_pc_wdata;
+  wire [31:0] ch2_spec_mem_addr;
+  wire [3:0] ch2_spec_mem_rmask;
+  wire [3:0] ch2_spec_mem_wmask;
+  wire [31:0] ch2_spec_mem_wdata;
+
+  riscv_rvfimon_isa_spec ch2_isa_spec (
+    .rvfi_valid(ch2_rvfi_valid),
+    .rvfi_insn(ch2_rvfi_insn),
+    .rvfi_pc_rdata(ch2_rvfi_pc_rdata),
+    .rvfi_rs1_rdata(ch2_rvfi_rs1_rdata),
+    .rvfi_rs2_rdata(ch2_rvfi_rs2_rdata),
+    .rvfi_mem_rdata(ch2_rvfi_mem_rdata),
+    .spec_valid(ch2_spec_valid),
+    .spec_trap(ch2_spec_trap),
+    .spec_rs1_addr(ch2_spec_rs1_addr),
+    .spec_rs2_addr(ch2_spec_rs2_addr),
+    .spec_rd_addr(ch2_spec_rd_addr),
+    .spec_rd_wdata(ch2_spec_rd_wdata),
+    .spec_pc_wdata(ch2_spec_pc_wdata),
+    .spec_mem_addr(ch2_spec_mem_addr),
+    .spec_mem_rmask(ch2_spec_mem_rmask),
+    .spec_mem_wmask(ch2_spec_mem_wmask),
+    .spec_mem_wdata(ch2_spec_mem_wdata)
+  );
+
+  reg [15:0] ch2_errcode;
+
+  task ch2_handle_error;
+    input [15:0] code;
+    input [511:0] msg;
+    begin
+      $display("-------- RVFI Monitor error %0d in channel 2: %m at time %0t --------", code, $time);
+      $display("Error message: %0s", msg);
+      $display("rvfi_valid = %x", ch2_rvfi_valid);
+      $display("rvfi_order = %x", ch2_rvfi_order);
+      $display("rvfi_insn = %x", ch2_rvfi_insn);
+      $display("rvfi_trap = %x", ch2_rvfi_trap);
+      $display("rvfi_halt = %x", ch2_rvfi_halt);
+      $display("rvfi_intr = %x", ch2_rvfi_intr);
+      $display("rvfi_rs1_addr = %x", ch2_rvfi_rs1_addr);
+      $display("rvfi_rs2_addr = %x", ch2_rvfi_rs2_addr);
+      $display("rvfi_rs1_rdata = %x", ch2_rvfi_rs1_rdata);
+      $display("rvfi_rs2_rdata = %x", ch2_rvfi_rs2_rdata);
+      $display("rvfi_rd_addr = %x", ch2_rvfi_rd_addr);
+      $display("rvfi_rd_wdata = %x", ch2_rvfi_rd_wdata);
+      $display("rvfi_pc_rdata = %x", ch2_rvfi_pc_rdata);
+      $display("rvfi_pc_wdata = %x", ch2_rvfi_pc_wdata);
+      $display("rvfi_mem_addr = %x", ch2_rvfi_mem_addr);
+      $display("rvfi_mem_rmask = %x", ch2_rvfi_mem_rmask);
+      $display("rvfi_mem_wmask = %x", ch2_rvfi_mem_wmask);
+      $display("rvfi_mem_rdata = %x", ch2_rvfi_mem_rdata);
+      $display("rvfi_mem_wdata = %x", ch2_rvfi_mem_wdata);
+      $display("spec_valid = %x", ch2_spec_valid);
+      $display("spec_trap = %x", ch2_spec_trap);
+      $display("spec_rs1_addr = %x", ch2_spec_rs1_addr);
+      $display("spec_rs2_addr = %x", ch2_spec_rs2_addr);
+      $display("spec_rd_addr = %x", ch2_spec_rd_addr);
+      $display("spec_rd_wdata = %x", ch2_spec_rd_wdata);
+      $display("spec_pc_wdata = %x", ch2_spec_pc_wdata);
+      $display("spec_mem_addr = %x", ch2_spec_mem_addr);
+      $display("spec_mem_rmask = %x", ch2_spec_mem_rmask);
+      $display("spec_mem_wmask = %x", ch2_spec_mem_wmask);
+      $display("spec_mem_wdata = %x", ch2_spec_mem_wdata);
+      ch2_errcode <= code;
+    end
+  endtask
+
+  always @(posedge clock) begin
+    ch2_errcode <= 0;
+    if (!reset && ch2_rvfi_valid) begin
+      if (ch2_spec_valid) begin
+        if (ch2_rvfi_trap != ch2_spec_trap) begin
+          ch2_handle_error(301, "mismatch in trap");
+        end
+        if (ch2_rvfi_rs1_addr != ch2_spec_rs1_addr && ch2_spec_rs1_addr != 0) begin
+          ch2_handle_error(302, "mismatch in rs1_addr");
+        end
+        if (ch2_rvfi_rs2_addr != ch2_spec_rs2_addr && ch2_spec_rs2_addr != 0) begin
+          ch2_handle_error(303, "mismatch in rs2_addr");
+        end
+        if (ch2_rvfi_rd_addr != ch2_spec_rd_addr) begin
+          ch2_handle_error(304, "mismatch in rd_addr");
+        end
+        if (ch2_rvfi_rd_wdata != ch2_spec_rd_wdata) begin
+          ch2_handle_error(305, "mismatch in rd_wdata");
+        end
+        if (ch2_rvfi_pc_wdata != ch2_spec_pc_wdata) begin
+          ch2_handle_error(306, "mismatch in pc_wdata");
+        end
+        if (ch2_rvfi_mem_wmask != ch2_spec_mem_wmask) begin
+          ch2_handle_error(308, "mismatch in mem_wmask");
+        end
+        if (!ch2_rvfi_mem_rmask[0] && ch2_spec_mem_rmask[0]) begin
+          ch2_handle_error(310, "mismatch in mem_rmask[0]");
+        end
+        if (ch2_rvfi_mem_wmask[0] && ch2_rvfi_mem_wdata[7:0] != ch2_spec_mem_wdata[7:0]) begin
+          ch2_handle_error(320, "mismatch in mem_wdata[7:0]");
+        end
+        if (!ch2_rvfi_mem_rmask[1] && ch2_spec_mem_rmask[1]) begin
+          ch2_handle_error(311, "mismatch in mem_rmask[1]");
+        end
+        if (ch2_rvfi_mem_wmask[1] && ch2_rvfi_mem_wdata[15:8] != ch2_spec_mem_wdata[15:8]) begin
+          ch2_handle_error(321, "mismatch in mem_wdata[15:8]");
+        end
+        if (!ch2_rvfi_mem_rmask[2] && ch2_spec_mem_rmask[2]) begin
+          ch2_handle_error(312, "mismatch in mem_rmask[2]");
+        end
+        if (ch2_rvfi_mem_wmask[2] && ch2_rvfi_mem_wdata[23:16] != ch2_spec_mem_wdata[23:16]) begin
+          ch2_handle_error(322, "mismatch in mem_wdata[23:16]");
+        end
+        if (!ch2_rvfi_mem_rmask[3] && ch2_spec_mem_rmask[3]) begin
+          ch2_handle_error(313, "mismatch in mem_rmask[3]");
+        end
+        if (ch2_rvfi_mem_wmask[3] && ch2_rvfi_mem_wdata[31:24] != ch2_spec_mem_wdata[31:24]) begin
+          ch2_handle_error(323, "mismatch in mem_wdata[31:24]");
+        end
+        if (ch2_rvfi_mem_addr != ch2_spec_mem_addr && (ch2_rvfi_mem_wmask || ch2_rvfi_mem_rmask)) begin
+          ch2_handle_error(307, "mismatch in mem_addr");
+        end
+      end
+    end
+  end
+
   wire rob_i0_valid;
   wire [63:0] rob_i0_order;
   wire [176:0] rob_i0_data;
@@ -418,6 +569,50 @@ module riscv_rvfimon (
   wire [0:0] ro1_rvfi_trap = rob_o1_data[176:176];
   assign rob_i1_data[176:176] = ch1_rvfi_trap;
 
+  wire rob_i2_valid;
+  wire [63:0] rob_i2_order;
+  wire [176:0] rob_i2_data;
+
+  wire rob_o2_valid;
+  wire [63:0] rob_o2_order;
+  wire [176:0] rob_o2_data;
+
+  wire ro2_rvfi_valid = rob_o2_valid;
+  assign rob_i2_valid = ch2_rvfi_valid;
+
+  wire [63:0] ro2_rvfi_order = rob_o2_order;
+  assign rob_i2_order = ch2_rvfi_order;
+
+  wire [4:0] ro2_rvfi_rs1_addr = rob_o2_data[4:0];
+  assign rob_i2_data[4:0] = ch2_rvfi_rs1_addr;
+
+  wire [4:0] ro2_rvfi_rs2_addr = rob_o2_data[9:5];
+  assign rob_i2_data[9:5] = ch2_rvfi_rs2_addr;
+
+  wire [4:0] ro2_rvfi_rd_addr = rob_o2_data[14:10];
+  assign rob_i2_data[14:10] = ch2_rvfi_rd_addr;
+
+  wire [31:0] ro2_rvfi_rs1_rdata = rob_o2_data[46:15];
+  assign rob_i2_data[46:15] = ch2_rvfi_rs1_rdata;
+
+  wire [31:0] ro2_rvfi_rs2_rdata = rob_o2_data[78:47];
+  assign rob_i2_data[78:47] = ch2_rvfi_rs2_rdata;
+
+  wire [31:0] ro2_rvfi_rd_wdata = rob_o2_data[110:79];
+  assign rob_i2_data[110:79] = ch2_rvfi_rd_wdata;
+
+  wire [31:0] ro2_rvfi_pc_rdata = rob_o2_data[142:111];
+  assign rob_i2_data[142:111] = ch2_rvfi_pc_rdata;
+
+  wire [31:0] ro2_rvfi_pc_wdata = rob_o2_data[174:143];
+  assign rob_i2_data[174:143] = ch2_rvfi_pc_wdata;
+
+  wire [0:0] ro2_rvfi_intr = rob_o2_data[175:175];
+  assign rob_i2_data[175:175] = ch2_rvfi_intr;
+
+  wire [0:0] ro2_rvfi_trap = rob_o2_data[176:176];
+  assign rob_i2_data[176:176] = ch2_rvfi_trap;
+
   wire [15:0] rob_errcode;
 
   riscv_rvfimon_rob rob (
@@ -435,6 +630,12 @@ module riscv_rvfimon (
     .o1_valid(rob_o1_valid),
     .o1_order(rob_o1_order),
     .o1_data(rob_o1_data),
+    .i2_valid(rob_i2_valid),
+    .i2_order(rob_i2_order),
+    .i2_data(rob_i2_data),
+    .o2_valid(rob_o2_valid),
+    .o2_order(rob_o2_order),
+    .o2_data(rob_o2_data),
     .errcode(rob_errcode)
   );
 
@@ -526,9 +727,56 @@ module riscv_rvfimon (
     end
   end
 
+  reg shadow2_pc_valid;
+  reg shadow2_pc_trap;
+  reg [31:0] shadow2_pc_rdata;
+
+  reg [15:0] ro2_errcode_p;
+
+  task ro2_handle_error_p;
+    input [15:0] code;
+    input [511:0] msg;
+    begin
+      $display("-------- RVFI Monitor error %0d in reordered channel 2: %m at time %0t --------", code, $time);
+      $display("Error message: %0s", msg);
+      $display("rvfi_valid = %x", ro2_rvfi_valid);
+      $display("rvfi_order = %x", ro2_rvfi_order);
+      $display("rvfi_rs1_addr = %x", ro2_rvfi_rs1_addr);
+      $display("rvfi_rs2_addr = %x", ro2_rvfi_rs2_addr);
+      $display("rvfi_rs1_rdata = %x", ro2_rvfi_rs1_rdata);
+      $display("rvfi_rs2_rdata = %x", ro2_rvfi_rs2_rdata);
+      $display("rvfi_rd_addr = %x", ro2_rvfi_rd_addr);
+      $display("rvfi_rd_wdata = %x", ro2_rvfi_rd_wdata);
+      $display("rvfi_pc_rdata = %x", ro2_rvfi_pc_rdata);
+      $display("rvfi_pc_wdata = %x", ro2_rvfi_pc_wdata);
+      $display("rvfi_intr = %x", ro2_rvfi_intr);
+      $display("rvfi_trap = %x", ro2_rvfi_trap);
+      $display("shadow_pc_valid = %x", shadow2_pc_valid);
+      $display("shadow_pc_rdata = %x", shadow2_pc_rdata);
+      ro2_errcode_p <= code;
+    end
+  endtask
+
+  always @* begin
+    shadow2_pc_valid = shadow_pc_valid;
+    shadow2_pc_trap = shadow_pc_trap;
+    shadow2_pc_rdata = shadow_pc;
+    if (!reset && ro0_rvfi_valid) begin
+      shadow2_pc_valid = !ro2_rvfi_trap;
+      shadow2_pc_trap = ro2_rvfi_trap;
+      shadow2_pc_rdata = ro0_rvfi_pc_wdata;
+    end
+    if (!reset && ro1_rvfi_valid) begin
+      shadow2_pc_valid = !ro2_rvfi_trap;
+      shadow2_pc_trap = ro2_rvfi_trap;
+      shadow2_pc_rdata = ro1_rvfi_pc_wdata;
+    end
+  end
+
   always @(posedge clock) begin
     ro0_errcode_p <= 0;
     ro1_errcode_p <= 0;
+    ro2_errcode_p <= 0;
     if (reset) begin
       shadow_pc_valid <= 0;
       shadow_pc_trap <= 0;
@@ -554,6 +802,17 @@ module riscv_rvfimon (
       shadow_pc_valid <= !ro1_rvfi_trap;
       shadow_pc_trap <= ro1_rvfi_trap;
       shadow_pc <= ro1_rvfi_pc_wdata;
+    end
+    if (!reset && ro2_rvfi_valid) begin
+      if (shadow2_pc_valid && shadow2_pc_rdata != ro2_rvfi_pc_rdata && !ro2_rvfi_intr) begin
+        ro2_handle_error_p(330, "mismatch with shadow pc");
+      end
+      if (shadow2_pc_valid && shadow2_pc_trap && !ro2_rvfi_intr) begin
+        ro2_handle_error_p(333, "expected intr after trap");
+      end
+      shadow_pc_valid <= !ro2_rvfi_trap;
+      shadow_pc_trap <= ro2_rvfi_trap;
+      shadow_pc <= ro2_rvfi_pc_wdata;
     end
   end
 
@@ -670,9 +929,77 @@ module riscv_rvfimon (
     end
   end
 
+  reg shadow2_rs1_valid;
+  reg shadow2_rs2_valid;
+  reg [31:0] shadow2_rs1_rdata;
+  reg [31:0] shadow2_rs2_rdata;
+
+  reg [15:0] ro2_errcode_r;
+
+  task ro2_handle_error_r;
+    input [15:0] code;
+    input [511:0] msg;
+    begin
+      $display("-------- RVFI Monitor error %0d in reordered channel 2: %m at time %0t --------", code, $time);
+      $display("Error message: %0s", msg);
+      $display("rvfi_valid = %x", ro2_rvfi_valid);
+      $display("rvfi_order = %x", ro2_rvfi_order);
+      $display("rvfi_rs1_addr = %x", ro2_rvfi_rs1_addr);
+      $display("rvfi_rs2_addr = %x", ro2_rvfi_rs2_addr);
+      $display("rvfi_rs1_rdata = %x", ro2_rvfi_rs1_rdata);
+      $display("rvfi_rs2_rdata = %x", ro2_rvfi_rs2_rdata);
+      $display("rvfi_rd_addr = %x", ro2_rvfi_rd_addr);
+      $display("rvfi_rd_wdata = %x", ro2_rvfi_rd_wdata);
+      $display("rvfi_pc_rdata = %x", ro2_rvfi_pc_rdata);
+      $display("rvfi_pc_wdata = %x", ro2_rvfi_pc_wdata);
+      $display("rvfi_intr = %x", ro2_rvfi_intr);
+      $display("rvfi_trap = %x", ro2_rvfi_trap);
+      $display("shadow_rs1_valid = %x", shadow2_rs1_valid);
+      $display("shadow_rs1_rdata = %x", shadow2_rs1_rdata);
+      $display("shadow_rs2_valid = %x", shadow2_rs2_valid);
+      $display("shadow_rs2_rdata = %x", shadow2_rs2_rdata);
+      ro2_errcode_r <= code;
+    end
+  endtask
+
+  always @* begin
+    shadow2_rs1_valid = 0;
+    shadow2_rs1_rdata = 0;
+    if (!reset && ro2_rvfi_valid) begin
+      shadow2_rs1_valid = shadow_xregs_valid[ro2_rvfi_rs1_addr];
+      shadow2_rs1_rdata = shadow_xregs[ro2_rvfi_rs1_addr];
+      if (ro0_rvfi_valid && ro0_rvfi_rd_addr == ro2_rvfi_rs1_addr) begin
+        shadow2_rs1_valid = 1;
+        shadow2_rs1_rdata = ro0_rvfi_rd_wdata;
+      end
+      if (ro1_rvfi_valid && ro1_rvfi_rd_addr == ro2_rvfi_rs1_addr) begin
+        shadow2_rs1_valid = 1;
+        shadow2_rs1_rdata = ro1_rvfi_rd_wdata;
+      end
+    end
+  end
+
+  always @* begin
+    shadow2_rs2_valid = 0;
+    shadow2_rs2_rdata = 0;
+    if (!reset && ro2_rvfi_valid) begin
+      shadow2_rs2_valid = shadow_xregs_valid[ro2_rvfi_rs2_addr];
+      shadow2_rs2_rdata = shadow_xregs[ro2_rvfi_rs2_addr];
+      if (ro0_rvfi_valid && ro0_rvfi_rd_addr == ro2_rvfi_rs2_addr) begin
+        shadow2_rs2_valid = 1;
+        shadow2_rs2_rdata = ro0_rvfi_rd_wdata;
+      end
+      if (ro1_rvfi_valid && ro1_rvfi_rd_addr == ro2_rvfi_rs2_addr) begin
+        shadow2_rs2_valid = 1;
+        shadow2_rs2_rdata = ro1_rvfi_rd_wdata;
+      end
+    end
+  end
+
   always @(posedge clock) begin
     ro0_errcode_r <= 0;
     ro1_errcode_r <= 0;
+    ro2_errcode_r <= 0;
     if (reset) begin
       shadow_xregs_valid <= 1;
       shadow_xregs[0] <= 0;
@@ -697,6 +1024,16 @@ module riscv_rvfimon (
       shadow_xregs_valid[ro1_rvfi_rd_addr] <= 1;
       shadow_xregs[ro1_rvfi_rd_addr] <= ro1_rvfi_rd_wdata;
     end
+    if (!reset && ro2_rvfi_valid) begin
+      if (shadow2_rs1_valid && shadow2_rs1_rdata != ro2_rvfi_rs1_rdata) begin
+        ro2_handle_error_r(331, "mismatch with shadow rs1");
+      end
+      if (shadow2_rs2_valid && shadow2_rs2_rdata != ro2_rvfi_rs2_rdata) begin
+        ro2_handle_error_r(332, "mismatch with shadow rs2");
+      end
+      shadow_xregs_valid[ro2_rvfi_rd_addr] <= 1;
+      shadow_xregs[ro2_rvfi_rd_addr] <= ro2_rvfi_rd_wdata;
+    end
   end
 
   always @(posedge clock) begin
@@ -704,11 +1041,14 @@ module riscv_rvfimon (
     if (!reset) begin
       if (ch0_errcode) errcode <= ch0_errcode;
       if (ch1_errcode) errcode <= ch1_errcode;
+      if (ch2_errcode) errcode <= ch2_errcode;
       if (rob_errcode) errcode <= rob_errcode;
       if (ro0_errcode_p) errcode <= ro0_errcode_p;
       if (ro1_errcode_p) errcode <= ro1_errcode_p;
+      if (ro2_errcode_p) errcode <= ro2_errcode_p;
       if (ro0_errcode_r) errcode <= ro0_errcode_r;
       if (ro1_errcode_r) errcode <= ro1_errcode_r;
+      if (ro2_errcode_r) errcode <= ro2_errcode_r;
     end
   end
 endmodule
@@ -728,6 +1068,12 @@ module riscv_rvfimon_rob (
     output reg o1_valid,
     output reg [63:0] o1_order,
     output reg [176:0] o1_data,
+    input i2_valid,
+    input [63:0] i2_order,
+    input [176:0] i2_data,
+    output reg o2_valid,
+    output reg [63:0] o2_order,
+    output reg [176:0] o2_data,
   output reg [15:0] errcode
 );
   reg [240:0] buffer [0:255];
@@ -738,6 +1084,7 @@ module riscv_rvfimon_rob (
   always @(posedge clock) begin
     o0_valid <= 0;
     o1_valid <= 0;
+    o2_valid <= 0;
     errcode <= 0;
     continue_flag = 1;
     if (reset) begin
@@ -756,6 +1103,12 @@ module riscv_rvfimon_rob (
         buffer[i1_order[7:0]] <= {i1_data, i1_order};
         valid[i1_order[7:0]] <= 1;
       end
+      if (i2_valid) begin
+        if (valid[i2_order[7:0]])
+          errcode <= 60000 + i2_order[7:0];
+        buffer[i2_order[7:0]] <= {i2_data, i2_order};
+        valid[i2_order[7:0]] <= 1;
+      end
       if (continue_flag && valid[cursor[7:0]]) begin
         if (buffer[cursor[7:0]][63:0] != cursor)
           errcode <= 61000 + cursor[7:0];
@@ -773,6 +1126,17 @@ module riscv_rvfimon_rob (
         o1_valid <= 1;
         o1_order <= buffer[cursor[7:0]][63:0];
         o1_data <= buffer[cursor[7:0]][240:64];
+        valid[cursor[7:0]] <= 0;
+        cursor = cursor + 1;
+      end else begin
+        continue_flag = 0;
+      end
+      if (continue_flag && valid[cursor[7:0]]) begin
+        if (buffer[cursor[7:0]][63:0] != cursor)
+          errcode <= 61000 + cursor[7:0];
+        o2_valid <= 1;
+        o2_order <= buffer[cursor[7:0]][63:0];
+        o2_data <= buffer[cursor[7:0]][240:64];
         valid[cursor[7:0]] <= 0;
         cursor = cursor + 1;
       end else begin

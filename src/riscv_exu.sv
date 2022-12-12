@@ -48,6 +48,9 @@ module riscv_exu (
    logic ctl_vld;
    logic ctl_done;
 
+   logic lsu_vld;
+   logic lsu_done;
+
    //Based on idu op, determine what block should process and if it can
    always_comb begin
       hold = '0;
@@ -164,6 +167,39 @@ module riscv_exu (
        .rvfi_valid(rvfi_valid[1]),
        .rvfi      (rvfi[1])
    );
+
+   riscv_exu_lsu riscv_exu_lsu (
+       .clock(clock),
+       .reset(reset),
+
+       .AXI_AW_S(AXI_AW_S),
+       .AXI_W_S (AXI_W_S),
+       .AXI_B_S (AXI_B_S),
+       .AXI_AR_S(AXI_AR_S),
+       .AXI_R_S (AXI_R_S),
+
+       .AXI_AW_M(AXI_AW_M),
+       .AXI_W_M (AXI_W_M),
+       .AXI_B_M (AXI_B_M),
+       .AXI_AR_M(AXI_AR_M),
+       .AXI_R_M (AXI_R_M),
+
+       .vld(lsu_vld),
+       .idu(idu),
+
+       .rs1_data(register[idu.rs1][31:0]),
+       .rs2_data(register[idu.rs2][31:0]),
+
+       .register_write_en  (register_write_en[0]),
+       .register_write     (register_write[0][4:0]),
+       .register_write_data(register_write_data[0][31:0]),
+
+       .done(lsu_done),
+
+       .rvfi_valid(rvfi_valid[2]),
+       .rvfi      (rvfi[2])
+   );
+
 
 
 endmodule : riscv_exu
