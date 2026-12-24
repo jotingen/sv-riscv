@@ -1,164 +1,74 @@
-// Combinational control-flow execution and branch redirect information.
-import riscv_pkg::*;
-
+// Branches, jumps, serialized fences, and synchronous instruction exceptions.
 module riscv_exu_ctl (
    input logic clock,
    input logic reset,
-
    input riscv_pkg::csr_t csr,
-
-   input logic            vld,
+   input logic vld,
    input riscv_pkg::idu_t idu,
-
    input logic [31:0] rs1_data,
    input logic [31:0] rs2_data,
-
-   output logic        register_write_en,
-   output logic [ 4:0] register_write,
+   output logic register_write_en,
+   output logic [4:0] register_write,
    output logic [31:0] register_write_data,
-
    output logic done,
-
    output logic flush,
    output logic [31:0] flush_addr,
    output logic [63:0] flush_seq,
-
    output logic rvfi_valid,
-   output riscv_pkg::rvfi_t rvfi
+   output riscv_pkg::rvfi_t rvfi,
+   output riscv_pkg::trap_t trap
 );
+   logic branch_taken;
+   logic [31:0] target;
 
    always_comb begin
-      done = '0;
+      branch_taken =
+           (idu.op.BEQ && rs1_data == rs2_data)
+         | (idu.op.BNE && rs1_data != rs2_data)
+         | (idu.op.BLT && $signed(rs1_data) < $signed(rs2_data))
+         | (idu.op.BGE && $signed(rs1_data) >= $signed(rs2_data))
+         | (idu.op.BLTU && rs1_data < rs2_data)
+         | (idu.op.BGEU && rs1_data >= rs2_data);
+      target = idu.addr + idu.immed;
+      if (idu.op.JALR) target = (rs1_data + idu.immed) & 32'hfffffffe;
 
-      register_write_en = '0;
-      register_write[4:0] = '0;
-      register_write_data[31:0] = '0;
-
-      flush = '0;
-      flush_addr = '0;
-      flush_seq = '0;
-
-      rvfi_valid = '0;
-      rvfi = '0;
-
-      if (vld) begin
-         register_write[4:0] = idu.rd[4:0];
-
-         rvfi.order[63:0] = idu.seq[63:0];
-         rvfi.insn[31:0] = idu.data[31:0];
-         rvfi.rs1_addr[4:0] = idu.rs1[4:0];
-         rvfi.rs2_addr[4:0] = idu.rs2[4:0];
-         rvfi.rs1_rdata[31:0] = rs1_data[31:0];
-         rvfi.rs2_rdata[31:0] = rs2_data[31:0];
-         rvfi.rd_addr[4:0] = idu.rd[4:0];
-         rvfi.pc_rdata[31:0] = idu.addr[31:0];
-
-         if (idu.op.BEQ) begin
-            done = '1;
-            if (rs1_data[31:0] == rs2_data[31:0]) begin
-               if (idu.addr[31:0] + idu.immed[31:0] != idu.addr_next[31:0]) begin
-                  flush = '1;
-                  flush_addr[31:0] = idu.addr[31:0] + idu.immed[31:0];
-                  flush_seq[63:0] = idu.seq[63:0] + 'd1;
-               end
-            end
-         end
-         if (idu.op.BGE) begin
-            done = '1;
-            if ($signed(rs1_data[31:0]) >= $signed(rs2_data[31:0])) begin
-               if (idu.addr[31:0] + idu.immed[31:0] != idu.addr_next[31:0]) begin
-                  flush = '1;
-                  flush_addr[31:0] = idu.addr[31:0] + idu.immed[31:0];
-                  flush_seq[63:0] = idu.seq[63:0] + 'd1;
-               end
-            end
-         end
-         if (idu.op.BGEU) begin
-            done = '1;
-            if (rs1_data[31:0] >= rs2_data[31:0]) begin
-               if (idu.addr[31:0] + idu.immed[31:0] != idu.addr_next[31:0]) begin
-                  flush = '1;
-                  flush_addr[31:0] = idu.addr[31:0] + idu.immed[31:0];
-                  flush_seq[63:0] = idu.seq[63:0] + 'd1;
-               end
-            end
-         end
-         if (idu.op.BLT) begin
-            done = '1;
-            if ($signed(rs1_data[31:0]) < $signed(rs2_data[31:0])) begin
-               if (idu.addr[31:0] + idu.immed[31:0] != idu.addr_next[31:0]) begin
-                  flush = '1;
-                  flush_addr[31:0] = idu.addr[31:0] + idu.immed[31:0];
-                  flush_seq[63:0] = idu.seq[63:0] + 'd1;
-               end
-            end
-         end
-         if (idu.op.BLTU) begin
-            done = '1;
-            if (rs1_data[31:0] < rs2_data[31:0]) begin
-               if (idu.addr[31:0] + idu.immed[31:0] != idu.addr_next[31:0]) begin
-                  flush = '1;
-                  flush_addr[31:0] = idu.addr[31:0] + idu.immed[31:0];
-                  flush_seq[63:0] = idu.seq[63:0] + 'd1;
-               end
-            end
-         end
-         if (idu.op.BNE) begin
-            done = '1;
-            if (rs1_data[31:0] != rs2_data[31:0]) begin
-               if (idu.addr[31:0] + idu.immed[31:0] != idu.addr_next[31:0]) begin
-                  flush = '1;
-                  flush_addr[31:0] = idu.addr[31:0] + idu.immed[31:0];
-                  flush_seq[63:0] = idu.seq[63:0] + 'd1;
-               end
-            end
-         end
-         if (idu.op.EBREAK) begin
-            //TODO
-         end
-         if (idu.op.ECALL) begin
-            //TODO 
-         end
-         if (idu.op.FENCE) begin
-         end
-         if (idu.op.JAL) begin
-            done = '1;
-            register_write_en = '1;
-            register_write_data[31:0] = rs1_data[31:0] + rs2_data[31:0];
-         end
-         if (idu.op.JALR) begin
-         end
+      done = vld && !reset;
+      rvfi_valid = done;
+      register_write_en = done && (idu.op.JAL || idu.op.JALR) && idu.rd != 0;
+      register_write = register_write_en ? idu.rd : 5'b0;
+      register_write_data = register_write_en ? idu.addr_next : 32'b0;
+      flush = done && (branch_taken || idu.op.JAL || idu.op.JALR);
+      flush_addr = target;
+      flush_seq = idu.seq + 1'b1;
+      trap = '0;
+      if (done && (idu.op.ECALL || idu.op.EBREAK || idu.op.ILLEGAL)) begin
+         trap.valid = 1'b1;
+         trap.pc = idu.addr;
          if (idu.op.ILLEGAL) begin
-            done = '1;
-            flush = '1;
-            if (csr.mtvec.mode == 2'b00) begin
-               flush_addr[31:0] = {csr.mtvec.base[31:2], 2'd0};
-            end else begin
-               flush_addr[31:0] = {csr.mtvec.base[31:2] + 'd2, 2'd0};
-            end
-            flush_seq[63:0] = idu.seq[63:0] + 'd1;
-            rvfi.trap = '1;
+            trap.cause = 32'd2;
+            trap.value = idu.data;
+         end else if (idu.op.EBREAK) begin
+            trap.cause = 32'd3;
+            trap.value = idu.addr;
+         end else begin
+            trap.cause = 32'd11;
          end
-
-         rvfi_valid = '1;
-         rvfi.rd_wdata[31:0] = register_write_data[31:0];
-         if (idu.rd[4:0] == 'd0) begin
-            rvfi.rd_wdata[31:0] = '0;
-         end
-         rvfi.pc_wdata[31:0] = idu.addr_next[31:0];
-         if (flush) begin
-            rvfi.pc_wdata[31:0] = flush_addr[31:0];
-         end
-
+         flush = 1'b1;
+         // All synchronous exceptions use BASE, including when mtvec is vectored.
+         flush_addr = {csr.mtvec.base, 2'b00};
       end
 
-
-      if (reset) begin
-         done = '0;
-         register_write_en = '0;
-         rvfi_valid = '0;
-         flush = '0;
-      end
+      rvfi = '0;
+      rvfi.order = idu.seq;
+      rvfi.insn = idu.data;
+      rvfi.trap = trap.valid;
+      rvfi.rs1_addr = idu.rs1;
+      rvfi.rs2_addr = idu.rs2;
+      rvfi.rs1_rdata = rs1_data;
+      rvfi.rs2_rdata = rs2_data;
+      rvfi.rd_addr = register_write;
+      rvfi.rd_wdata = register_write_data;
+      rvfi.pc_rdata = idu.addr;
+      rvfi.pc_wdata = flush ? flush_addr : idu.addr_next;
    end
-
 endmodule : riscv_exu_ctl

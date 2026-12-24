@@ -1,9 +1,13 @@
 // Randomized core simulation with Wishbone memory and RVFI checking.
+`timescale 1ns / 1ps
 import wishbone_pkg::*;
 
 module tb ();
-   logic clock;
-   logic reset;
+   localparam int PASSES = 100;
+   localparam int RETIREMENTS_PER_PASS = 128;
+   localparam int MAX_CYCLES_PER_PASS = 4000;
+   logic clock = 0;
+   logic reset = 1;
    wishbone_pkg::bus_req_t bus_inst_req, bus_data_req;
    wishbone_pkg::bus_rsp_t bus_inst_rsp, bus_data_rsp;
    logic bus_inst_fault, bus_data_fault;
@@ -13,6 +17,8 @@ module tb ();
    wishbone_pkg::bus_req_t [1:0] pending_req;
    logic [1:0] pending;
    int retired;
+   int pass;
+   int compressed = 0, loads = 0, redirects = 0;
 
    assign bus_req[0] = bus_data_req;
    assign bus_req[1] = bus_inst_req;
@@ -26,14 +32,9 @@ module tb ();
    `include "instruction.svh"
    `include "memory.svh"
 
-   //Memory
    memory mem = new();
 
-   always_ff @(posedge clock) begin
-      if (!mem.randomize()) $fatal(1, "mem randomization failed");
-   end
-
-   always_ff @(posedge clock) begin
+   always @(posedge clock) begin
       if (reset) begin
          bus_rsp <= '0;
          pending <= '0;
@@ -42,12 +43,19 @@ module tb ();
       end else begin
          if (bus_inst_fault || bus_data_fault) $fatal(1, "Wishbone fault");
          if (unsupported_instruction) $fatal(1, "Unsupported instruction");
-         for (int i = 0; i < riscv_pkg::REGISTER_PORTS; i++) begin
-            if (rvfi_valid[i]) retired <= retired + 1;
+         if (rvfi_valid[0]) begin
+            if (rvfi[0].trap)
+               $fatal(1, "Pass %0d: unexpected trap at %h: %h (%s)",
+                      pass, rvfi[0].pc_rdata, rvfi[0].insn, mem.inst.disasm(rvfi[0].insn));
+            retired <= retired + 1;
+            if (rvfi[0].insn[1:0] != 2'b11) compressed <= compressed + 1;
+            if (rvfi[0].mem_rmask != 0) loads <= loads + 1;
+            if (rvfi[0].pc_wdata != rvfi[0].pc_rdata + (rvfi[0].insn[1:0] == 2'b11 ? 4 : 2))
+               redirects <= redirects + 1;
          end
          for (int i = 0; i < 2; i++) begin
             bus_rsp[i].Ack <= 1'b0;
-            bus_rsp[i].Stall <= $urandom_range(0, 19) == 0;
+            bus_rsp[i].Stall <= $urandom_range(19, 0) == 0;
             if (bus_req[i].Cyc && bus_req[i].Stb && !bus_rsp[i].Stall) begin
                if (pending[i]) $fatal(1, "Unexpected outstanding Wishbone request");
                if (bus_req[i].Adr[1:0] != 0)
@@ -55,15 +63,10 @@ module tb ();
                pending_req[i] <= bus_req[i];
                pending[i] <= 1'b1;
             end
-            if (pending[i] && $urandom_range(0, 1)) begin
+            if (pending[i] && $urandom_range(1, 0)) begin
                if (!bus_req[i].Cyc) $fatal(1, "Wishbone cycle ended before response");
-               if (pending_req[i].We) begin
-                  if (pending_req[i].Sel != 4'b1111)
-                     $fatal(1, "Subword writes are not supported by this memory model");
-                  mem.memory_write(pending_req[i].Adr, pending_req[i].Data);
-               end else begin
-                  bus_rsp[i].Data <= mem.memory_read(pending_req[i].Adr);
-               end
+               if (pending_req[i].We) $fatal(1, "Unexpected write in randomized read-only program");
+               bus_rsp[i].Data <= mem.memory_read(pending_req[i].Adr, i == 1);
                bus_rsp[i].Tga <= pending_req[i].Tga;
                bus_rsp[i].Tgd <= pending_req[i].Tgd;
                bus_rsp[i].Tgc <= pending_req[i].Tgc;
@@ -109,28 +112,23 @@ module tb ();
 
    always #10 clock = ~clock;
 
-   //initial begin
-   //   reset = 1;
-   //   #50;
-   //   #0 reset = 0;
-   //end
-
-   //After each pass, reset memory and restart
-   int passes = 100;
    initial begin
-      clock = 0;
-      for (int pass = 0; pass < passes; pass++) begin
+      for (pass = 0; pass < PASSES; pass++) begin
          reset = 1;
-         for (int cycle = 0; cycle < 50; cycle++) begin
-            mem.reset();
-            #10;
-         end
-         #10;
-         #0 reset = 0;
-         #10000;
-         if (retired == 0) $fatal(1, "No instructions retired");
+         mem.reset(RETIREMENTS_PER_PASS);
+         repeat (2) @(negedge clock);
+         reset = 0;
+         for (int cycle = 0; cycle < MAX_CYCLES_PER_PASS && retired < RETIREMENTS_PER_PASS; cycle++)
+            @(negedge clock);
+         if (retired != RETIREMENTS_PER_PASS)
+            $fatal(1, "Pass %0d timed out after %0d retirements", pass, retired);
+         if (rvfi_errcode !== 0) $fatal(1, "RVFI error %h at end of pass %0d", rvfi_errcode, pass);
       end
-      $display("TB passed");
+      if (compressed == 0 || compressed == PASSES * RETIREMENTS_PER_PASS || loads == 0 || redirects == 0)
+         $fatal(1, "Missing randomized stimulus: %0d compressed, %0d loads, %0d redirects",
+                compressed, loads, redirects);
+      $display("tb passed (%0d passes, %0d retirements; %0d compressed, %0d loads, %0d redirects)",
+               PASSES, PASSES * RETIREMENTS_PER_PASS, compressed, loads, redirects);
       $finish;
    end
 

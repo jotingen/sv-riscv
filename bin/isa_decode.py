@@ -77,7 +77,20 @@ for inst, inst_fields in isa.items():
 
     instructions[inst] = inst_fields
 
+    if inst in ["slli", "srai", "srli"]:
+        instructions[inst]["encoding"] = (
+            instructions[inst]["encoding"][:6] + "0"
+            + instructions[inst]["encoding"][7:]
+        )
+        instructions[inst]["mask"] = hex(
+            ast.literal_eval(instructions[inst]["mask"]) | (1 << 25)
+        )
+
     if inst in ["c_slli", "c_srai", "c_srli"]:
+        instructions[inst]["encoding"] = (
+            instructions[inst]["encoding"][:19] + "0"
+            + instructions[inst]["encoding"][20:]
+        )
         #print(instructions[inst]["mask"])
         instructions[inst]["mask"] = hex(
             ast.literal_eval(instructions[inst]["mask"]) | (1 << 12)

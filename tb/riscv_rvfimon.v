@@ -6027,7 +6027,7 @@ module riscv_rvfimon_insn_div (
   // DIV instruction
   wire [32-1:0] result = rvfi_rs2_rdata == 32'b0 ? {32{1'b1}} :
                                          rvfi_rs1_rdata == {1'b1, {32-1{1'b0}}} && rvfi_rs2_rdata == {32{1'b1}} ? {1'b1, {32-1{1'b0}}} :
-                                         $signed(rvfi_rs1_rdata) / $signed(rvfi_rs2_rdata);
+                                         $unsigned($signed(rvfi_rs1_rdata) / $signed(rvfi_rs2_rdata));
   assign spec_valid = rvfi_valid && !insn_padding && insn_funct7 == 7'b 0000001 && insn_funct3 == 3'b 100 && insn_opcode == 7'b 0110011;
   assign spec_rs1_addr = insn_rs1;
   assign spec_rs2_addr = insn_rs2;
@@ -6079,7 +6079,7 @@ module riscv_rvfimon_insn_divu (
 
   // DIVU instruction
   wire [32-1:0] result = rvfi_rs2_rdata == 32'b0 ? {32{1'b1}} :
-                                         rvfi_rs1_rdata / rvfi_rs2_rdata;
+                                         rvfi_rs1_rdata / (rvfi_rs2_rdata == 0 ? 32'd1 : rvfi_rs2_rdata);
   assign spec_valid = rvfi_valid && !insn_padding && insn_funct7 == 7'b 0000001 && insn_funct3 == 3'b 101 && insn_opcode == 7'b 0110011;
   assign spec_rs1_addr = insn_rs1;
   assign spec_rs2_addr = insn_rs2;
@@ -6841,7 +6841,7 @@ module riscv_rvfimon_insn_rem (
   // REM instruction
   wire [32-1:0] result = rvfi_rs2_rdata == 32'b0 ? rvfi_rs1_rdata :
                                          rvfi_rs1_rdata == {1'b1, {32-1{1'b0}}} && rvfi_rs2_rdata == {32{1'b1}} ? {32{1'b0}} :
-                                         $signed(rvfi_rs1_rdata) % $signed(rvfi_rs2_rdata);
+                                         $unsigned($signed(rvfi_rs1_rdata) % $signed(rvfi_rs2_rdata));
   assign spec_valid = rvfi_valid && !insn_padding && insn_funct7 == 7'b 0000001 && insn_funct3 == 3'b 110 && insn_opcode == 7'b 0110011;
   assign spec_rs1_addr = insn_rs1;
   assign spec_rs2_addr = insn_rs2;

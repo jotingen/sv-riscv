@@ -229,6 +229,8 @@ module riscv_idu (
       .c_nzimm6hi (dcd_c_nzimm6hi),
       .c_nzimm6lo (dcd_c_nzimm6lo),
       .c_nzuimm10 (dcd_c_nzuimm10),
+      .c_nzuimm6hi(),
+      .c_nzuimm6lo(),
       .c_rs2      (dcd_c_rs2),
       .c_uimm7hi  (dcd_c_uimm7hi),
       .c_uimm7lo  (dcd_c_uimm7lo),
@@ -255,13 +257,13 @@ module riscv_idu (
    );
 
    always_comb begin
-
+      idu_next = '0;
       idu_next.seq = seq;
 
       idu_next.addr = ifu.addr;
 
       idu_next.addr_next = ifu.addr + 'd4;
-      if (dcd_compressed) begin
+      if (ifu.data[1:0] != 2'b11) begin
          idu_next.addr_next = ifu.addr + 'd2;
       end
 
@@ -331,7 +333,7 @@ module riscv_idu (
 
       //Immediates
       immed_i[31:0] = {{20{idu_next.data[31]}}, idu_next.data[31:20]};
-      immed_s[31:0] = {{20{idu_next.data[31]}}, idu_next.data[31:15], idu_next.data[11:7]};
+      immed_s[31:0] = {{20{idu_next.data[31]}}, idu_next.data[31:25], idu_next.data[11:7]};
       immed_b[31:0] =
          {
             {19{idu_next.data[31]}},
@@ -367,7 +369,7 @@ module riscv_idu (
          idu_next.immed[31:0] = immed_i[31:0];
       end
 
-      if (dcd_compressed) begin
+      if (ifu.data[1:0] != 2'b11) begin
          idu_next.data[31:16] = '0;
          if (dcd_C_ADD) begin
             idu_next.rd = idu_next.data[11:7];
@@ -448,7 +450,7 @@ module riscv_idu (
             idu_next.rd = 'd0;
             idu_next.immed[31:0] =
                {
-                  {9{idu_next.data[12]}},
+                  {21{idu_next.data[12]}},
                   idu_next.data[8],
                   idu_next.data[10:9],
                   idu_next.data[6],
@@ -463,7 +465,7 @@ module riscv_idu (
             idu_next.rd = 'd1;
             idu_next.immed[31:0] =
                {
-                  {9{idu_next.data[12]}},
+                  {21{idu_next.data[12]}},
                   idu_next.data[8],
                   idu_next.data[10:9],
                   idu_next.data[6],
@@ -475,13 +477,13 @@ module riscv_idu (
                };
          end
          if (dcd_C_JALR) begin
-            idu_next.rd = 'd0;
+            idu_next.rd = 'd1;
             idu_next.rs1 = idu_next.data[11:7];
             idu_next.rs2 = idu_next.data[6:2];
             idu_next.immed[31:0] = 'd0;
          end
          if (dcd_C_JR) begin
-            idu_next.rd = 'd1;
+            idu_next.rd = 'd0;
             idu_next.rs1 = idu_next.data[11:7];
             idu_next.rs2 = idu_next.data[6:2];
             idu_next.immed[31:0] = 'd0;
@@ -505,6 +507,7 @@ module riscv_idu (
          end
          if (dcd_C_LWSP) begin
             idu_next.rd = idu_next.data[11:7];
+            idu_next.rs1 = 'd2;
             idu_next.immed[31:0] =
                {
                   24'd0, idu_next.data[3:2], idu_next.data[12], idu_next.data[6:4], 2'd0
@@ -554,8 +557,9 @@ module riscv_idu (
                };
          end
          if (dcd_C_SWSP) begin
+            idu_next.rs1 = 'd2;
             idu_next.rs2 = idu_next.data[6:2];
-            idu_next.immed[31:0] = {24'd0, idu_next.data[7:6], idu_next.data[12:9], 2'd0};
+            idu_next.immed[31:0] = {24'd0, idu_next.data[8:7], idu_next.data[12:9], 2'd0};
          end
          if (dcd_C_XOR) begin
             idu_next.rd = {2'b01, idu_next.data[9:7]};
@@ -563,6 +567,50 @@ module riscv_idu (
             idu_next.rs2 = {2'b01, idu_next.data[4:2]};
          end
       end
+
+      // RV32C reserves zero stack-adjust/LUI immediates, but defines no-op hints.
+      if (  (dcd_C_ADDI4SPN && ifu.data[12:5] == 0)
+         || ((dcd_C_ADDI16SP || dcd_C_LUI) && {ifu.data[12], ifu.data[6:2]} == 0)
+      ) begin
+         idu_next.op = '0;
+         idu_next.op.ILLEGAL = 1'b1;
+      end
+      if (  (ifu.data[1:0] == 2'b01 && ifu.data[15:13] == 3'b010 && ifu.data[11:7] == 0)
+         || (ifu.data[1:0] == 2'b10 && ifu.data[15:12] == 4'b0000 && ifu.data[11:7] == 0)
+         || (ifu.data[1:0] == 2'b10 && ifu.data[15:13] == 3'b100
+            && ifu.data[11:7] == 0 && ifu.data[6:2] != 0)
+      ) begin
+         idu_next.op = '0;
+         idu_next.op.ADDI = 1'b1;
+         idu_next.rd = '0;
+         idu_next.rs1 = '0;
+         idu_next.immed = '0;
+      end
+
+      idu_next.rs2_used =
+           idu_next.op.ADD | idu_next.op.SUB | idu_next.op.AND | idu_next.op.OR
+         | idu_next.op.XOR | idu_next.op.SLL | idu_next.op.SRL | idu_next.op.SRA
+         | idu_next.op.SLT | idu_next.op.SLTU
+         | idu_next.op.MUL | idu_next.op.MULH | idu_next.op.MULHSU | idu_next.op.MULHU
+         | idu_next.op.DIV | idu_next.op.DIVU | idu_next.op.REM | idu_next.op.REMU
+         | idu_next.op.BEQ | idu_next.op.BNE | idu_next.op.BLT | idu_next.op.BLTU
+         | idu_next.op.BGE | idu_next.op.BGEU
+         | idu_next.op.SB | idu_next.op.SH | idu_next.op.SW;
+      idu_next.rs1_used =
+           idu_next.rs2_used
+         | idu_next.op.ADDI | idu_next.op.ANDI | idu_next.op.ORI | idu_next.op.XORI
+         | idu_next.op.SLLI | idu_next.op.SRLI | idu_next.op.SRAI
+         | idu_next.op.SLTI | idu_next.op.SLTIU | idu_next.op.JALR
+         | idu_next.op.LB | idu_next.op.LBU | idu_next.op.LH | idu_next.op.LHU | idu_next.op.LW;
+      idu_next.rd_used =
+         !(  idu_next.op.BEQ | idu_next.op.BNE | idu_next.op.BLT | idu_next.op.BLTU
+           | idu_next.op.BGE | idu_next.op.BGEU
+           | idu_next.op.SB | idu_next.op.SH | idu_next.op.SW
+           | idu_next.op.ECALL | idu_next.op.EBREAK | idu_next.op.FENCE | idu_next.op.ILLEGAL
+          );
+      if (!idu_next.rs1_used) idu_next.rs1 = '0;
+      if (!idu_next.rs2_used) idu_next.rs2 = '0;
+      if (!idu_next.rd_used) idu_next.rd = '0;
 
    end
    assign ifu_ready = !idu_vld || idu_ready;

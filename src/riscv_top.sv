@@ -13,6 +13,7 @@ module riscv_top (
    output riscv_pkg::rvfi_t [riscv_pkg::REGISTER_PORTS-1:0] rvfi
 );
    riscv_pkg::csr_t csr;
+   riscv_pkg::trap_t trap;
    logic ifu_vld, ifu_ready, idu_vld, idu_ready;
    riscv_pkg::ifu_t ifu;
    riscv_pkg::idu_t idu;
@@ -27,6 +28,7 @@ module riscv_top (
    riscv_csr riscv_csr (
       .clock(clock),
       .reset(reset),
+      .trap(trap),
       .csr  (csr)
    );
 
@@ -72,6 +74,7 @@ module riscv_top (
       .bus_req(bus_data_req),
       .bus_fault(bus_data_fault),
       .csr(csr),
+      .trap(trap),
       .idu_vld(idu_vld),
       .idu_ready(idu_ready),
       .unsupported_instruction(unsupported_instruction),

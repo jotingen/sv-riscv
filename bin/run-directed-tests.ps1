@@ -7,10 +7,15 @@ param(
       'riscv_ifu_wishbone_tb',
       'riscv_exu_muldiv_tb',
       'riscv_pipeline_tb',
+      'riscv_imc_tb',
+      'riscv_idu_tb',
+      'randomized',
       'randomized_compile'
    )]
    [string]$Test = 'all',
-   [switch]$QuartusLpm
+   [switch]$QuartusLpm,
+   [ValidateRange(1, 2147483647)]
+   [int]$Seed = 1
 )
 
 $ErrorActionPreference = 'Stop'
@@ -21,11 +26,16 @@ $tests = @(
    'riscv_exu_lsu_tb',
    'riscv_ifu_wishbone_tb',
    'riscv_exu_muldiv_tb',
-   'riscv_pipeline_tb'
+   'riscv_pipeline_tb',
+   'riscv_imc_tb',
+   'riscv_idu_tb'
 )
 
 if ($QuartusLpm -and $Test -ne 'riscv_exu_muldiv_tb') {
    throw 'The Quartus LPM option is only supported for riscv_exu_muldiv_tb.'
+}
+if ($PSBoundParameters.ContainsKey('Seed') -and $Test -ne 'randomized') {
+   throw 'The Seed option is only supported for the randomized test.'
 }
 
 if ($env:QUESTA_HOME) {
@@ -65,11 +75,12 @@ if (-not $env:SALT_LICENSE_SERVER) {
    $env:SALT_LICENSE_SERVER = [Environment]::GetEnvironmentVariable('SALT_LICENSE_SERVER', 'User')
 }
 
+$randomized = $Test -in @('randomized', 'randomized_compile')
 $sources = @()
 foreach ($line in Get-Content (Join-Path $root 'config\riscv.prj')) {
    if ($line -match '^\s*sv\s+\S+\s+(\S+)\s*$') {
       $relative = $Matches[1] -replace '/', '\'
-      if ($Test -eq 'randomized_compile' -or $relative -match '^\.\.\\(include|src)\\') {
+      if ($randomized -or $relative -match '^\.\.\\(include|src)\\') {
          $sources += [System.IO.Path]::GetFullPath((Join-Path (Join-Path $root 'config') $relative))
       }
    }
@@ -78,7 +89,9 @@ if ($sources.Count -eq 0) {
    throw 'No source files found in config\riscv.prj.'
 }
 
-if ($Test -ne 'randomized_compile') {
+if ($randomized) {
+   $tests = @('tb')
+} else {
    if ($Test -ne 'all') {
       $tests = @($Test)
    }
@@ -116,9 +129,14 @@ try {
       return
    }
 
+   $simArgs = @()
+   if ($randomized) {
+      Write-Host "Randomized test seed: $Seed"
+      $simArgs += @('-sv_seed', "$Seed")
+   }
    foreach ($name in $tests) {
       $log = Join-Path $workDir "$name.log"
-      & (Join-Path $questaBin 'vsim.exe') -c -onfinish exit -l $log "work.$name" -do 'run -all'
+      & (Join-Path $questaBin 'vsim.exe') -c -onfinish exit -l $log @simArgs "work.$name" -do 'run -all'
       if ($LASTEXITCODE -ne 0) { throw "$name simulation failed." }
       $result = Get-Content $log -Raw
       if ($result -notmatch [regex]::Escape("$name passed") -or
@@ -126,7 +144,11 @@ try {
          throw "$name did not complete successfully; see $log."
       }
    }
-   Write-Host 'Selected directed tests passed.'
+   if ($randomized) {
+      Write-Host 'Randomized test passed.'
+   } else {
+      Write-Host 'Selected directed tests passed.'
+   }
 } finally {
    Pop-Location
 }

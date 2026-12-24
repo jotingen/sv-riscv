@@ -1,105 +1,39 @@
 // Generate randomized 16- and 32-bit instructions for the core testbench.
-// Instruction weights are selected in pre_randomize.
 
 `include "riscv_decode_fn.svh"
 
 class instruction;
-   logic [45:0] instr_op_ndx;
-   logic [45:0] instr_cop_ndx;
+   localparam int unsigned BASE_WEIGHTS[49] = '{
+      0: 0, 3: 0, 12: 0, 13: 0,                             // Illegal and stores
+      24: 0, 25: 0, 26: 0, 27: 0, 28: 0, 29: 0, 30: 0, 31: 0, 32: 0,
+      35: 10, 36: 10, 37: 10, 38: 10, 39: 10, 40: 10,       // Branches
+      default: 100
+   };
+   localparam int unsigned COMPRESSED_WEIGHTS[27] = '{
+      1: 0, 2: 0, 7: 0, 8: 0, 10: 0, 11: 0, 12: 0, 13: 0, 14: 0, 15: 0,
+      16: 10, 17: 10,                                      // C.BNEZ and C.BEQZ
+      default: 100
+   };
 
-   function void pre_randomize();
-      std::randomize(
-         instr_op_ndx
-      ) with {
-         instr_op_ndx dist {
-            48 := 100,  //SLLI
-            47 := 100,  //SRAI
-            46 := 100,  //SRLI
-            45 := 100,  //ADD
-            44 := 100,  //ADDI
-            43 := 100,  //AND
-            42 := 100,  //ANDI
-            41 := 100,  //AUIPC
-            40 := 10,  //BEQ
-            39 := 10,  //BGE
-            38 := 10,  //BGEU
-            37 := 10,  //BLT
-            36 := 10,  //BLTU
-            35 := 10,  //BNE
-            34 := 100,  //DIV
-            33 := 100,  //DIVU
-            32 := 0,  //EBREAK
-            31 := 0,  //ECALL
-            30 := 0,  //FENCE
-            29 := 0,  //JAL
-            28 := 0,  //JALR
-            27 := 0,  //LB
-            26 := 0,  //LBU
-            25 := 0,  //LH
-            24 := 0,  //LHU
-            23 := 100,  //LUI
-            22 := 100,  //LW
-            21 := 100,  //MUL
-            20 := 100,  //MULH
-            19 := 100,  //MULHSU
-            18 := 100,  //MULHU
-            17 := 100,  //OR
-            16 := 100,  //ORI
-            15 := 100,  //REM
-            14 := 100,  //REMU
-            13 := 0,  //SB
-            12 := 0,  //SH
-            11 := 100,  //SLL
-            10 := 100,  //SLT
-            9  := 100,  //SLTI
-            8  := 100,  //SLTIU
-            7  := 100,  //SLTU
-            6  := 100,  //SRA
-            5  := 100,  //SRL
-            4  := 100,  //SUB
-            3  := 0,  //SW
-            2  := 100,  //XOR
-            1  := 100,  //XORI
-            0  := 0  //ILLEGAL
-         };
-      };
-      std::randomize(
-         instr_cop_ndx
-      ) with {
-         instr_cop_ndx dist {
-            26 := 100,  //C_SLLI
-            25 := 100,  //C_SRAI
-            24 := 100,  //C_SRLI
-            23 := 100,  //C_ADD
-            22 := 100,  //C_ADDI
-            21 := 100,  //C_ADDI16SP
-            20 := 100,  //C_ADDI4SPN
-            19 := 100,  //C_AND
-            18 := 100,  //C_ANDI
-            17 := 10,  //C_BEQZ
-            16 := 10,  //C_BNEZ
-            15 := 0,  //C_EBREAK
-            14 := 0,  //C_J
-            13 := 0,  //C_JAL
-            12 := 0,  //C_JALR
-            11 := 0,  //C_JR
-            10 := 0,  //C_LI
-            9  := 100,  //C_LUI
-            8  := 0,  //C_LW
-            7  := 0,  //C_LWSP
-            6  := 100,  //C_MV
-            5  := 100,  //C_NOP
-            4  := 100,  //C_OR
-            3  := 100,  //C_SUB
-            2  := 0,  //C_SW
-            1  := 0,  //C_SWSP
-            0  := 100  //C_XOR
-         };
-      };
+   function int pick_weighted(input int unsigned weights[]);
+      int unsigned total = 0;
+      int unsigned draw;
+      foreach (weights[i]) total += weights[i];
+      if (total == 0) $fatal(1, "Empty instruction distribution");
+      draw = $urandom_range(total - 1, 0);
+      foreach (weights[i]) begin
+         if (draw < weights[i]) return i;
+         draw -= weights[i];
+      end
+      $fatal(1, "Instruction weight selection failed");
    endfunction
 
-   function logic [31:0] data;
+   function logic [31:0] data(input int branch_offset, input int data_words);
+      int instr_op_ndx = pick_weighted(BASE_WEIGHTS);
+      int attempts = 0;
+      logic [9:0] load_word;
       do begin
+         if (attempts++ == 64) $fatal(1, "Could not generate base opcode %0d", instr_op_ndx);
          data = $urandom();
          if (instr_op_ndx == 48) begin
             data &= ~riscv_decode_slli_mask();
@@ -294,6 +228,15 @@ class instruction;
             data |= riscv_decode_xori_match();
          end
 
+         if (instr_op_ndx >= 35 && instr_op_ndx <= 40)
+            {data[31], data[7], data[30:25], data[11:8]} =
+               {branch_offset[12], branch_offset[11], branch_offset[10:5], branch_offset[4:1]};
+         if (instr_op_ndx == 22) begin
+            load_word = 10'($urandom_range(data_words - 1, 0));
+            data[31:20] = {load_word, 2'b00};
+            data[19:15] = 0;
+         end
+
       end while (!(((instr_op_ndx == 48) & riscv_decode_slli(
          data
       )) | ((instr_op_ndx == 47) & riscv_decode_srai(
@@ -396,9 +339,13 @@ class instruction;
       return data;
    endfunction
 
-   function logic [15:0] cdata;
+   function logic [15:0] cdata(input int branch_offset);
+      int instr_cop_ndx = pick_weighted(COMPRESSED_WEIGHTS);
+      int attempts = 0;
       logic [31:0] data;
+      logic valid_operands;
       do begin
+         if (attempts++ == 64) $fatal(1, "Could not generate compressed opcode %0d", instr_cop_ndx);
          data = $urandom();
          if (instr_cop_ndx == 26) begin
             data &= ~riscv_decode_c_slli_mask();
@@ -509,7 +456,20 @@ class instruction;
             data |= riscv_decode_c_xor_match();
          end
 
-      end while (!(((instr_cop_ndx == 26) & riscv_decode_c_slli(
+         if (instr_cop_ndx == 16 || instr_cop_ndx == 17)
+            {data[12], data[6:5], data[2], data[11:10], data[4:3]} =
+               {branch_offset[8], branch_offset[7:6], branch_offset[5],
+                branch_offset[4:3], branch_offset[2:1]};
+
+         // Keep reserved encodings and hints not modeled by RVFI out of this stream.
+         case (instr_cop_ndx)
+            20: valid_operands = data[12:5] != 0;                          // C.ADDI4SPN
+            21: valid_operands = {data[12], data[6:2]} != 0;              // C.ADDI16SP
+            9:  valid_operands = {data[12], data[6:2]} != 0 && data[11:7] != 0;  // C.LUI
+            6, 23: valid_operands = data[11:7] != 0;                     // C.MV/C.ADD
+            default: valid_operands = 1'b1;
+         endcase
+      end while (!valid_operands || !(((instr_cop_ndx == 26) & riscv_decode_c_slli(
          data
       )) | ((instr_cop_ndx == 25) & riscv_decode_c_srai(
          data

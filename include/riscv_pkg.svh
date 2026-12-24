@@ -7,7 +7,19 @@ package riscv_pkg;
       logic [31:2] base;
       logic [1:0]  mode;
    } csr_mtvec_t;
-   typedef struct packed {csr_mtvec_t mtvec;} csr_t;
+   typedef struct packed {
+      csr_mtvec_t mtvec;
+      logic [31:0] mepc;
+      logic [31:0] mcause;
+      logic [31:0] mtval;
+   } csr_t;
+
+   typedef struct packed {
+      logic valid;
+      logic [31:0] pc;
+      logic [31:0] cause;
+      logic [31:0] value;
+   } trap_t;
 
    typedef struct packed {
       logic ADD;

@@ -787,7 +787,7 @@ c_jr:
   mask: '0xf07f'
   match: '0x8002'
   variable_fields:
-  - rs1_n0
+  - c_rs1_n0
 c_ld:
   encoding: '----------------011-----------00'
   extension:

@@ -85,7 +85,7 @@
          "problemMatcher": []
       },
       {
-         "label": "Compile randomized testbench",
+         "label": "Run randomized testbench",
          "type": "process",
          "command": "powershell.exe",
          "args": [
@@ -93,11 +93,12 @@
             "-File",
             "${workspaceFolder}\\bin\\run-directed-tests.ps1",
             "-Test",
-            "randomized_compile"
+            "randomized"
          ],
          "options": {
             "cwd": "${workspaceFolder}"
          },
+         "group": "test",
          "problemMatcher": []
       }
    ],
@@ -112,7 +113,9 @@
             "riscv_exu_lsu_tb",
             "riscv_ifu_wishbone_tb",
             "riscv_exu_muldiv_tb",
-            "riscv_pipeline_tb"
+            "riscv_pipeline_tb",
+            "riscv_imc_tb",
+            "riscv_idu_tb"
          ]
       }
    ]

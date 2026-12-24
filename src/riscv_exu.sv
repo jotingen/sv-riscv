@@ -6,6 +6,7 @@ module riscv_exu (
    output wishbone_pkg::bus_req_t bus_req,
    output logic bus_fault,
    input riscv_pkg::csr_t csr,
+   output riscv_pkg::trap_t trap,
    input logic idu_vld,
    output logic idu_ready,
    output logic unsupported_instruction,
@@ -43,6 +44,8 @@ module riscv_exu (
    logic [31:0] commit_data, commit_flush_addr;
    logic [63:0] commit_flush_seq;
    riscv_pkg::rvfi_t commit_rvfi;
+   riscv_pkg::trap_t ctl_trap, lsu_trap, commit_trap;
+   logic handler_pending;
 
    always_comb begin
       alu_supported =
@@ -82,8 +85,15 @@ module riscv_exu (
          | idu.op.BLT
          | idu.op.BLTU
          | idu.op.BNE
+         | idu.op.JAL
+         | idu.op.JALR
+         | idu.op.ECALL
+         | idu.op.EBREAK
+         | idu.op.FENCE
          | idu.op.ILLEGAL;
-      lsu_supported = idu.op.LW;
+      lsu_supported =
+           idu.op.LB | idu.op.LBU | idu.op.LH | idu.op.LHU | idu.op.LW
+         | idu.op.SB | idu.op.SH | idu.op.SW;
 
       idu_ready =
            state == IDLE
@@ -108,6 +118,10 @@ module riscv_exu (
       rvfi = '0;
       rvfi_valid[0] = state == RETIRE;
       rvfi[0] = commit_rvfi;
+      rvfi[0].mode = 2'b11;
+      rvfi[0].intr = handler_pending;
+      trap = commit_trap;
+      trap.valid = state == RETIRE && commit_trap.valid;
    end
 
    riscv_exu_alu alu (
@@ -140,7 +154,8 @@ module riscv_exu (
       .flush_addr(ctl_flush_addr),
       .flush_seq(ctl_flush_seq),
       .rvfi_valid(ctl_rvfi_valid),
-      .rvfi(ctl_rvfi)
+      .rvfi(ctl_rvfi),
+      .trap(ctl_trap)
    );
    riscv_exu_lsu riscv_exu_lsu (
       .clock(clock),
@@ -158,7 +173,8 @@ module riscv_exu (
       .busy(lsu_busy),
       .done(lsu_done),
       .rvfi_valid(lsu_rvfi_valid),
-      .rvfi(lsu_rvfi)
+      .rvfi(lsu_rvfi),
+      .trap(lsu_trap)
    );
 
    always_ff @(posedge clock) begin
@@ -171,11 +187,14 @@ module riscv_exu (
          commit_flush_addr <= '0;
          commit_flush_seq <= '0;
          commit_rvfi <= '0;
+         commit_trap <= '0;
+         handler_pending <= 1'b0;
       end else begin
          case (state)
             IDLE:
             if (idu_vld && idu_ready) begin
                commit_flush <= 1'b0;
+               commit_trap <= '0;
                if (alu_vld && alu_done && alu_rvfi_valid) begin
                   commit_write_en <= alu_write_en;
                   commit_write <= alu_write;
@@ -187,6 +206,7 @@ module riscv_exu (
                   commit_write <= ctl_write;
                   commit_data <= ctl_data;
                   commit_rvfi <= ctl_rvfi;
+                  commit_trap <= ctl_trap;
                   commit_flush <= ctl_flush;
                   commit_flush_addr <= ctl_flush_addr;
                   commit_flush_seq <= ctl_flush_seq;
@@ -201,9 +221,17 @@ module riscv_exu (
                commit_write <= lsu_write;
                commit_data <= lsu_data;
                commit_rvfi <= lsu_rvfi;
+               commit_trap <= lsu_trap;
+               commit_flush <= lsu_trap.valid;
+               commit_flush_addr <= {csr.mtvec.base, 2'b00};
+               commit_flush_seq <= lsu_rvfi.order + 1'b1;
+               if (lsu_trap.valid) commit_rvfi.pc_wdata <= {csr.mtvec.base, 2'b00};
                state <= RETIRE;
             end
-            RETIRE:  state <= IDLE;
+            RETIRE: begin
+               handler_pending <= commit_trap.valid;
+               state <= IDLE;
+            end
             default: state <= IDLE;
          endcase
       end

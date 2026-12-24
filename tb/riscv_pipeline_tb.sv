@@ -1,4 +1,4 @@
-// Directed in-order retirement, dependency, load, and branch-flush test.
+// In-order dependencies, delayed memory, FENCE, mixed-width calls/returns, and trap fetch.
 `timescale 1ns / 1ps
 module riscv_pipeline_tb;
    logic clock = 0;
@@ -11,8 +11,8 @@ module riscv_pipeline_tb;
    riscv_pkg::rvfi_t [riscv_pkg::REGISTER_PORTS-1:0] rvfi;
    logic [15:0] rvfi_errcode;
    integer retired = 0;
-   integer unsupported_cycles = 0;
-   integer load_delay = 0;
+   integer data_delay = 0;
+   integer data_requests = 0;
 
    riscv_top dut (.*);
    riscv_rvfimon monitor (
@@ -45,6 +45,7 @@ module riscv_pipeline_tb;
 
    function automatic logic [31:0] instruction(input logic [31:0] addr);
       case (addr)
+         32'h000: instruction = 32'h00100613;  // trap handler: addi x12,x0,1
          32'h200: instruction = 32'h00500093;  // addi x1,x0,5
          32'h204: instruction = 32'h00308113;  // addi x2,x1,3
          32'h208: instruction = 32'h001101b3;  // add x3,x2,x1
@@ -53,8 +54,16 @@ module riscv_pipeline_tb;
          32'h214: instruction = 32'h00528463;  // beq x5,x5,+8
          32'h218: instruction = 32'h06300313;  // skipped
          32'h21c: instruction = 32'h00128313;  // addi x6,x5,1
-         32'h220: instruction = 32'h00602023;  // sw x6,0(x0), not implemented
-         32'h224: instruction = 32'h00100393;  // must not retire
+         32'h220: instruction = 32'h00602023;  // sw x6,0(x0)
+         32'h224: instruction = 32'h0ff0000f;  // fence iorw,iorw
+         32'h228: instruction = 32'h84932821;  // c.jal 0x240; low half addi x9,x1,1
+         32'h22c: instruction = 32'h006f0010;  // high half addi; low half jal x0,0x248
+         32'h230: instruction = 32'h000001a0;  // high half jal; skipped illegal
+         32'h240: instruction = 32'h00018082;  // c.jr x1
+         32'h248: instruction = 32'h02708513;  // addi x10,x1,39 => 0x251
+         32'h24c: instruction = 32'h000505e7;  // jalr x11,0(x10) => 0x250
+         32'h250: instruction = 32'h00730385;  // c.addi x7,1; low half ecall
+         32'h254: instruction = 32'h00010000;  // high half ecall; c.nop
          default: instruction = 32'h00000013;
       endcase
    endfunction
@@ -63,7 +72,8 @@ module riscv_pipeline_tb;
       if (reset) begin
          bus_inst_rsp <= '0;
          bus_data_rsp <= '0;
-         load_delay <= 0;
+         data_delay <= 0;
+         data_requests <= 0;
       end else begin
          bus_inst_rsp.Ack <= 1'b0;
          bus_data_rsp.Ack <= 1'b0;
@@ -72,17 +82,25 @@ module riscv_pipeline_tb;
             bus_inst_rsp.Ack <= 1'b1;
          end
          if (bus_data_req.Cyc && bus_data_req.Stb) begin
-            if (bus_data_req.We || bus_data_req.Adr != 0) $fatal(1, "unexpected data request");
-            if (load_delay != 0) $fatal(1, "duplicate load request");
-            load_delay <= 1;
+            if (bus_data_req.Adr != 0) $fatal(1, "unexpected data address");
+            case (data_requests)
+               0: if (bus_data_req.We || bus_data_req.Sel != 15) $fatal(1, "incorrect load");
+               1: if (!bus_data_req.We || bus_data_req.Data != 24 || bus_data_req.Sel != 15)
+                  $fatal(1, "incorrect store");
+               default: $fatal(1, "unexpected data request after store");
+            endcase
+            if (data_delay != 0) $fatal(1, "request while waiting for memory");
+            data_requests <= data_requests + 1;
+            data_delay <= 1;
          end
-         if (load_delay > 0 && load_delay < 5) begin
-            if (rvfi_valid != '0) $fatal(1, "retired while waiting for load");
-            load_delay <= load_delay + 1;
-         end else if (load_delay == 5) begin
+         if (data_delay != 0 && rvfi_valid != '0)
+            $fatal(1, "retired before the data response");
+         if (data_delay > 0 && data_delay < 5) begin
+            data_delay <= data_delay + 1;
+         end else if (data_delay == 5) begin
             bus_data_rsp.Data <= 32'd10;
             bus_data_rsp.Ack <= 1'b1;
-            load_delay <= 0;
+            data_delay <= 0;
          end
          if (bus_inst_fault || bus_data_fault) $fatal(1, "unexpected bus fault");
          if (rvfi_errcode !== 0) $fatal(1, "RVFI monitor error %h", rvfi_errcode);
@@ -99,21 +117,45 @@ module riscv_pipeline_tb;
                   if (rvfi[0].pc_rdata != 'h21c || rvfi[0].rd_addr != 6 || rvfi[0].rd_wdata != 24)
                      $fatal(1, "branch flush");
                end
+               7: if (rvfi[0].mem_wmask != 15 || rvfi[0].mem_wdata != 24)
+                  $fatal(1, "store retirement");
+               8: begin
+                  if (data_requests != 2 || bus_data_req.Cyc ||
+                      rvfi[0].insn != 'h0ff0000f || rvfi[0].trap ||
+                      rvfi[0].pc_rdata != 'h224 || rvfi[0].pc_wdata != 'h228 ||
+                      rvfi[0].rd_addr != 0 || rvfi[0].mem_rmask != 0 || rvfi[0].mem_wmask != 0)
+                     $fatal(1, "FENCE did not retire after the store without side effects");
+               end
+               9: if (rvfi[0].pc_rdata != 'h228 || rvfi[0].pc_wdata != 'h240 ||
+                      rvfi[0].rd_addr != 1 || rvfi[0].rd_wdata != 'h22a)
+                  $fatal(1, "compressed call");
+               10: if (rvfi[0].pc_rdata != 'h240 || rvfi[0].pc_wdata != 'h22a || rvfi[0].rd_addr != 0)
+                  $fatal(1, "compressed return");
+               11: if (rvfi[0].pc_rdata != 'h22a || rvfi[0].rd_addr != 9 || rvfi[0].rd_wdata != 'h22b)
+                  $fatal(1, "cross-word instruction/link dependency");
+               12: if (rvfi[0].pc_rdata != 'h22e || rvfi[0].pc_wdata != 'h248 || rvfi[0].rd_addr != 0)
+                  $fatal(1, "jump");
+               13: if (rvfi[0].rd_addr != 10 || rvfi[0].rd_wdata != 'h251)
+                  $fatal(1, "indirect jump target");
+               14: if (rvfi[0].pc_wdata != 'h250 || rvfi[0].rd_addr != 11 || rvfi[0].rd_wdata != 'h250)
+                  $fatal(1, "indirect jump/link");
+               15: if (rvfi[0].pc_rdata != 'h250 || rvfi[0].rd_addr != 7 || rvfi[0].rd_wdata != 1)
+                  $fatal(1, "compressed read-modify-write");
+               16: if (rvfi[0].pc_rdata != 'h252 || !rvfi[0].trap || rvfi[0].pc_wdata != 0)
+                  $fatal(1, "system trap");
+               17: begin
+                  if (rvfi[0].pc_rdata != 0 || !rvfi[0].intr ||
+                      rvfi[0].rd_addr != 12 || rvfi[0].rd_wdata != 1 ||
+                      dut.csr.mepc != 'h252 || dut.csr.mcause != 11)
+                     $fatal(1, "trap handler fetch/CSR state");
+                  $display("riscv_pipeline_tb passed");
+                  $finish;
+               end
                default: $fatal(1, "unexpected retirement");
             endcase
             retired <= retired + 1;
          end
-         if (unsupported_instruction) begin
-            if (retired != 7 || rvfi_valid != '0 || bus_data_req.Cyc)
-               $fatal(1, "unsupported instruction was not stalled");
-            unsupported_cycles <= unsupported_cycles + 1;
-            if (unsupported_cycles == 5) begin
-               $display("riscv_pipeline_tb passed");
-               $finish;
-            end
-         end else if (unsupported_cycles != 0) begin
-            $fatal(1, "unsupported instruction indication did not remain asserted");
-         end
+         if (unsupported_instruction) $fatal(1, "unsupported instruction");
       end
    end
 
