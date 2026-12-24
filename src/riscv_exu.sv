@@ -1,3 +1,4 @@
+// Dispatch decoded instructions to execution units and collect their results.
 import wishbone_pkg::*;
 import riscv_pkg::*;
 

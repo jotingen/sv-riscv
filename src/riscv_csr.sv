@@ -1,3 +1,4 @@
+// Minimal CSR state and reset handling; CSR instruction support is incomplete.
 import riscv_pkg::*;
 
 module riscv_csr (

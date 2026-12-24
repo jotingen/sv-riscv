@@ -1,3 +1,4 @@
+// Shared 32-bit Wishbone request and response types.
 package wishbone_pkg;
    typedef struct packed {
       logic        Cyc;

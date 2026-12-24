@@ -1,3 +1,4 @@
+# RISC-V instruction encodings and metadata used to generate the decoder.
 add:
   encoding: 0000000----------000-----0110011
   extension:

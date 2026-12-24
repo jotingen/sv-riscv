@@ -1,3 +1,4 @@
+// Fail simulation when clock/reset are unknown or the RVFI monitor reports an error.
 module riscv_rvfimon_assert (
     input logic clock,
     input logic reset,

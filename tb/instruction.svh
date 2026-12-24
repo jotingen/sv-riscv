@@ -1,5 +1,5 @@
-//Class will generate random 16/32 bit instructions
-//Ratios set in pre_randomize function
+// Generate randomized 16- and 32-bit instructions for the core testbench.
+// Instruction weights are selected in pre_randomize.
 
 `include "riscv_decode_fn.svh"
 

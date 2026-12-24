@@ -1,3 +1,4 @@
+// Editor formatting settings for this SystemVerilog and Python workspace.
 {
     "editor.tabSize": 3,
     "python.formatting.provider": "black",

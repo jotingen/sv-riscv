@@ -1,3 +1,4 @@
+// Directed tests for Wishbone word loads, retirement data, and faults.
 `timescale 1ns/1ps
 
 module riscv_wishbone_lsu_tb;

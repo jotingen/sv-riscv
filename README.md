@@ -1,3 +1,4 @@
+<!-- Project overview, verification guidance, and known implementation gaps. -->
 # RISC-V core
 
 This is an unfinished 32-bit RISC-V core. The active design has separate

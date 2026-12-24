@@ -1,3 +1,4 @@
+// Top-level core connecting the pipeline, register file, and Wishbone ports.
 import wishbone_pkg::*;
 import riscv_pkg::*;
 

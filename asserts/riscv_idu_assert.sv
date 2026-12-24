@@ -1,3 +1,4 @@
+// Simulation assertions for reset, clock, and decoded instruction validity.
 import riscv_pkg::*;
 module riscv_idu_assert (
     input logic clock,

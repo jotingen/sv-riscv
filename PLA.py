@@ -1,3 +1,4 @@
+# Helpers for constructing and minimizing programmable logic array expressions.
 import re
 
 from dataclasses import dataclass

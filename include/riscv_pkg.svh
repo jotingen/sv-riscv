@@ -1,3 +1,4 @@
+// Shared core operation, pipeline, CSR, and RVFI types.
 package riscv_pkg;
 
    parameter REGISTER_PORTS = 3;

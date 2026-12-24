@@ -1,3 +1,4 @@
+// Decode fetched instructions into pipeline operations and operands.
 import riscv_pkg::*;
 
 module riscv_idu (

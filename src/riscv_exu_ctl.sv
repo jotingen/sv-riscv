@@ -1,3 +1,4 @@
+// Control-flow execution, branch redirects, and RVFI reporting.
 import riscv_pkg::*;
 
 module riscv_exu_ctl (

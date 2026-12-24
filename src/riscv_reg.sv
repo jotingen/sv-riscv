@@ -1,3 +1,4 @@
+// Integer register file with write ports and register lock tracking.
 import riscv_pkg::*;
 
 module riscv_reg (

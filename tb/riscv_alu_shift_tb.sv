@@ -1,3 +1,4 @@
+// Directed tests for register-specified logical and arithmetic shifts.
 `timescale 1ns/1ps
 
 module riscv_alu_shift_tb;

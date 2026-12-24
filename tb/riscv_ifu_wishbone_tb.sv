@@ -1,3 +1,4 @@
+// Directed test for fetch backpressure and a halfword-aligned redirect.
 `timescale 1ns/1ps
 
 module riscv_ifu_wishbone_tb;

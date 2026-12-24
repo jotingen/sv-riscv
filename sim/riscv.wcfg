@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
+<!-- Vivado waveform layout for the RISC-V core simulation. -->
 <wave_config>
    <wave_state>
    </wave_state>

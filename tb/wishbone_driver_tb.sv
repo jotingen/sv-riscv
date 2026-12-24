@@ -1,3 +1,4 @@
+// Directed tests for Wishbone handshakes, flushing, responses, and faults.
 `timescale 1ns/1ps
 module wishbone_driver_tb;
    logic clock = 0;

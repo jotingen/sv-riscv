@@ -1,3 +1,4 @@
+// Fetch and assemble instructions over Wishbone, including redirected fetches.
 import wishbone_pkg::*;
 import riscv_pkg::*;
 

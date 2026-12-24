@@ -1,3 +1,4 @@
+// Randomized core simulation with Wishbone memory and RVFI checking.
 import wishbone_pkg::*;
 
 module tb ();

@@ -1,4 +1,4 @@
-//Class for memory block
+// Sparse randomized instruction memory with word reads and writes for simulation.
 
 class memory;
    rand logic compressed_0;

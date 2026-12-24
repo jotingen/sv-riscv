@@ -1,3 +1,4 @@
+// Single-outstanding Wishbone adapter with flush handling and sticky faults.
 module riscv_wishbone_driver (
     input logic clock,
     input logic reset,

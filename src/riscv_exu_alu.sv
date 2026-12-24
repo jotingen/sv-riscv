@@ -1,3 +1,4 @@
+// Arithmetic, logical, shift, multiply, and divide execution with RVFI results.
 import riscv_pkg::*;
 
 module riscv_exu_alu (

@@ -1,3 +1,4 @@
+# Experiment with PyEDA truth tables for compressed-instruction legality.
 from pyeda.inter import *
 
 
