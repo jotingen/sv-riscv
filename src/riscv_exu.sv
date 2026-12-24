@@ -1,5 +1,8 @@
-// In-order execution, hazard serialization, interrupt entry, and single-point retirement.
-module riscv_exu (
+// In-order execution, hazard serialization, interrupt and Hardware Error trap entry,
+// and single-point retirement.
+module riscv_exu #(
+   parameter int BUS_TIMEOUT = 1024
+) (
    input logic clock,
    input logic reset,
    input wishbone_pkg::bus_rsp_t bus_rsp,
@@ -7,6 +10,7 @@ module riscv_exu (
    output logic bus_fault,
    input riscv_pkg::csr_t csr,
    output riscv_pkg::trap_t trap,
+   output riscv_pkg::ras_error_t ras_error,
    output logic mret,
    output logic retire,
    output logic csr_write_en,
@@ -54,6 +58,7 @@ module riscv_exu (
    logic [63:0] commit_flush_seq;
    riscv_pkg::rvfi_t commit_rvfi;
    riscv_pkg::trap_t ctl_trap, lsu_trap, commit_trap;
+   riscv_pkg::ras_error_t ctl_ras, lsu_ras, lsu_bus_ras, commit_ras, commit_ras_out, hw_ras;
    logic ctl_mret, commit_mret;
    logic ctl_csr_write_en, commit_csr_write_en;
    logic [11:0] ctl_csr_write_addr, commit_csr_write_addr;
@@ -68,6 +73,10 @@ module riscv_exu (
    logic irq_any, irq_take, wfi_wait;
    logic [4:0] irq_code;
    logic [31:0] irq_vector;
+   // Issue-time consistency checks on the presented instruction. Any failure takes
+   // a precise Hardware Error trap (cause 19) at next_pc instead of executing it.
+   logic [$bits(riscv_pkg::op)-1:0] op_bits;
+   logic op_onehot, op_supported, decode_bad, hw_error;
 
    always_comb begin
       alu_supported =
@@ -153,10 +162,44 @@ module riscv_exu (
          && irq_any
          && !(idu_vld && idu.op.WFI && !idu.fault);
 
+      op_bits = idu.op;
+      op_onehot = op_bits != 0 && (op_bits & (op_bits - 1'b1)) == 0;
+      op_supported = alu_supported || ctl_supported || lsu_supported;
+      // A fetch fault carries no operation; otherwise exactly one supported op.
+      decode_bad = idu.fault ? op_bits != 0 : !(op_onehot && op_supported);
+      hw_ras = '0;
+      hw_ras.sev = riscv_pkg::RAS_UEC;
+      hw_ras.c = 1'b1;
+      hw_ras.pri = 2'd2;
+      hw_ras.ec = riscv_pkg::RAS_EC_INTERNAL;
+      hw_ras.pc = idu.addr;
+      hw_ras.insn = idu.data;
+      hw_ras.seq = idu.seq[31:0];
+      hw_ras.unit = riscv_pkg::RAS_UNIT_EXU;
+      if (decode_bad) begin
+         hw_ras.valid = 1'b1;
+         hw_ras.ait = riscv_pkg::RAS_AIT_SPA;
+         hw_ras.addr = idu.addr;
+         hw_ras.site = riscv_pkg::RAS_SITE_EXU_DECODE;
+         hw_ras.detail = {13'b0, idu.fault, op_onehot, op_supported};
+      end else if (idu.addr != next_pc) begin
+         hw_ras.valid = 1'b1;
+         hw_ras.ait = riscv_pkg::RAS_AIT_EXPECTED_PC;
+         hw_ras.addr = next_pc;
+         hw_ras.site = riscv_pkg::RAS_SITE_EXU_PC;
+      end else if (idu.seq != next_seq) begin
+         hw_ras.valid = 1'b1;
+         hw_ras.ait = riscv_pkg::RAS_AIT_EXPECTED_SEQ;
+         hw_ras.addr = next_seq[31:0];
+         hw_ras.site = riscv_pkg::RAS_SITE_EXU_SEQ;
+      end
+      hw_error = state == IDLE && !reset && !irq_take && idu_vld && hw_ras.valid;
+
       idu_ready =
            state == IDLE
          && !reset
          && !irq_take
+         && !hw_error
          && !wfi_wait
          && (alu_supported || ctl_supported || lsu_supported);
       unsupported_instruction =
@@ -186,6 +229,10 @@ module riscv_exu (
       trap = commit_trap;
       trap.valid = (state == RETIRE || state == INTERRUPT) && commit_trap.valid;
       mret = state == RETIRE && commit_mret;
+      // Precise events report with their trap; imprecise LSU bus events any time.
+      commit_ras_out = commit_ras;
+      commit_ras_out.valid = (state == RETIRE || state == INTERRUPT) && commit_ras.valid;
+      ras_error = riscv_pkg::ras_merge(commit_ras_out, lsu_bus_ras);
       retire = state == RETIRE && !commit_trap.valid;
       csr_write_en = state == RETIRE && commit_csr_write_en;
       csr_write_addr = commit_csr_write_addr;
@@ -224,12 +271,15 @@ module riscv_exu (
       .rvfi_valid(ctl_rvfi_valid),
       .rvfi(ctl_rvfi),
       .trap(ctl_trap),
+      .ras_error(ctl_ras),
       .mret(ctl_mret),
       .csr_write_en(ctl_csr_write_en),
       .csr_write_addr(ctl_csr_write_addr),
       .csr_write_data(ctl_csr_write_data)
    );
-   riscv_exu_lsu riscv_exu_lsu (
+   riscv_exu_lsu #(
+      .BUS_TIMEOUT(BUS_TIMEOUT)
+   ) riscv_exu_lsu (
       .clock(clock),
       .reset(reset),
       .bus_rsp(bus_rsp),
@@ -247,7 +297,9 @@ module riscv_exu (
       .done(lsu_done),
       .rvfi_valid(lsu_rvfi_valid),
       .rvfi(lsu_rvfi),
-      .trap(lsu_trap)
+      .trap(lsu_trap),
+      .ras_error(lsu_ras),
+      .bus_ras_error(lsu_bus_ras)
    );
 
    always_ff @(posedge clock) begin
@@ -261,6 +313,7 @@ module riscv_exu (
          commit_flush_seq <= '0;
          commit_rvfi <= '0;
          commit_trap <= '0;
+         commit_ras <= '0;
          commit_mret <= 1'b0;
          commit_csr_write_en <= 1'b0;
          commit_csr_write_addr <= '0;
@@ -278,6 +331,7 @@ module riscv_exu (
                commit_csr_write_en <= 1'b0;
                commit_mret <= 1'b0;
                commit_trap.valid <= 1'b1;
+               commit_ras.valid <= 1'b0;
                commit_trap.pc <= next_pc;
                commit_trap.cause <= {1'b1, 26'b0, irq_code};
                commit_trap.value <= '0;
@@ -285,9 +339,24 @@ module riscv_exu (
                commit_flush_addr <= irq_vector;
                commit_flush_seq <= next_seq;
                state <= INTERRUPT;
+            end else if (hw_error) begin
+               // Hardware Error trap: mepc = next_pc, mtval = 0, vector to BASE.
+               commit_write_en <= 1'b0;
+               commit_csr_write_en <= 1'b0;
+               commit_mret <= 1'b0;
+               commit_trap.valid <= 1'b1;
+               commit_ras <= hw_ras;
+               commit_trap.pc <= next_pc;
+               commit_trap.cause <= riscv_pkg::CAUSE_HARDWARE_ERROR;
+               commit_trap.value <= '0;
+               commit_flush <= 1'b1;
+               commit_flush_addr <= {csr.mtvec.BASE, 2'b00};
+               commit_flush_seq <= next_seq;
+               state <= INTERRUPT;
             end else if (idu_vld && idu_ready) begin
                commit_flush <= 1'b0;
                commit_trap <= '0;
+               commit_ras <= '0;
                commit_mret <= 1'b0;
                commit_csr_write_en <= 1'b0;
                if (alu_vld && alu_done && alu_rvfi_valid) begin
@@ -302,6 +371,7 @@ module riscv_exu (
                   commit_data <= ctl_data;
                   commit_rvfi <= ctl_rvfi;
                   commit_trap <= ctl_trap;
+                  commit_ras <= ctl_ras;
                   commit_mret <= ctl_mret;
                   commit_flush <= ctl_flush;
                   commit_flush_addr <= ctl_flush_addr;
@@ -323,6 +393,7 @@ module riscv_exu (
                commit_data <= lsu_data;
                commit_rvfi <= lsu_rvfi;
                commit_trap <= lsu_trap;
+               commit_ras <= lsu_ras;
                commit_flush <= lsu_trap.valid;
                commit_flush_addr <= {csr.mtvec.BASE, 2'b00};
                commit_flush_seq <= lsu_rvfi.order + 1'b1;

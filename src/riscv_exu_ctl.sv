@@ -18,6 +18,7 @@ module riscv_exu_ctl (
    output logic rvfi_valid,
    output riscv_pkg::rvfi_t rvfi,
    output riscv_pkg::trap_t trap,
+   output riscv_pkg::ras_error_t ras_error,
    output logic mret,
    output logic csr_write_en,
    output logic [11:0] csr_write_addr,
@@ -77,6 +78,7 @@ module riscv_exu_ctl (
          flush_addr = csr.mepc;
       end
       trap = '0;
+      ras_error = '0;
       if (done && (idu.op.ECALL || idu.op.EBREAK || idu.op.ILLEGAL || idu.fault
          || (csr_op && !csr_legal))
       ) begin
@@ -86,6 +88,10 @@ module riscv_exu_ctl (
          if (idu.fault) begin
             trap.cause = 32'd1;
             trap.value = idu.fault_addr;
+            ras_error = riscv_pkg::bus_ras(idu.fault_error, riscv_pkg::RAS_UNIT_IFU_BUS, 1'b1,
+               1'b0, idu.fault_addr);
+            ras_error.pc = idu.addr;
+            ras_error.seq = idu.seq[31:0];
          end else if (idu.op.ILLEGAL || csr_op) begin
             trap.cause = 32'd2;
             trap.value = idu.data;

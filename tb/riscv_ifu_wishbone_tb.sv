@@ -11,12 +11,22 @@ module riscv_ifu_wishbone_tb;
    wishbone_pkg::bus_req_t bus_req;
    logic bus_fault, ifu_vld;
    riscv_pkg::ifu_t ifu;
+   riscv_pkg::ras_error_t ras_error;
    int requests = 0;
+   // Fetch errors never consumed (flushed or discarded) are logged as UEDs.
+   int ued_events = 0;
    logic [31:0] first_addr, second_addr;
 
    riscv_ifu dut (.*);
    always #5 clock = ~clock;
-
+   always @(posedge clock) begin
+      if (!reset && ras_error.valid) begin
+         if (ras_error.sev != riscv_pkg::RAS_UED || ras_error.c || ras_error.unit != riscv_pkg::RAS_UNIT_IFU_BUS
+             || ras_error.ec != riscv_pkg::RAS_EC_PROTOCOL_IO || ras_error.addr[31:8] != 24'h4)
+            $fatal(1, "unexpected fetch RERI event %p", ras_error);
+         ued_events++;
+      end
+   end
    always @(posedge clock) begin
       if (reset) begin
          bus_rsp <= '0;
@@ -89,9 +99,11 @@ module riscv_ifu_wishbone_tb;
       @(negedge clock);
       flush = 0;
       while (!ifu_vld) @(negedge clock);
-      if (!ifu.fault || ifu.addr !== 32'h3fe || ifu.fault_addr !== 32'h400)
+      if (!ifu.fault || ifu.addr !== 32'h3fe || ifu.fault_addr !== 32'h400
+          || ifu.fault_error.status != riscv_pkg::BUS_ERR)
          $fatal(1, "straddling fetch fault addr=%h fault_addr=%h", ifu.addr, ifu.fault_addr);
       if (!bus_fault) $fatal(1, "fetch fault diagnostic was not set");
+      if (ued_events != 0) $fatal(1, "fetch error logged before it was discarded");
 
       // A fault on the first halfword reports the instruction address.
       flush = 1;
@@ -109,7 +121,10 @@ module riscv_ifu_wishbone_tb;
       flush = 0;
       while (!ifu_vld) @(negedge clock);
       if (ifu.fault || ifu.addr !== 32'h200 || ifu.data !== 32'h00000001)
-         $fatal(1, "fetch did not recover after a fault: %h at %h", ifu.data, ifu.addr);      $display("riscv_ifu_wishbone_tb passed");
+         $fatal(1, "fetch did not recover after a fault: %h at %h", ifu.data, ifu.addr);
+      @(negedge clock);
+      if (ued_events == 0) $fatal(1, "discarded fetch errors were not logged");
+      $display("riscv_ifu_wishbone_tb passed");
       $finish;
    end
 endmodule

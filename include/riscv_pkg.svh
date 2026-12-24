@@ -16,6 +16,114 @@ package riscv_pkg;
       logic [31:0] value;
    } trap_t;
 
+   // Exception code for internal hardware errors (privileged spec "Hardware error").
+   localparam logic [31:0] CAUSE_HARDWARE_ERROR = 32'd19;
+
+   // Wishbone termination outcome reported by riscv_wishbone_driver with each
+   // response. detail = {cycles waited in the bus cycle (saturating), Stall, Rty,
+   // Err, Ack} sampled at termination.
+   localparam logic [2:0] BUS_OK = 3'd0;
+   localparam logic [2:0] BUS_ERR = 3'd1;  // Slave Err
+   localparam logic [2:0] BUS_RTY = 3'd2;  // Slave Rty (the core does not retry)
+   localparam logic [2:0] BUS_TIMEOUT = 3'd3;  // No termination: cycle aborted
+   localparam logic [2:0] BUS_MULTI = 3'd4;  // More than one of Ack/Err/Rty
+   typedef struct packed {
+      logic [2:0] status;
+      logic [15:0] detail;
+   } bus_error_t;
+
+   // Hardware error event for the RISC-V RERI error record (riscv_reri). sev, c,
+   // pri, ec, tt, and ait use the RERI encodings. The record's info register holds
+   // {detail, site, unit, pc} and its supplemental info {seq, insn}, so unit/site
+   // name the exact RTL detection point. lost marks another same-cycle event that
+   // was dropped (logged as a multiple occurrence).
+   localparam logic [1:0] RAS_CE = 2'd1;  // Corrected
+   localparam logic [1:0] RAS_UED = 2'd2;  // Uncorrected, deferred
+   localparam logic [1:0] RAS_UEC = 2'd3;  // Uncorrected, critical
+   localparam logic [7:0] RAS_EC_INTERNAL = 8'd17;  // Internal datapath/execution unit
+   localparam logic [7:0] RAS_EC_PROTOCOL_IO = 8'd22;  // Bus Err: illegal input/output
+   localparam logic [7:0] RAS_EC_PROTOCOL_STATE = 8'd23;  // Illegal/unexpected bus state
+   localparam logic [7:0] RAS_EC_PROTOCOL_TIMEOUT = 8'd24;
+   localparam logic [7:0] RAS_EC_BUS_RETRY = 8'h80;  // Custom: Wishbone Rty, not retried
+   localparam logic [2:0] RAS_TT_UNSPECIFIED = 3'd0;
+   localparam logic [2:0] RAS_TT_READ = 3'd4;  // Explicit read, including fetch
+   localparam logic [2:0] RAS_TT_WRITE = 3'd5;  // Explicit write
+   localparam logic [3:0] RAS_AIT_NONE = 4'd0;
+   localparam logic [3:0] RAS_AIT_SPA = 4'd1;  // Physical bus address
+   localparam logic [3:0] RAS_AIT_EXPECTED_PC = 4'd4;  // Custom: expected next PC
+   localparam logic [3:0] RAS_AIT_EXPECTED_SEQ = 4'd5;  // Custom: expected retirement order
+
+   // Detecting units (info[39:32]) and their detection sites (info[47:40]).
+   localparam logic [7:0] RAS_UNIT_IFU_BUS = 8'd1;  // IFU Wishbone driver
+   localparam logic [7:0] RAS_UNIT_LSU_BUS = 8'd2;  // LSU Wishbone driver
+   localparam logic [7:0] RAS_UNIT_EXU = 8'd3;  // EXU issue checks
+   localparam logic [7:0] RAS_UNIT_LSU = 8'd4;  // LSU sequencer
+   // Bus driver sites 1-4 equal the BUS_* status of the failed termination.
+   localparam logic [7:0] RAS_SITE_BUS_SPURIOUS = 8'd5;  // Termination with no cycle
+   localparam logic [7:0] RAS_SITE_BUS_STATE = 8'd6;  // Illegal driver FSM state
+   localparam logic [7:0] RAS_SITE_EXU_DECODE = 8'd1;  // op not one-hot or unsupported
+   localparam logic [7:0] RAS_SITE_EXU_PC = 8'd2;  // Issued PC != architectural PC
+   localparam logic [7:0] RAS_SITE_EXU_SEQ = 8'd3;  // Issued seq != retirement order
+   localparam logic [7:0] RAS_SITE_LSU_LOST = 8'd1;  // Driver idle while awaiting data
+
+   typedef struct packed {
+      logic valid;
+      logic lost;
+      logic [1:0] sev;
+      logic c;
+      logic [1:0] pri;
+      logic [7:0] ec;
+      logic [2:0] tt;
+      logic [3:0] ait;
+      logic [31:0] addr;
+      logic [31:0] pc;
+      logic [31:0] insn;
+      logic [31:0] seq;
+      logic [7:0] unit;
+      logic [7:0] site;
+      logic [15:0] detail;
+   } ras_error_t;
+
+   // RERI event for a failed bus termination. Errors consumed by an instruction
+   // are containable UECs (the access-fault trap stops the instruction). Errors on
+   // discarded requests were not corrected, but no instruction consumed the failed
+   // data, so no immediate action is needed: they are UEDs. CE is reserved for
+   // errors the hardware actually corrected, which no current check does.
+   function automatic ras_error_t bus_ras(
+      input bus_error_t error,
+      input logic [7:0] unit,
+      input logic consumed,
+      input logic write,
+      input logic [31:0] addr
+   );
+      bus_ras = '0;
+      bus_ras.valid = error.status != BUS_OK;
+      bus_ras.sev = consumed ? RAS_UEC : RAS_UED;
+      bus_ras.c = consumed;
+      bus_ras.pri = error.status == BUS_TIMEOUT || error.status == BUS_MULTI ? 2'd2 : 2'd1;
+      case (error.status)
+         BUS_RTY: bus_ras.ec = RAS_EC_BUS_RETRY;
+         BUS_TIMEOUT: bus_ras.ec = RAS_EC_PROTOCOL_TIMEOUT;
+         BUS_MULTI: bus_ras.ec = RAS_EC_PROTOCOL_STATE;
+         default: bus_ras.ec = RAS_EC_PROTOCOL_IO;
+      endcase
+      bus_ras.tt = write ? RAS_TT_WRITE : RAS_TT_READ;
+      bus_ras.ait = RAS_AIT_SPA;
+      bus_ras.addr = addr;
+      bus_ras.unit = unit;
+      bus_ras.site = {5'b0, error.status};
+      bus_ras.detail = error.detail;
+   endfunction
+
+   // Single RERI event per cycle: keeps the more severe (then higher priority)
+   // event, a winning on ties, and marks lost when both were valid.
+   function automatic ras_error_t ras_merge(input ras_error_t a, input ras_error_t b);
+      if (!a.valid) return b;
+      if (!b.valid) return a;
+      ras_merge = {b.sev, b.pri} > {a.sev, a.pri} ? b : a;
+      ras_merge.lost = 1'b1;
+   endfunction
+
    typedef struct packed {
       logic ADD;
       logic ADDI;
@@ -88,11 +196,13 @@ package riscv_pkg;
       logic ILLEGAL;
    } op;
 
-   // Fetched instruction; fault marks a bus error at fault_addr (data is then zero).
+   // Fetched instruction; fault marks a bus error at fault_addr (data is then zero)
+   // and fault_error the failed termination.
    typedef struct packed {
       logic [31:0] addr;
       logic [31:0] data;
       logic        fault;
+      bus_error_t  fault_error;
       logic [31:0] fault_addr;
    } ifu_t;
 
@@ -112,6 +222,7 @@ package riscv_pkg;
       logic [4:0]   rs2;
       logic [31:0]  immed;
       logic         fault;
+      bus_error_t   fault_error;
       logic [31:0]  fault_addr;
    } idu_t;
 

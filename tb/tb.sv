@@ -16,6 +16,7 @@ module tb ();
    logic irq_timer = 0;
    logic irq_external = 0;
    logic [63:0] mtime = '0;
+   riscv_pkg::ras_error_t ras_error;
    wishbone_pkg::bus_req_t [1:0] bus_req;
    wishbone_pkg::bus_rsp_t [1:0] bus_rsp;
    wishbone_pkg::bus_req_t [1:0] pending_req;
@@ -47,6 +48,7 @@ module tb ();
       end else begin
          if (bus_inst_fault || bus_data_fault) $fatal(1, "Wishbone fault");
          if (unsupported_instruction) $fatal(1, "Unsupported instruction");
+         if (ras_error.valid) $fatal(1, "unexpected hardware error event %p", ras_error);
          if (rvfi_valid[0]) begin
             if (rvfi[0].trap)
                $fatal(1, "Pass %0d: unexpected trap at %h: %h (%s)",

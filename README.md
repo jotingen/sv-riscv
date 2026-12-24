@@ -15,7 +15,10 @@ shifted store data for byte and halfword accesses.
 `Stb` stays asserted until the request is accepted, and
 `Cyc` stays asserted until its response. Tags are zero. A bus `Err` or `Rty`
 latches the corresponding `bus_inst_fault` or `bus_data_fault` diagnostic until
-reset.
+reset. A cycle that receives no `Ack`/`Err`/`Rty` within `BUS_TIMEOUT` cycles
+(a `riscv_top` parameter, default 1024; 0 disables, maximum 4096) is aborted
+by dropping `Cyc` and completes as an error, as does a response asserting more
+than one termination signal.
 Data-bus errors retire as load/store access-fault exceptions; `Rty` is treated
 as an access fault, not retried. The LSU releases its adapter afterward so
 the handler can access memory despite the retained diagnostic.
@@ -71,8 +74,67 @@ level-sensitive input.
 drives `mtime`, `irq_software`, and `irq_timer` for the core; unmapped
 offsets return `Err`. Its base address is chosen by the system interconnect.
 Unknown extensions decode as illegal instructions rather than stalling.
-`unsupported_instruction` remains an internal-consistency diagnostic for a
-decoded operation without an execution path.
+
+## Hardware error reporting (RERI)
+
+Every detected hardware error is reported on the `ras_error` output of
+`riscv_top` (at most one event per cycle) for `src\riscv_reri.sv`, a RISC-V
+[RERI v1.0](https://github.com/riscv-non-isa/riscv-ras-eri) error bank with
+one error record on a 4 KiB Wishbone page. Errors that an instruction consumes
+also raise a precise trap, so software sees both the exception and a record
+saying exactly what failed and where.
+
+| Unit (`info_0[39:32]`) | Site (`info_0[47:40]`) | Condition | Class, `ec` | Trap |
+| --- | --- | --- | --- | --- |
+| 1 IFU bus | 1 `Err`, 2 `Rty`, 3 timeout, 4 multiple terminations | Fetch error on a decoded instruction | UEC (c=1); `ec` 22, `0x80` (custom retry), 24, 23 | Instruction access fault (1) |
+| 1 IFU bus | 1-4 | Fetch error on a prefetched or flushed request (never executed) | UED (c=0) | none |
+| 2 LSU bus | 1-4 | Load, store, LR/SC, or AMO beat error | UEC (c=1); as above | Load (5) or store/AMO (7) access fault |
+| 1/2 bus | 5 | `Ack`/`Err`/`Rty` with no bus cycle outstanding (ignored) | UED (c=0), 23 | none |
+| 1/2 bus | 6 | Illegal Wishbone adapter state (recovers to idle) | UEC (c=0, pri 3), 17 | none |
+| 3 EXU | 1 | Issued operation not one-hot, not executable, or present on a fetch fault | UEC (c=1), 17 | Hardware error (19) |
+| 3 EXU | 2 | Issued instruction PC differs from the architectural next PC | UEC (c=1), 17 | Hardware error (19) |
+| 3 EXU | 3 | Issued instruction order differs from the retirement order | UEC (c=1), 17 | Hardware error (19) |
+| 4 LSU | 1 | Data response lost (adapter idle while the LSU waits) | UEC (c=1), 17 | Hardware error (19) |
+
+Classes follow RERI: errors an instruction consumed are uncorrected critical
+(UEC). Uncorrected errors that no instruction consumed (a failed fetch that was
+discarded, a flushed access, an ignored spurious termination) need no immediate
+action and are uncorrected deferred (UED). No current check corrects an error, so
+the core never reports CE; the bank still implements the CE class for future
+correcting checks (for example ECC) and software injection.
+
+Hardware error traps (privileged exception code 19) do not execute or retire
+the instruction: `mepc` is the instruction's PC, `mtval` is 0 (the access
+address for an LSU lost response), and execution resumes at the `mtvec` base.
+Misaligned accesses, illegal instructions, and other architectural exceptions
+are not hardware errors and produce no record.
+
+Record contents:
+
+| Register | Contents |
+| --- | --- |
+| `status_0` | `v`, class bits `ce`/`ued`/`uec` (sticky history), `pri`, `mo`, `c`, `tt` (4 read/fetch, 5 write, 0 internal), `iv`, `ait`, `siv`, `tsv`, `rdip`, `ec` |
+| `addr_info_0` | Failing bus address (`ait` 1); for EXU site 2 the expected PC (`ait` 4, custom) and for site 3 the expected retirement order (`ait` 5, custom) |
+| `info_0` | `[31:0]` instruction PC, `[39:32]` unit, `[47:40]` site, `[63:48]` detail |
+| `suppl_info_0` | `[31:0]` instruction bits, `[63:32]` retirement order (RVFI `order`) |
+| `timestamp_0` | `mtime` when logged |
+
+`detail` is `{cycles waited[11:0], Stall, Rty, Err, Ack}` at termination for bus
+errors, `{Stall, Rty, Err, Ack}` plus the adapter state for a spurious
+termination, the illegal state for site 6, `{fetch fault, one-hot, executable}`
+for EXU site 1, and `{write, AMO}` for an LSU lost response.
+
+A valid record is overwritten by a more severe error, or by one of equal
+severity and higher priority; an equal-severity error or a second event dropped
+in the same cycle sets `mo`. `control_0` provides `else` and the `ces`, `ueds`,
+and `uecs` signal selections; the selection for the most severe recorded class
+drives `ras_signal_low`, `ras_signal_high`, or `ras_signal_platform` while
+the record is valid. Without an AIA, the platform should connect the selected
+signal to `irq_external`. `sinv`/`srdp`, the status write rules, and the WARL
+`status_0` mask (which lets software inject a record) follow the
+specification; error counters, `cece`, and `eid` are not implemented.
+`unsupported_instruction` remains a diagnostic that pulses alongside an EXU
+site 1 error.
 
 The RTL is under `src`. `bin\isa_decode.py` generates `src\riscv_decode.sv`
 and `tb\riscv_decode_fn.svh` from `config\instr_dict.yaml`; edit the input or
@@ -132,20 +194,21 @@ been verified.
 
 ## Verification
 
-`.\bin\run-directed-tests.ps1 -Test all` runs ten directed Questa testbenches.
+`.\bin\run-directed-tests.ps1 -Test all` runs eleven directed Questa testbenches.
 The instruction coverage is split across these suites:
 
 | Testbench | What it checks |
 | --- | --- |
-| `riscv_imc_tb` | Every RV32IMAC, Zicsr, and Zifencei operation, `MRET`, and `WFI` through decode, execution, and retirement, including divide-by-zero, signed division overflow, illegal CSR accesses, counters, LR/SC and AMOs, fetch faults, `WFI` stalls, and direct/vectored interrupt priority and masking. Uses the RVFI ISA monitor where supported, with explicit checks elsewhere. |
+| `riscv_imc_tb` | Every RV32IMAC, Zicsr, and Zifencei operation, `MRET`, and `WFI` through decode, execution, and retirement, including divide-by-zero, signed division overflow, illegal CSR accesses, counters, LR/SC and AMOs, fetch faults, data bus errors and timeouts, `WFI` stalls, direct/vectored interrupt priority and masking, and hardware error traps (wrong PC, corrupted decode, lost LSU response) with their RERI events. Uses the RVFI ISA monitor where supported, with explicit checks elsewhere. |
 | `riscv_idu_tb` | All 49,152 encodings with a compressed instruction prefix, compared against an independent RV32I expansion for legality, register operands, and immediates. |
 | `riscv_pipeline_tb` | Actual Wishbone fetch, mixed-width calls/returns, in-order retirement, `FENCE` after a delayed store, and fetch from the trap vector. |
 | `riscv_exu_lsu_tb` | Load/store widths and byte lanes, sign extension, backpressure, data traps and recovery, LR/SC reservations, all AMOs, and atomic misalignment and bus errors. |
 | `riscv_csr_tb` | Generated CSR reset values, access checks, write masks and WARL retention, aliases, `mip`/`mie`, counters and inhibit, the `time` input, and `mstatus` updates on trap entry and `MRET`. |
-| `riscv_ifu_wishbone_tb` | Fetch backpressure and redirects, and precise fetch faults including straddling instructions and recovery. |
+| `riscv_ifu_wishbone_tb` | Fetch backpressure and redirects, precise fetch faults including straddling instructions and recovery, and uncorrected deferred (UED) events for discarded fetch errors. |
 | `riscv_clint_tb` | CLINT `msip`, byte lanes, `mtime` counting and carry, `mtimecmp` comparison, and `Err` on unmapped offsets. |
+| `riscv_reri_tb` | RERI bank header, record-writing rules across CE/UED/UEC (severity, priority, `mo`, lost events, sticky history), info/supplemental registers, per-class signaling, `sinv`/`srdp`, status write protection, and logging disable. |
 
-Separate tests cover the Wishbone adapter, register shifts, and portable or Intel LPM multiply/divide arithmetic. This
+Separate tests cover the Wishbone adapter (including timeout, multiple terminations, spurious terminations, discarded errors, and illegal state recovery), register shifts, and portable or Intel LPM multiply/divide arithmetic. This
 is simulation coverage, not ISA certification.
 The RVFI generator isolates signed DIV/REM expressions from unsigned ternary
 context in the pinned upstream model so simulation uses signed arithmetic.
@@ -157,7 +220,8 @@ on Questa Starter without `svverification`. Each run checks 100 programs of
 128 retirements each, mixing 16- and 32-bit instructions, aligned word loads,
 and forward branches to known instruction boundaries. The seed defaults to
 `1`; pass `-Seed` to vary or replay a run. These simulations are not formal
-proofs.
+proofs. The randomized, pipeline, and riscv-tests benches also fail on any
+hardware error event, so the EXU PC, order, and decode checks run continuously.
 
 In VS Code, **Run Task** offers decoder, CSR package, and RVFI monitor
 generation, all or
@@ -214,6 +278,10 @@ firmware and toolchain; they are not standalone CPU tests for this core.
 - Misaligned loads and stores trap; firmware (for example OpenSBI) must emulate
   them.
 - AMOs are not bus-locked, and there is no PLIC or debug/trigger support.
+- Hardware error detection covers the bus, the LSU response path, and EXU issue
+  consistency. There is no register-file or CSR parity/ECC, no double-trap
+  detection (Smdbltrp), and RERI signals reach the hart only through
+  `irq_external` (no AIA).
 - Full architectural certification, formal proofs, FPGA synthesis/timing, and
   compiled-software/Linux boot have not been established.
 

@@ -19,6 +19,7 @@ module riscv_tests_tb;
    logic irq_timer = 0;
    logic irq_external = 0;
    logic [63:0] mtime = '0;
+   riscv_pkg::ras_error_t ras_error;
    logic [riscv_pkg::REGISTER_PORTS-1:0] rvfi_valid;
    riscv_pkg::rvfi_t [riscv_pkg::REGISTER_PORTS-1:0] rvfi;
 
@@ -88,6 +89,7 @@ module riscv_tests_tb;
                         rvfi[0].insn, rvfi[0].rd_addr, rvfi[0].rd_wdata, rvfi[0].trap, rvfi[0].pc_wdata);
          end
          if (unsupported_instruction) $fatal(1, "%s: unsupported instruction", name);
+         if (ras_error.valid) $fatal(1, "%s: hardware error event %p", name, ras_error);
          if (cycles > timeout) $fatal(1, "%s: timeout after %0d cycles, %0d retirements", name, cycles, retired);
       end
    end

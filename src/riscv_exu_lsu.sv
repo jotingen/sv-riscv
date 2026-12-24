@@ -1,7 +1,9 @@
 // Little-endian byte, halfword, and word accesses over aligned Wishbone beats, plus
 // RV32A LR/SC and AMO word operations. AMOs issue a read beat followed by a write
 // beat; the core is single-hart and serialized, so no other hart can interleave.
-module riscv_exu_lsu (
+module riscv_exu_lsu #(
+   parameter int BUS_TIMEOUT = 1024
+) (
    input logic clock,
    input logic reset,
    input wishbone_pkg::bus_rsp_t bus_rsp,
@@ -19,7 +21,10 @@ module riscv_exu_lsu (
    output logic done,
    output logic rvfi_valid,
    output riscv_pkg::rvfi_t rvfi,
-   output riscv_pkg::trap_t trap
+   output riscv_pkg::trap_t trap,
+   output riscv_pkg::ras_error_t ras_error,
+   // Imprecise events from the bus driver (not tied to the current instruction).
+   output riscv_pkg::ras_error_t bus_ras_error
 );
    // IDLE captures the operation and checks alignment/SC reservation, REQUEST waits
    // for the bus to accept a beat, WAIT_RESPONSE collects it (an AMO loops back to
@@ -28,6 +33,7 @@ module riscv_exu_lsu (
    state_t state;
    riscv_pkg::idu_t pending_idu;
    riscv_pkg::trap_t pending_trap;
+   riscv_pkg::ras_error_t pending_ras;
    // pending_write selects the current beat's direction; pending_read and
    // pending_wrote record whether the whole operation read or wrote memory (RVFI).
    logic [31:0] pending_rs1, pending_rs2, pending_addr, pending_wdata, response_data;
@@ -38,7 +44,8 @@ module riscv_exu_lsu (
    logic reservation_valid;
    logic [31:0] reservation_addr;
    logic [31:0] access_addr, shifted_data, load_result, amo_result, result;
-   logic req_ack, rsp_vld, rsp_err;
+   logic req_ack, rsp_vld, rsp_err, driver_idle;
+   riscv_pkg::bus_error_t rsp_error;
    logic [31:0] rsp_addr, rsp_data;
 
    assign busy = state != IDLE;
@@ -96,7 +103,10 @@ module riscv_exu_lsu (
       if (pending_idu.op.AMOMAXU_W) amo_result = rsp_data > pending_rs2 ? rsp_data : pending_rs2;
    end
 
-   riscv_wishbone_driver bus_driver (
+   riscv_wishbone_driver #(
+      .TIMEOUT(BUS_TIMEOUT),
+      .UNIT(riscv_pkg::RAS_UNIT_LSU_BUS)
+   ) bus_driver (
       .clock(clock),
       .reset(reset),
       .flush(1'b0),
@@ -108,10 +118,13 @@ module riscv_exu_lsu (
       .req_ack(req_ack),
       .rsp_vld(rsp_vld),
       .rsp_err(rsp_err),
+      .rsp_error(rsp_error),
       .rsp_addr(rsp_addr),
       .rsp_data(rsp_data),
       .rsp_ack(state == WAIT_RESPONSE),
+      .idle(driver_idle),
       .fault(bus_fault),
+      .ras_error(bus_ras_error),
       .bus_req(bus_req),
       .bus_rsp(bus_rsp)
    );
@@ -121,6 +134,7 @@ module riscv_exu_lsu (
          state <= IDLE;
          pending_idu <= '0;
          pending_trap <= '0;
+         pending_ras <= '0;
          pending_rs1 <= '0;
          pending_rs2 <= '0;
          pending_addr <= '0;
@@ -140,11 +154,13 @@ module riscv_exu_lsu (
          rvfi_valid <= 1'b0;
          rvfi <= '0;
          trap <= '0;
+         ras_error <= '0;
       end else begin
          register_write_en <= 1'b0;
          done <= 1'b0;
          rvfi_valid <= 1'b0;
          trap.valid <= 1'b0;
+         ras_error.valid <= 1'b0;
          if (reservation_clear) reservation_valid <= 1'b0;
          case (state)
             IDLE: if (idu_vld) begin
@@ -159,6 +175,7 @@ module riscv_exu_lsu (
                pending_wrote <= store_access && !is_amo;
                sc_fail <= 1'b0;
                pending_trap <= '0;
+               pending_ras <= '0;
                response_data <= '0;
                if (misaligned) begin
                   pending_trap.valid <= 1'b1;
@@ -185,6 +202,12 @@ module riscv_exu_lsu (
                   pending_trap.pc <= pending_idu.addr;
                   pending_trap.cause <= pending_writes_memory ? 32'd7 : 32'd5;
                   pending_trap.value <= pending_addr;
+                  // An AMO reports the beat that failed: its read or its write.
+                  pending_ras <= riscv_pkg::bus_ras(rsp_error, riscv_pkg::RAS_UNIT_LSU_BUS, 1'b1,
+                     pending_write, pending_addr);
+                  pending_ras.pc <= pending_idu.addr;
+                  pending_ras.insn <= pending_idu.data;
+                  pending_ras.seq <= pending_idu.seq[31:0];
                   state <= COMPLETE;
                end else if (pending_amo && !pending_write) begin
                   // AMO read beat done: keep the old value for rd and issue the write.
@@ -201,6 +224,29 @@ module riscv_exu_lsu (
                   end
                   state <= COMPLETE;
                end
+            end else if (driver_idle) begin
+               // The driver accepted the beat but has nothing in flight and nothing
+               // to return, so the response was lost: a hardware error trap.
+               pending_trap.valid <= 1'b1;
+               pending_trap.pc <= pending_idu.addr;
+               pending_trap.cause <= riscv_pkg::CAUSE_HARDWARE_ERROR;
+               pending_trap.value <= pending_addr;
+               pending_ras <= '0;
+               pending_ras.valid <= 1'b1;
+               pending_ras.sev <= riscv_pkg::RAS_UEC;
+               pending_ras.c <= 1'b1;
+               pending_ras.pri <= 2'd2;
+               pending_ras.ec <= riscv_pkg::RAS_EC_INTERNAL;
+               pending_ras.tt <= pending_write ? riscv_pkg::RAS_TT_WRITE : riscv_pkg::RAS_TT_READ;
+               pending_ras.ait <= riscv_pkg::RAS_AIT_SPA;
+               pending_ras.addr <= pending_addr;
+               pending_ras.pc <= pending_idu.addr;
+               pending_ras.insn <= pending_idu.data;
+               pending_ras.seq <= pending_idu.seq[31:0];
+               pending_ras.unit <= riscv_pkg::RAS_UNIT_LSU;
+               pending_ras.site <= riscv_pkg::RAS_SITE_LSU_LOST;
+               pending_ras.detail <= {14'b0, pending_write, pending_amo};
+               state <= COMPLETE;
             end
             COMPLETE: begin
                logic writes_rd;
@@ -213,6 +259,7 @@ module riscv_exu_lsu (
                done <= 1'b1;
                rvfi_valid <= 1'b1;
                trap <= pending_trap;
+               ras_error <= pending_ras;
                rvfi <= '0;
                rvfi.order <= pending_idu.seq;
                rvfi.insn <= pending_idu.data;

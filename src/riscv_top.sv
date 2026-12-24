@@ -1,5 +1,9 @@
 // Top-level core connecting the pipeline, register file, and Wishbone ports.
-module riscv_top (
+// BUS_TIMEOUT: cycles a Wishbone cycle may wait for Ack/Err/Rty before it is
+// aborted with an access fault (0 disables; max 4096).
+module riscv_top #(
+   parameter int BUS_TIMEOUT = 1024
+) (
    input logic clock,
    input logic reset,
    input wishbone_pkg::bus_rsp_t bus_inst_rsp,
@@ -13,6 +17,7 @@ module riscv_top (
    input logic irq_timer,
    input logic irq_external,
    input logic [63:0] mtime,
+   output riscv_pkg::ras_error_t ras_error,
    output logic [riscv_pkg::REGISTER_PORTS-1:0] rvfi_valid,
    output riscv_pkg::rvfi_t [riscv_pkg::REGISTER_PORTS-1:0] rvfi
 );
@@ -32,6 +37,10 @@ module riscv_top (
    logic flush;
    logic [31:0] flush_addr;
    logic [63:0] flush_seq;
+   riscv_pkg::ras_error_t ifu_ras, exu_ras;
+
+   // One RERI event per cycle; the most severe wins and a dropped one sets lost.
+   assign ras_error = riscv_pkg::ras_merge(exu_ras, ifu_ras);
 
    riscv_csr riscv_csr (
       .clock(clock),
@@ -63,12 +72,15 @@ module riscv_top (
       .write_addr(register_write),
       .write_data(register_write_data)
    );
-   riscv_ifu riscv_ifu (
+   riscv_ifu #(
+      .BUS_TIMEOUT(BUS_TIMEOUT)
+   ) riscv_ifu (
       .clock(clock),
       .reset(reset),
       .bus_rsp(bus_inst_rsp),
       .bus_req(bus_inst_req),
       .bus_fault(bus_inst_fault),
+      .ras_error(ifu_ras),
       .ifu_ready(ifu_ready),
       .flush(flush),
       .flush_addr(flush_addr),
@@ -87,7 +99,9 @@ module riscv_top (
       .idu_vld(idu_vld),
       .idu(idu)
    );
-   riscv_exu riscv_exu (
+   riscv_exu #(
+      .BUS_TIMEOUT(BUS_TIMEOUT)
+   ) riscv_exu (
       .clock(clock),
       .reset(reset),
       .bus_rsp(bus_data_rsp),
@@ -95,6 +109,7 @@ module riscv_top (
       .bus_fault(bus_data_fault),
       .csr(csr),
       .trap(trap),
+      .ras_error(exu_ras),
       .mret(mret),
       .retire(retire),
       .csr_write_en(csr_write_en),

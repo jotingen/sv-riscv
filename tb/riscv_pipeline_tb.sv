@@ -11,6 +11,7 @@ module riscv_pipeline_tb;
    logic irq_timer = 0;
    logic irq_external = 0;
    logic [63:0] mtime = '0;
+   riscv_pkg::ras_error_t ras_error;
    logic [riscv_pkg::REGISTER_PORTS-1:0] rvfi_valid;
    riscv_pkg::rvfi_t [riscv_pkg::REGISTER_PORTS-1:0] rvfi;
    logic [15:0] rvfi_errcode;
@@ -165,6 +166,7 @@ module riscv_pipeline_tb;
             retired <= retired + 1;
          end
          if (unsupported_instruction) $fatal(1, "unsupported instruction");
+         if (ras_error.valid) $fatal(1, "unexpected hardware error event %p", ras_error);
       end
    end
 

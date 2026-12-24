@@ -1,11 +1,14 @@
 // Fetch and assemble instructions using a halfword FIFO and Wishbone. Bus errors are
 // tagged on the affected halfwords and delivered in order as precise fetch faults.
-module riscv_ifu (
+module riscv_ifu #(
+   parameter int BUS_TIMEOUT = 1024
+) (
    input logic clock,
    input logic reset,
    input wishbone_pkg::bus_rsp_t bus_rsp,
    output wishbone_pkg::bus_req_t bus_req,
    output logic bus_fault,
+   output riscv_pkg::ras_error_t ras_error,
    input logic ifu_ready,
    input logic flush,
    input logic [31:0] flush_addr,
@@ -16,6 +19,7 @@ module riscv_ifu (
    // Set after a redirect to an odd halfword: the first beat's low half is skipped.
    logic skip_first_half;
    logic req_vld, req_ack, rsp_vld, rsp_err, rsp_ack;
+   riscv_pkg::bus_error_t rsp_error;
    logic [31:0] rsp_addr, rsp_data;
    // Three-entry halfword FIFO (entry 0 is oldest) with per-halfword address and
    // fault tag. Three entries hold the second half of a 32-bit instruction plus a
@@ -23,12 +27,19 @@ module riscv_ifu (
    logic [2:0][15:0] buffer_data, buffer_data_next;
    logic [2:0][31:0] buffer_addr, buffer_addr_next;
    logic [2:0] buffer_fault, buffer_fault_next;
+   riscv_pkg::bus_error_t [2:0] buffer_error, buffer_error_next;
    logic [1:0] count, count_next;
    logic   compressed;
+   // Errors on prefetched halfwords flushed before decode were never consumed, so
+   // they are logged as uncorrected deferred errors (UED) without a trap.
+   riscv_pkg::ras_error_t driver_ras, flushed_ras, flushed_ras_next;
    integer consumed;
 
    assign req_vld = !reset;
-   riscv_wishbone_driver bus_driver (
+   riscv_wishbone_driver #(
+      .TIMEOUT(BUS_TIMEOUT),
+      .UNIT(riscv_pkg::RAS_UNIT_IFU_BUS)
+   ) bus_driver (
       .clock(clock),
       .reset(reset),
       .req_vld(req_vld),
@@ -40,10 +51,13 @@ module riscv_ifu (
       .req_ack(req_ack),
       .rsp_vld(rsp_vld),
       .rsp_err(rsp_err),
+      .rsp_error(rsp_error),
       .rsp_addr(rsp_addr),
       .rsp_data(rsp_data),
       .rsp_ack(rsp_ack),
+      .idle(),
       .fault(bus_fault),
+      .ras_error(driver_ras),
       .bus_req(bus_req),
       .bus_rsp(bus_rsp)
    );
@@ -52,6 +66,7 @@ module riscv_ifu (
       buffer_data_next = buffer_data;
       buffer_addr_next = buffer_addr;
       buffer_fault_next = buffer_fault;
+      buffer_error_next = buffer_error;
       count_next = count;
       rsp_ack = 1'b0;
       ifu_vld = 1'b0;
@@ -67,10 +82,12 @@ module riscv_ifu (
          if (buffer_fault[0]) begin
             ifu.data = '0;
             ifu.fault = 1'b1;
+            ifu.fault_error = buffer_error[0];
             ifu.fault_addr = buffer_addr[0];
          end else if (!compressed && buffer_fault[1]) begin
             ifu.data = '0;
             ifu.fault = 1'b1;
+            ifu.fault_error = buffer_error[1];
             ifu.fault_addr = buffer_addr[1];
          end
          if (ifu_vld && ifu_ready) begin
@@ -81,6 +98,7 @@ module riscv_ifu (
                   buffer_data_next[i] = buffer_data[i+consumed];
                   buffer_addr_next[i] = buffer_addr[i+consumed];
                   buffer_fault_next[i] = buffer_fault[i+consumed];
+                  buffer_error_next[i] = buffer_error[i+consumed];
                end
             end
             count_next = count - consumed;
@@ -94,16 +112,28 @@ module riscv_ifu (
                buffer_data_next[count_next] = rsp_data[15:0];
                buffer_addr_next[count_next] = rsp_addr;
                buffer_fault_next[count_next] = rsp_err;
+               buffer_error_next[count_next] = rsp_error;
                count_next = count_next + 1'b1;
             end
             buffer_data_next[count_next] = rsp_data[31:16];
             buffer_addr_next[count_next] = rsp_addr + 32'd2;
             buffer_fault_next[count_next] = rsp_err;
+            buffer_error_next[count_next] = rsp_error;
             count_next = count_next + 1'b1;
          end
       end
 
-      if (flush) count_next = '0;
+      flushed_ras_next = '0;
+      if (flush) begin
+         count_next = '0;
+         for (int i = 2; i >= 0; i--) begin
+            if (i < count && buffer_fault[i]) begin
+               flushed_ras_next = riscv_pkg::bus_ras(buffer_error[i], riscv_pkg::RAS_UNIT_IFU_BUS,
+                  1'b0, 1'b0, buffer_addr[i]);
+            end
+         end
+      end
+      ras_error = riscv_pkg::ras_merge(driver_ras, flushed_ras);
    end
 
    always_ff @(posedge clock) begin
@@ -114,6 +144,8 @@ module riscv_ifu (
          buffer_data <= '0;
          buffer_addr <= '0;
          buffer_fault <= '0;
+         buffer_error <= '0;
+         flushed_ras <= '0;
       end else begin
          if (req_ack) pc <= pc + 32'd4;
          // Fetch restarts at the aligned word; an odd-halfword target drops its low half.
@@ -127,6 +159,8 @@ module riscv_ifu (
          buffer_data <= buffer_data_next;
          buffer_addr <= buffer_addr_next;
          buffer_fault <= buffer_fault_next;
+         buffer_error <= buffer_error_next;
+         flushed_ras <= flushed_ras_next;
       end
    end
 endmodule

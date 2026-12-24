@@ -1,6 +1,15 @@
-// Single-outstanding Wishbone adapter with flush handling. Bus errors are returned
-// with their response so callers can raise precise traps; fault is a sticky diagnostic.
-module riscv_wishbone_driver (
+// Single-outstanding Wishbone adapter with flush handling. Every response carries
+// its termination outcome so callers can raise precise traps:
+//  - Err, Rty, or more than one of Ack/Err/Rty (protocol violation) is an error.
+//  - A cycle with no termination after TIMEOUT cycles is aborted (Cyc dropped) and
+//    answered with a timeout error; TIMEOUT = 0 disables the watchdog (max 4096).
+// Errors that no caller will consume (flushed requests), terminations with no
+// cycle outstanding, and an illegal FSM state are reported directly on ras_error.
+// fault is a sticky diagnostic of any Err/Rty.
+module riscv_wishbone_driver #(
+   parameter int TIMEOUT = 1024,
+   parameter logic [7:0] UNIT = riscv_pkg::RAS_UNIT_LSU_BUS
+) (
    input logic clock,
    input logic reset,
    input logic flush,
@@ -12,10 +21,13 @@ module riscv_wishbone_driver (
    output logic req_ack,
    output logic rsp_vld,
    output logic rsp_err,
+   output riscv_pkg::bus_error_t rsp_error,
    output logic [31:0] rsp_addr,
    output logic [31:0] rsp_data,
    input logic rsp_ack,
+   output logic idle,
    output logic fault,
+   output riscv_pkg::ras_error_t ras_error,
    output wishbone_pkg::bus_req_t bus_req,
    input wishbone_pkg::bus_rsp_t bus_rsp
 );
@@ -34,15 +46,23 @@ module riscv_wishbone_driver (
    logic [3:0] select_bytes;
    logic write_request;
    logic [31:0] response_data;
-   logic response_error;
+   riscv_pkg::bus_error_t response_error;
    logic fault_seen;
+   // Cycles spent in BUS for the current request (saturating).
+   logic [11:0] wait_count;
+   logic live, terminated, timed_out, drop;
+   logic [2:0] terminations;
+   riscv_pkg::bus_error_t outcome;
+   riscv_pkg::ras_error_t spurious, dropped, event_next;
 
    always_comb begin
       req_ack = !reset && !flush && state == IDLE && req_vld;
       rsp_vld = !reset && !flush && state == RESPONSE;
-      rsp_err = response_error;
+      rsp_err = response_error.status != riscv_pkg::BUS_OK;
+      rsp_error = response_error;
       rsp_addr = address;
       rsp_data = response_data;
+      idle = state == IDLE;
       fault = fault_seen;
 
       bus_req = '0;
@@ -52,6 +72,55 @@ module riscv_wishbone_driver (
       bus_req.Adr = address;
       bus_req.Sel = select_bytes;
       bus_req.Data = data;
+
+      // Pipelined Wishbone allows the response in the same cycle as acceptance.
+      live = state == BUS && (accepted || (bus_req.Stb && !bus_rsp.Stall));
+      terminations = {bus_rsp.Rty, bus_rsp.Err, bus_rsp.Ack};
+      terminated = terminations != 0;
+      timed_out = TIMEOUT != 0 && state == BUS && !(live && terminated)
+         && wait_count >= 12'(TIMEOUT - 1);
+      drop = discarded || flush;
+
+      outcome.detail = {wait_count, bus_rsp.Stall, terminations};
+      if (timed_out) outcome.status = riscv_pkg::BUS_TIMEOUT;
+      else if ((terminations & (terminations - 3'd1)) != 0) outcome.status = riscv_pkg::BUS_MULTI;
+      else if (bus_rsp.Err) outcome.status = riscv_pkg::BUS_ERR;
+      else if (bus_rsp.Rty) outcome.status = riscv_pkg::BUS_RTY;
+      else outcome.status = riscv_pkg::BUS_OK;
+
+      // A failed termination or timeout of a flushed request was never consumed (UED).
+      dropped = riscv_pkg::bus_ras(outcome, UNIT, 1'b0, write_request, address);
+      dropped.valid = dropped.valid && drop && (timed_out || (live && terminated));
+
+      // A termination with no accepted request (or while stalled) is ignored: an
+      // uncorrected protocol error that affected no instruction (UED).
+      spurious = '0;
+      spurious.valid = terminated && !live;
+      spurious.sev = riscv_pkg::RAS_UED;
+      spurious.ec = riscv_pkg::RAS_EC_PROTOCOL_STATE;
+      spurious.unit = UNIT;
+      spurious.site = riscv_pkg::RAS_SITE_BUS_SPURIOUS;
+      spurious.addr = address;
+      spurious.detail = {10'b0, state, bus_rsp.Stall, terminations};
+
+      event_next = riscv_pkg::ras_merge(dropped, spurious);
+      // An illegal FSM state may have lost an in-flight transaction: critical and
+      // not containable. The driver recovers to IDLE.
+      if (!(state inside {IDLE, BUS, RESPONSE})) begin
+         event_next = '0;
+         event_next.valid = 1'b1;
+         event_next.lost = spurious.valid || dropped.valid;
+         event_next.sev = riscv_pkg::RAS_UEC;
+         event_next.c = 1'b0;
+         event_next.pri = 2'd3;
+         event_next.ec = riscv_pkg::RAS_EC_INTERNAL;
+         event_next.tt = riscv_pkg::RAS_TT_UNSPECIFIED;
+         event_next.ait = riscv_pkg::RAS_AIT_SPA;
+         event_next.addr = address;
+         event_next.unit = UNIT;
+         event_next.site = riscv_pkg::RAS_SITE_BUS_STATE;
+         event_next.detail = {14'b0, state};
+      end
    end
 
    always_ff @(posedge clock) begin
@@ -64,9 +133,12 @@ module riscv_wishbone_driver (
          select_bytes <= '0;
          write_request <= 1'b0;
          response_data <= '0;
-         response_error <= 1'b0;
+         response_error <= '0;
          fault_seen <= 1'b0;
+         wait_count <= '0;
+         ras_error <= '0;
       end else begin
+         ras_error <= event_next;
          case (state)
             IDLE:
             if (req_ack) begin
@@ -76,21 +148,20 @@ module riscv_wishbone_driver (
                write_request <= !req_rnw;
                accepted <= 1'b0;
                discarded <= 1'b0;
+               wait_count <= '0;
                state <= BUS;
             end
             BUS: begin
                if (flush) discarded <= 1'b1;
                if (bus_req.Stb && !bus_rsp.Stall) accepted <= 1'b1;
-               // Pipelined Wishbone allows the response in the same cycle as acceptance.
-               if (  (accepted || (bus_req.Stb && !bus_rsp.Stall))
-                  && (bus_rsp.Ack || bus_rsp.Err || bus_rsp.Rty)
-               ) begin
+               if (wait_count != '1) wait_count <= wait_count + 1'b1;
+               if ((live && terminated) || timed_out) begin
                   if (bus_rsp.Err || bus_rsp.Rty) fault_seen <= 1'b1;
-                  if (discarded || flush) begin
+                  if (drop) begin
                      state <= IDLE;
                   end else begin
-                     response_data <= bus_rsp.Data;
-                     response_error <= bus_rsp.Err || bus_rsp.Rty;
+                     response_data <= timed_out ? '0 : bus_rsp.Data;
+                     response_error <= outcome;
                      state <= RESPONSE;
                   end
                end

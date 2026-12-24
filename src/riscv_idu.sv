@@ -696,6 +696,7 @@ module riscv_idu (
          idu_next.rs2_used = 1'b0;
          idu_next.immed = '0;
          idu_next.fault = 1'b1;
+         idu_next.fault_error = ifu.fault_error;
          idu_next.fault_addr = ifu.fault_addr;
       end
       if (!idu_next.rs1_used) idu_next.rs1 = '0;

@@ -14,6 +14,7 @@ module riscv_exu_lsu_tb;
    logic busy, done, rvfi_valid;
    riscv_pkg::rvfi_t rvfi;
    riscv_pkg::trap_t trap;
+   riscv_pkg::ras_error_t ras_error, bus_ras_error;
    integer sequence_number = 0;
    logic auto_mem = 0;
    logic auto_err = 0;
@@ -22,6 +23,8 @@ module riscv_exu_lsu_tb;
 
    riscv_exu_lsu dut (.*);
    always #5 clock = ~clock;
+   // Every bus error here is consumed by its access, so the driver reports none itself.
+   always @(posedge clock) if (!reset && bus_ras_error.valid) $fatal(1, "imprecise bus event %p", bus_ras_error);
    task automatic step();
       @(posedge clock);
       #1;
