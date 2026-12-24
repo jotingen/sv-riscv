@@ -127,7 +127,7 @@ module riscv_exu_alu (
          if (idu.op.SLL) begin
             done = '1;
             register_write_en = '1;
-            register_write_data[31:0] = rs1_data[31:0] << idu.rs2[5:0];
+            register_write_data[31:0] = rs1_data[31:0] << rs2_data[4:0];
          end
          if (idu.op.SLLI) begin
             done = '1;
@@ -161,7 +161,7 @@ module riscv_exu_alu (
          if (idu.op.SRA) begin
             done = '1;
             register_write_en = '1;
-            register_write_data[31:0] = $signed(rs1_data[31:0]) >>> idu.rs2[5:0];
+            register_write_data[31:0] = $signed(rs1_data[31:0]) >>> rs2_data[4:0];
          end
          if (idu.op.SRAI) begin
             done = '1;
@@ -171,7 +171,7 @@ module riscv_exu_alu (
          if (idu.op.SRL) begin
             done = '1;
             register_write_en = '1;
-            register_write_data[31:0] = rs1_data[31:0] >> idu.rs2[5:0];
+            register_write_data[31:0] = rs1_data[31:0] >> rs2_data[4:0];
          end
          if (idu.op.SRLI) begin
             done = '1;
