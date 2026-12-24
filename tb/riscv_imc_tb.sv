@@ -19,10 +19,9 @@ module riscv_imc_tb;
    logic [63:0] mtime = '0;
    logic fetch_fault = 0;
    logic [2:0] fetch_fault_status = riscv_pkg::BUS_ERR;
-   // RERI error event expected with the next retirement; only hardware errors report
-   // one. pri, detail, and lost are not compared.
+   // RERI error event expected with the next instruction; registered with the event
+   // checker when that instruction is presented.
    riscv_pkg::ras_error_t expect_ras = '0;
-   logic allow_unsupported = 0;
    logic [31:0] fetch_fault_addr = '0;
    riscv_pkg::op seen = '0;
    logic [31:0] rs1_data, rs2_data, register_write_data;
@@ -39,14 +38,17 @@ module riscv_imc_tb;
    integer retired = 0;
    integer requests = 0;
    logic expect_intr = 0;
-   logic allow_bus_fault = 0;
    logic [1:0] response_error = 0;
    logic mret_seen = 0;
 
    riscv_idu decode (.*);
    riscv_exu execute (.*);
    riscv_csr csrs (.*);
-   riscv_reg registers (
+   // Every trap/interrupt entry and RERI event must be one the test registered.
+   riscv_event_checker events (
+      .clock(clock), .reset(reset), .trap(trap), .ras_error(ras_error),
+      .retire_valid(rvfi_valid[0]), .retire_pc(rvfi[0].pc_rdata)
+   );   riscv_reg registers (
       .clock(clock), .reset(reset),
       .rs1_addr(idu.rs1), .rs2_addr(idu.rs2),
       .rs1_data(rs1_data), .rs2_data(rs2_data),
@@ -77,6 +79,9 @@ module riscv_imc_tb;
       .rvfi_mem_extamo({rvfi[2].mem_extamo, rvfi[1].mem_extamo, rvfi[0].mem_extamo}),
       .errcode(rvfi_errcode)
    );
+   // The monitor assertion must stay silent through the injected bus errors, timeouts,
+   // and fetch faults below, since those are handled by traps and RERI.
+   bind monitor riscv_rvfimon_assert rvfimon_assert (.*);
    always #5 clock = ~clock;
    // Byte-addressed memory on the EXU data port, answering the cycle after each strobe.
    // response_error selects the termination: 0 ACK, 1 ERR, 2 RTY, 3 none (the driver
@@ -100,8 +105,6 @@ module riscv_imc_tb;
                   memory[bus_req.Adr + lane] <= bus_req.Data[8*lane +: 8];
             end
          end
-         if ((unsupported_instruction && !allow_unsupported) || (bus_fault && !allow_bus_fault))
-            $fatal(1, "unexpected execution fault");
          if (mret) begin
             if (!rvfi_valid[0] || rvfi[0].insn != 32'h30200073 || trap.valid)
                $fatal(1, "MRET retirement pulse");
@@ -174,17 +177,11 @@ module riscv_imc_tb;
       ras.unit = unit;
       ras.site = site;
    endfunction
-   // Checks this cycle's RERI output against expect_ras, then clears it.
-   task automatic check_ras(input string context_name);
-      riscv_pkg::ras_error_t got;
-      got = ras_error;
-      got.pri = 0;
-      got.detail = 0;
-      got.lost = 0;
-      if (got.valid !== expect_ras.valid || (expect_ras.valid && got !== expect_ras))
-         $fatal(1, "RERI event %s got %p expected %p", context_name, ras_error, expect_ras);
+   // Registers the pending expect_ras (if any) with the event checker.
+   function automatic void register_ras();
+      if (expect_ras.valid) events.expect_ras(expect_ras);
       expect_ras = '0;
-   endtask
+   endfunction
    // Presents an instruction that fails an EXU issue check (instead of executing it):
    // expects a Hardware Error trap (cause 19, mtval 0) at the architectural pc with no
    // retirement, a flush to the mtvec base, and an EXU RERI event at site.
@@ -197,6 +194,8 @@ module riscv_imc_tb;
       expect_ras = ras(riscv_pkg::RAS_UNIT_EXU, site, riscv_pkg::RAS_EC_INTERNAL,
                        riscv_pkg::RAS_TT_UNSPECIFIED, ait, ras_addr, insn);
       expect_ras.pc = addr;
+      events.expect_trap(riscv_pkg::CAUSE_HARDWARE_ERROR, old_pc, 0);
+      register_ras();
       @(negedge clock);
       if (!ifu_ready) $fatal(1, "decoder not ready");
       ifu.addr = addr;
@@ -206,15 +205,10 @@ module riscv_imc_tb;
       ifu_vld = 1;
       step();
       ifu_vld = 0;
-      for (int n = 0; !trap.valid; n++) begin
-         if (n > 10 || rvfi_valid != 0) $fatal(1, "hardware error %0d was not trapped", site);
-         step();
-      end
-      if (trap.cause != riscv_pkg::CAUSE_HARDWARE_ERROR || trap.pc != old_pc || trap.value != 0
-          || rvfi_valid != 0 || !flush || flush_addr != {csr.mtvec.BASE, 2'b00})
-         $fatal(1, "hardware error entry cause=%0d pc=%h flush=%h", trap.cause, trap.pc,
-                flush_addr);
-      check_ras($sformatf("hardware error site %0d", site));
+      // A missing trap leaves this waiting; the event checker reports it as a hang.
+      while (!trap.valid) step();
+      if (rvfi_valid != 0 || !flush || flush_addr != {csr.mtvec.BASE, 2'b00})
+         $fatal(1, "hardware error entry site %0d flush=%h", site, flush_addr);
       pc = flush_addr;
       step();
       if (csr.mepc != old_pc || csr.mcause != riscv_pkg::CAUSE_HARDWARE_ERROR || csr.mtval != 0)
@@ -235,6 +229,8 @@ module riscv_imc_tb;
    );
       logic [31:0] old_pc;
       old_pc = pc;
+      if (cause >= 0) events.expect_trap(cause, pc, value);
+      register_ras();
       @(negedge clock);
       if (!ifu_ready) $fatal(1, "decoder not ready");
       ifu.addr = pc;
@@ -257,11 +253,8 @@ module riscv_imc_tb;
          $fatal(1, "instruction %h pc=%h rd=%0d data=%h next=%h trap=%b",
                 insn, pc, rvfi[0].rd_addr, rvfi[0].rd_wdata,
                 rvfi[0].pc_wdata, rvfi[0].trap);
-      if (cause >= 0 && (!trap.valid || trap.cause != cause ||
-                         trap.value != value || trap.pc != pc || register_write_en))
-         $fatal(1, "incorrect precise exception insn=%h", insn);
-      check_ras($sformatf("insn=%h", insn));
-      expect_ras = '0;
+      if (cause >= 0 && register_write_en)
+         $fatal(1, "trapping instruction %h wrote a register", insn);
       pc = next_pc;
       retired++;
       expect_intr = cause >= 0;
@@ -276,13 +269,11 @@ module riscv_imc_tb;
    task automatic take_interrupt(input logic [31:0] cause, input logic [31:0] vector);
       logic [31:0] return_pc;
       return_pc = pc;
-      for (int n = 0; !trap.valid; n++) begin
-         if (n > 10) $fatal(1, "interrupt %h was not taken", cause);
-         step();
-      end
-      if (trap.cause != cause || trap.pc != return_pc || rvfi_valid != 0 || !flush ||
-          flush_addr != vector)
-         $fatal(1, "interrupt entry cause=%h pc=%h flush=%h", trap.cause, trap.pc, flush_addr);
+      events.expect_trap(cause, return_pc, 0);
+      // An interrupt that is never taken leaves this waiting; the checker reports a hang.
+      while (!trap.valid) step();
+      if (rvfi_valid != 0 || !flush || flush_addr != vector)
+         $fatal(1, "interrupt entry cause=%h flush=%h", trap.cause, flush_addr);
       step();
       if (csr.mepc != return_pc || csr.mcause != cause || csr.mtval != 0 ||
           csr.mstatus.MIE || !csr.mstatus.MPIE)
@@ -439,7 +430,6 @@ module riscv_imc_tb;
       run_insn(i(2, 5, 10, 0, 3), 0, 0, 0, 4, 'h123);
       run_insn(s(1, 10, 11, 2), 0, 0, 0, 6, 'h125);
       // Bus ERR on a load and RTY on a store raise access faults; then a clean load.
-      allow_bus_fault = 1;
       // Each also reports a RERI event: Err as a protocol error (ec 22) and Rty as
       // the custom retry code, with the transaction type, address, PC, instruction,
       // and the LSU bus unit/site of the failed termination.
@@ -496,7 +486,6 @@ module riscv_imc_tb;
       // (non-one-hot) decode, each take a Hardware Error trap instead of executing.
       run_hw_error(i(0, 5, 0, 1), pc + 8, riscv_pkg::RAS_SITE_EXU_PC,
                    riscv_pkg::RAS_AIT_EXPECTED_PC, pc);
-      allow_unsupported = 1;
       fork
          run_hw_error(i(0, 5, 0, 1), pc, riscv_pkg::RAS_SITE_EXU_DECODE, riscv_pkg::RAS_AIT_SPA, pc);
          begin
@@ -507,7 +496,6 @@ module riscv_imc_tb;
             release idu.op;
          end
       join
-      allow_unsupported = 0;
 
       // Zicsr read/modify/write forms on mscratch.
       run_insn(csr_op(1, 0, 0, 'h340), 0, 0, pc+4);           // CSRRW x0, mscratch, x0
@@ -628,10 +616,11 @@ module riscv_imc_tb;
       run_insn(i(0, 0, 0, 0), 0, 0, pc+4);
       irq_timer = 0;
       if (&seen !== 1'b1) $fatal(1, "missing RV32IMAC operation coverage: %h", ~seen);
+      events.check("riscv_imc_tb");
       $display("riscv_imc_tb passed (%0d instructions, all RV32IMAC/Zicsr/Zifencei operations plus MRET, WFI, interrupts, and traps)", retired);
       $finish;
    end
    initial begin
-      #400000 $fatal(1, "instruction integration timeout");
+      #400000 events.hang("instruction integration timeout");
    end
 endmodule

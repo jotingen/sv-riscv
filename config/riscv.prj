@@ -17,7 +17,8 @@ sv  riscv ../src/riscv_wishbone_driver.sv
 sv  riscv ../src/riscv_clint.sv
 sv  riscv ../src/riscv_reri.sv
 
-sv  riscv ../asserts/riscv_idu_assert.sv
+sv  riscv ../asserts/riscv_assert.sv
 sv  riscv ../tb/riscv_rvfimon.v
 sv  riscv ../tb/asserts/riscv_rvfimon_assert.sv
+sv  riscv ../tb/riscv_event_checker.sv
 sv  riscv ../tb/tb.sv

@@ -235,6 +235,22 @@ For the Intel LPM test, `220model.v` is found under the Questa installation;
 set `INTEL_LPM_MODEL` to its full path if it is elsewhere. Simulation output
 and logs are saved in an ignored `sim\questa-*` directory for each run.
 
+Assertions catch only coding errors and protocol violations that are assumed
+never to happen. `asserts\riscv_assert.sv` is bound into `riscv_top` by
+`tb`, `riscv_pipeline_tb` and `riscv_tests_tb`. It checks for unknown
+clock, reset, fetch data and decode output. `tb\asserts\riscv_rvfimon_assert.sv`
+is bound in `riscv_imc_tb` and flags RVFI ISA mismatches on retirements that
+did not trap. Conditions the core handles with a trap or a RERI record never
+stop simulation; these include bus errors, timeouts, bad terminations and
+hardware-error traps.
+
+Instead, `tb\riscv_event_checker.sv` scoreboards those events. Each test
+registers the traps, interrupts and RERI records it expects. At the end of the
+test, `check` fails if an event was unexpected, did not match (cause, `mepc`,
+`mtval`, RERI type and address), or never occurred. A watchdog reports a hang
+if nothing retires or traps for `HANG_CYCLES` cycles. On any failure, the
+event history is printed. `riscv_tests_tb` permits traps because the
+riscv-tests programs trap on purpose.
 From PowerShell at the repository root, the equivalent commands include:
 
 ```powershell

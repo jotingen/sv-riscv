@@ -86,7 +86,7 @@ $sources = @()
 foreach ($line in Get-Content (Join-Path $root 'config\riscv.prj')) {
    if ($line -match '^\s*sv\s+\S+\s+(\S+)\s*$') {
       $relative = $Matches[1] -replace '/', '\'
-      if ($randomized -or $relative -match '^\.\.\\(include|src)\\') {
+      if ($randomized -or $relative -match '^\.\.\\(include|src|asserts|tb\\asserts)\\') {
          $sources += [System.IO.Path]::GetFullPath((Join-Path (Join-Path $root 'config') $relative))
       }
    }
@@ -102,6 +102,7 @@ if ($randomized) {
       $tests = @($Test)
    }
    $sources += Join-Path $root 'tb\riscv_rvfimon.v'
+   $sources += Join-Path $root 'tb\riscv_event_checker.sv'
    foreach ($name in $tests) {
       $sources += Join-Path $root "tb\$name.sv"
    }

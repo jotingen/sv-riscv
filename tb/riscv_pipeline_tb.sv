@@ -20,6 +20,11 @@ module riscv_pipeline_tb;
    integer data_requests = 0;
 
    riscv_top dut (.*);
+   bind riscv_top riscv_assert riscv_assert_inst (.*);
+   riscv_event_checker events (
+      .clock(clock), .reset(reset), .trap(dut.trap), .ras_error(ras_error),
+      .retire_valid(rvfi_valid[0]), .retire_pc(rvfi[0].pc_rdata)
+   );
    riscv_rvfimon monitor (
       .clock(clock),
       .reset(reset),
@@ -111,7 +116,6 @@ module riscv_pipeline_tb;
             bus_data_rsp.Ack <= 1'b1;
             data_delay <= 0;
          end
-         if (bus_inst_fault || bus_data_fault) $fatal(1, "unexpected bus fault");
          if (rvfi_errcode !== 0) $fatal(1, "RVFI monitor error %h", rvfi_errcode);
          if (rvfi_valid[0]) begin
             // Expected values follow the program in instruction(), indexed by retirement.
@@ -158,6 +162,7 @@ module riscv_pipeline_tb;
                       rvfi[0].rd_addr != 12 || rvfi[0].rd_wdata != 1 ||
                       dut.csr.mepc != 'h252 || dut.csr.mcause != 11)
                      $fatal(1, "trap handler fetch/CSR state");
+                  events.check("riscv_pipeline_tb");
                   $display("riscv_pipeline_tb passed");
                   $finish;
                end
@@ -165,13 +170,13 @@ module riscv_pipeline_tb;
             endcase
             retired <= retired + 1;
          end
-         if (unsupported_instruction) $fatal(1, "unsupported instruction");
-         if (ras_error.valid) $fatal(1, "unexpected hardware error event %p", ras_error);
       end
    end
 
    initial begin
+      // The program's only trap is the ECALL at 0x252; anything else fails the check.
+      events.expect_trap(11, 'h252, 0);
       #20 reset = 0;
-      #20000 $fatal(1, "pipeline timeout");
+      #20000 events.hang("pipeline timeout");
    end
 endmodule

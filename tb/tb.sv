@@ -46,13 +46,12 @@ module tb ();
          pending_req <= '0;
          retired <= 0;
       end else begin
-         if (bus_inst_fault || bus_data_fault) $fatal(1, "Wishbone fault");
-         if (unsupported_instruction) $fatal(1, "Unsupported instruction");
-         if (ras_error.valid) $fatal(1, "unexpected hardware error event %p", ras_error);
+         // Traps, faults, and RERI events are recorded by the event checker; the random
+         // program expects none, so any one fails the end-of-test check.
          if (rvfi_valid[0]) begin
             if (rvfi[0].trap)
-               $fatal(1, "Pass %0d: unexpected trap at %h: %h (%s)",
-                      pass, rvfi[0].pc_rdata, rvfi[0].insn, mem.inst.disasm(rvfi[0].insn));
+               $display("Pass %0d: trap at %h: %h (%s)",
+                        pass, rvfi[0].pc_rdata, rvfi[0].insn, mem.inst.disasm(rvfi[0].insn));
             retired <= retired + 1;
             if (rvfi[0].insn[1:0] != 2'b11) compressed <= compressed + 1;
             if (rvfi[0].mem_rmask != 0) loads <= loads + 1;
@@ -88,7 +87,16 @@ module tb ();
 
    riscv_top DUT (.*);
 
-   bind DUT.riscv_idu riscv_idu_assert riscv_idu_assert_inst (.*);
+   bind riscv_top riscv_assert riscv_assert_inst (.*);
+
+   riscv_event_checker events (
+      .clock,
+      .reset,
+      .trap        (DUT.trap),
+      .ras_error,
+      .retire_valid(rvfi_valid[0]),
+      .retire_pc   (rvfi[0].pc_rdata)
+   );
 
    riscv_rvfimon rvfimon (
       .clock,
@@ -132,12 +140,13 @@ module tb ();
          for (int cycle = 0; cycle < MAX_CYCLES_PER_PASS && retired < RETIREMENTS_PER_PASS; cycle++)
             @(negedge clock);
          if (retired != RETIREMENTS_PER_PASS)
-            $fatal(1, "Pass %0d timed out after %0d retirements", pass, retired);
+            events.hang($sformatf("pass %0d timed out after %0d retirements", pass, retired));
          if (rvfi_errcode !== 0) $fatal(1, "RVFI error %h at end of pass %0d", rvfi_errcode, pass);
       end
       if (compressed == 0 || compressed == PASSES * RETIREMENTS_PER_PASS || loads == 0 || redirects == 0)
          $fatal(1, "Missing randomized stimulus: %0d compressed, %0d loads, %0d redirects",
                 compressed, loads, redirects);
+      events.check("tb");
       $display("tb passed (%0d passes, %0d retirements; %0d compressed, %0d loads, %0d redirects)",
                PASSES, PASSES * RETIREMENTS_PER_PASS, compressed, loads, redirects);
       $finish;

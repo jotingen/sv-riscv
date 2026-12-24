@@ -34,6 +34,13 @@ module riscv_tests_tb;
    logic trace = 0;
 
    riscv_top dut (.*);
+   bind riscv_top riscv_assert riscv_assert_inst (.*);
+   // The programs check their own traps, so traps are only recorded; RERI events and
+   // hangs still fail.
+   riscv_event_checker #(.HANG_CYCLES(20000)) events (
+      .clock(clock), .reset(reset), .trap(dut.trap), .ras_error(ras_error),
+      .retire_valid(rvfi_valid[0]), .retire_pc(rvfi[0].pc_rdata)
+   );
    assign bus_req[0] = bus_data_req;
    assign bus_req[1] = bus_inst_req;
    assign bus_data_rsp = bus_rsp[0];
@@ -48,6 +55,7 @@ module riscv_tests_tb;
    // (failing test number << 1) | 1.
    task automatic finish_test(input logic [31:0] value);
       if (value == 1) begin
+         events.check(name);
          $display("riscv_tests_tb %s passed (%0d retirements, %0d cycles)", name, retired, cycles);
          $finish;
       end
@@ -88,13 +96,13 @@ module riscv_tests_tb;
                $display("%0d pc=%h insn=%h rd=x%0d=%h trap=%b next=%h", retired, rvfi[0].pc_rdata,
                         rvfi[0].insn, rvfi[0].rd_addr, rvfi[0].rd_wdata, rvfi[0].trap, rvfi[0].pc_wdata);
          end
-         if (unsupported_instruction) $fatal(1, "%s: unsupported instruction", name);
-         if (ras_error.valid) $fatal(1, "%s: hardware error event %p", name, ras_error);
-         if (cycles > timeout) $fatal(1, "%s: timeout after %0d cycles, %0d retirements", name, cycles, retired);
+         if (cycles > timeout)
+            events.hang($sformatf("%s: timeout after %0d cycles, %0d retirements", name, cycles, retired));
       end
    end
 
    initial begin
+      events.allow_traps = 1;
       foreach (memory[n]) memory[n] = 0;
       if (!$value$plusargs("hex=%s", hex)) $fatal(1, "missing +hex=<file>");
       if (!$value$plusargs("tohost=%h", tohost)) $fatal(1, "missing +tohost=<address>");

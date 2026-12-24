@@ -1,6 +1,8 @@
-// Simulation assertions for reset, clock, and decoded instruction validity.
+// Core-level simulation assertions, bound into riscv_top by the core testbenches with
+// "bind riscv_top riscv_assert riscv_assert_inst (.*);": clock/reset, fetch input, and
+// decoded instruction validity.
 import riscv_pkg::*;
-module riscv_idu_assert (
+module riscv_assert (
    input logic clock,
    input logic reset,
 
@@ -51,7 +53,16 @@ module riscv_idu_assert (
    end
 
 
-   //Output
+   // These only cover coding errors and assumed-never protocol    violations. Fetch faults need no
+      // exemption: the IFU zeroes faulted instruction data, so a handled access fault still
+      // presents known values.
+
+   //Input: a slave that acknowledges a fetch must return known data (protocol)
+   ifu_x_assert :
+   assert property (@(posedge clock) if (enable_assert) if (ifu_vld) !$isunknown(ifu))
+   else $fatal(1, "%m assertion fail");
+
+   //Output: known fetch data must decode to known values (coding)
    idu_x_assert :
    assert property (@(posedge clock) if (enable_assert) if (idu_vld) ^idu !== 'x)
    else $fatal(1, "%m assertion fail");

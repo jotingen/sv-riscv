@@ -135,11 +135,12 @@ $sources = @()
 foreach ($line in Get-Content (Join-Path $root 'config\riscv.prj')) {
    if ($line -match '^\s*sv\s+\S+\s+(\S+)\s*$') {
       $relative = $Matches[1] -replace '/', '\'
-      if ($relative -match '^\.\.\\(include|src)\\') {
+      if ($relative -match '^\.\.\\(include|src|asserts)\\') {
          $sources += [System.IO.Path]::GetFullPath((Join-Path (Join-Path $root 'config') $relative))
       }
    }
 }
+$sources += Join-Path $root 'tb\riscv_event_checker.sv'
 $sources += Join-Path $root 'tb\riscv_tests_tb.sv'
 
 Push-Location $workDir
