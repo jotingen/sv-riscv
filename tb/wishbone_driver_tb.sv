@@ -24,6 +24,8 @@ module wishbone_driver_tb;
       #1;
    endtask
 
+   // Presents a request for one cycle; req_ack must be combinational in idle, and the
+   // payload must appear on the bus the following cycle.
    task automatic start_request(input logic rnw, input logic [31:0] addr, input logic [31:0] data,
                                 input logic [3:0] sel);
       req_vld = 1;

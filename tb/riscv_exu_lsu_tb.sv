@@ -27,6 +27,11 @@ module riscv_exu_lsu_tb;
       #1;
    endtask
 
+   // Issues one load/store and checks the bus request, retirement, and any trap.
+   // kind: 0 LB, 1 LBU, 2 LH, 3 LHU, 4 LW, 5 SB, 6 SH, 7 SW. error: 0 ACK, 1 ERR, 2 RTY.
+   // The effective address is rs1 (addr + 4) plus immed (-4). Non-misaligned accesses are
+   // stalled for three cycles, then answered with 0x80ff7f01 so each byte lane exercises a
+   // different sign/zero extension; result is the expected rd value.
    task automatic access(
       input integer kind,
       input logic [31:0] addr,
@@ -40,6 +45,7 @@ module riscv_exu_lsu_tb;
       logic [31:0] expected_cause;
       wishbone_pkg::bus_req_t stalled_request;
       store = kind >= 5;
+      // Misaligned load/store causes 4/6; access faults 5/7.
       expected_cause = misaligned ? (store ? 6 : 4) : (store ? 7 : 5);
       idu = '0;
       case (kind)
@@ -127,7 +133,9 @@ module riscv_exu_lsu_tb;
       sequence_number++;
    endtask
 
-   // Single-word memory that acknowledges each beat one cycle after the strobe.
+   // Single-word memory that acknowledges each beat one cycle after the strobe. It is an
+   // always block because nonblocking writes to bus_rsp from a task did not drive the bus
+   // in Questa; access() drives bus_rsp directly only while auto_mem is clear.
    always @(posedge clock) begin
       wishbone_pkg::bus_rsp_t rsp;
       if (auto_mem) begin
@@ -146,6 +154,8 @@ module riscv_exu_lsu_tb;
       end
    end
    // op: 0 LR, 1 SC, 2 SWAP, 3 ADD, 4 XOR, 5 AND, 6 OR, 7 MIN, 8 MAX, 9 MINU, 10 MAXU.
+   // expected_beats counts bus strobes: LR 1, successful SC 1, failed SC 0, AMO 2 (read
+   // then write). expected_cause >= 0 expects a trap with mtval = addr.
    task automatic atomic(
       input integer op,
       input logic [31:0] addr,
@@ -205,6 +215,8 @@ module riscv_exu_lsu_tb;
    task automatic atomics();
       auto_mem = 1;
       mem_word = 32'h0000_0010;
+      // Reservation rules: SC fails (rd = 1, no bus write) without a reservation, at a
+      // different address, after any SC, or after reservation_clear.
       atomic(1, 'h100, 32'h55, 1, 32'h10, 0);
       atomic(0, 'h100, 0, 32'h10, 32'h10, 1);
       atomic(1, 'h104, 32'h55, 1, 32'h10, 0);
@@ -217,6 +229,7 @@ module riscv_exu_lsu_tb;
       step();
       reservation_clear = 0;
       atomic(1, 'h100, 32'h66, 1, 32'h55, 0);
+      // AMOs return the old word in rd; each row's expected_mem is the next row's rd.
       atomic(2, 'h100, 32'h12345678, 32'h55, 32'h12345678, 2);
       atomic(3, 'h100, 32'h00000008, 32'h12345678, 32'h12345680, 2);
       atomic(4, 'h100, 32'hffff0000, 32'h12345680, 32'hedcb5680, 2);
@@ -227,9 +240,12 @@ module riscv_exu_lsu_tb;
       atomic(9, 'h100, 32'hffffffff, 32'h00000005, 32'h00000005, 2);
       atomic(10, 'h100, 32'hffffffff, 32'h00000005, 32'hffffffff, 2);
       atomic(7, 'h100, 32'h00000001, 32'hffffffff, 32'hffffffff, 2);
+      // Misaligned LR (4) and AMO/SC (6) trap before reaching the bus.
       atomic(0, 'h102, 0, 0, 32'hffffffff, 0, 4);
       atomic(3, 'h101, 1, 0, 32'hffffffff, 0, 6);
       atomic(1, 'h103, 1, 0, 32'hffffffff, 0, 6);
+      // Bus errors: the AMO stops after its read beat (7); LR reports a load fault (5),
+      // and the following SC still fails.
       auto_err = 1;
       atomic(3, 'h100, 1, 0, 32'hffffffff, 1, 7);
       atomic(0, 'h100, 0, 0, 32'hffffffff, 1, 5);

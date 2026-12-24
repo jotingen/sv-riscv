@@ -27,6 +27,9 @@ module riscv_exu (
    output logic [riscv_pkg::REGISTER_PORTS-1:0] rvfi_valid,
    output riscv_pkg::rvfi_t [riscv_pkg::REGISTER_PORTS-1:0] rvfi
 );
+   // IDLE issues one instruction (or takes an interrupt); single-cycle ALU/CTL
+   // results go straight to RETIRE, while LSU operations wait in WAIT_LSU. RETIRE
+   // and INTERRUPT each last one cycle and present the latched commit_* results.
    typedef enum logic [1:0] {
       IDLE,
       WAIT_LSU,
@@ -55,6 +58,9 @@ module riscv_exu (
    logic ctl_csr_write_en, commit_csr_write_en;
    logic [11:0] ctl_csr_write_addr, commit_csr_write_addr;
    logic [31:0] ctl_csr_write_data, commit_csr_write_data;
+   // handler_pending marks the first retirement in a trap handler (RVFI intr).
+   // next_pc/next_seq track the architectural PC and retirement order of the
+   // next instruction, which an interrupt records in mepc and the flush.
    logic handler_pending;
    logic [31:0] next_pc;
    logic [63:0] next_seq;
@@ -139,6 +145,7 @@ module riscv_exu (
       // WFI waits for any enabled interrupt, even with mstatus.MIE clear, then retires
       // so a taken interrupt records the following instruction in mepc.
       wfi_wait = idu.op.WFI && !idu.fault && !irq_any;
+      // A presented WFI retires first so mepc points past it.
       irq_take =
            state == IDLE
          && !reset
@@ -162,6 +169,8 @@ module riscv_exu (
       ctl_vld = idu_vld && idu_ready && ctl_supported;
       lsu_vld = idu_vld && idu_ready && lsu_supported;
 
+      // Architectural side effects are only visible in RETIRE (or INTERRUPT for
+      // the trap and flush), so every result commits at a single point.
       register_write_en = state == RETIRE && commit_write_en;
       register_write = commit_write;
       register_write_data = commit_data;
@@ -262,6 +271,8 @@ module riscv_exu (
       end else begin
          case (state)
             IDLE:
+            // An interrupt traps at next_pc without consuming the presented
+            // instruction; the flush discards it and refetches from the vector.
             if (irq_take) begin
                commit_write_en <= 1'b0;
                commit_csr_write_en <= 1'b0;
@@ -304,6 +315,8 @@ module riscv_exu (
                end
             end
             WAIT_LSU:
+            // The LSU reports traps without a redirect, so a data trap builds
+            // the flush to the mtvec base here.
             if (lsu_done && lsu_rvfi_valid) begin
                commit_write_en <= lsu_write_en;
                commit_write <= lsu_write;

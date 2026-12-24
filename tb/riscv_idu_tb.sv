@@ -34,6 +34,9 @@ module riscv_idu_tb;
    );
       return {imm[11:5], rs2, rs1, 3'b010, imm[4:0], 7'h23};
    endfunction
+   // Reference RV32C-to-RV32I expansion written from the spec tables. Reserved and
+   // unsupported encodings return 32'hffffffff, which the reference decoder flags as
+   // ILLEGAL. Most HINTs that write x0 expand to a NOP (32'h13).
    function automatic logic [31:0] expand(input logic [15:0] h);
       logic [4:0] rd, rs1p, rs2p;
       logic [31:0] result;
@@ -45,12 +48,14 @@ module riscv_idu_tb;
       result = 32'hffffffff;
       case (h[1:0])
          0: case (h[15:13])
+            // C.ADDI4SPN: nzuimm[5:4|9:6|2|3]
             0: begin
                offset =
                     (int'(h[10:7]) << 6) | (int'(h[12:11]) << 4)
                   | (int'(h[5]) << 3) | (int'(h[6]) << 2);
                if (offset != 0) result = imm_insn('h13, 0, rs2p, 2, offset);
             end
+            // C.LW / C.SW: uimm[5:3] in [12:10], uimm[2|6] in [6:5]
             2, 6: begin
                offset = (int'(h[5]) << 6) | (int'(h[12:10]) << 3) | (int'(h[6]) << 2);
                if (h[15:13] == 2) result = imm_insn(3, 2, rs2p, rs1p, offset);
@@ -60,6 +65,7 @@ module riscv_idu_tb;
          endcase
          1: case (h[15:13])
             0: result = rd == 0 ? 32'h13 : imm_insn('h13, 0, rd, rd, imm);
+            // C.JAL / C.J: offset[11|4|9:8|10|6|7|3:1|5] re-encoded as a JAL to x1 / x0
             1, 5: begin
                offset =
                     (int'(h[12]) << 11) | (int'(h[8]) << 10) | (int'(h[10:9]) << 8)
@@ -71,6 +77,7 @@ module riscv_idu_tb;
                    h[15:13] == 1 ? 5'd1 : 5'd0, 7'h6f};
             end
             2: result = rd == 0 ? 32'h13 : imm_insn('h13, 0, rd, 0, imm);
+            // C.ADDI16SP (rd = x2, nzimm[9|4|6|8:7|5]) or C.LUI; zero immediates are reserved.
             3: if (imm != 0) begin
                if (rd == 2) begin
                   offset =
@@ -83,6 +90,7 @@ module riscv_idu_tb;
                   result = {offset[31:12], rd, 7'h37};
                end
             end
+            // C.SRLI, C.SRAI, C.ANDI, then C.SUB/XOR/OR/AND; shifts with shamt[5] are RV64-only.
             4: case (h[11:10])
                0: if (!h[12]) result = imm_insn('h13, 5, rs1p, rs1p, h[6:2]);
                1: if (!h[12]) result = imm_insn('h13, 5, rs1p, rs1p, 'h400 | h[6:2]);
@@ -94,6 +102,7 @@ module riscv_idu_tb;
                   3: result = reg_insn(0, 7, rs1p, rs1p, rs2p);
                endcase
             endcase
+            // C.BEQZ / C.BNEZ: offset[8|4:3] in [12:10], offset[7:6|2:1|5] in [6:2]
             6, 7: begin
                offset =
                     (int'(h[12]) << 8) | (int'(h[6:5]) << 6) | (int'(h[2]) << 5)
@@ -106,10 +115,12 @@ module riscv_idu_tb;
          endcase
          2: case (h[15:13])
             0: if (!h[12]) result = rd == 0 ? 32'h13 : imm_insn('h13, 1, rd, rd, h[6:2]);
+            // C.LWSP (rd != x0): uimm[5] in [12], uimm[4:2|7:6] in [6:2]
             2: if (rd != 0) begin
                offset = (int'(h[3:2]) << 6) | (int'(h[12]) << 5) | (int'(h[6:4]) << 2);
                result = imm_insn(3, 2, rd, 2, offset);
             end
+            // C.JR/C.JALR, C.EBREAK, C.MV/C.ADD; h[12] selects the second form of each.
             4: begin
                if (h[6:2] == 0) begin
                   if (rd != 0) result = imm_insn('h67, 0, h[12] ? 1 : 0, rd, 0);
@@ -117,6 +128,7 @@ module riscv_idu_tb;
                end else if (rd == 0) result = 32'h13;
                else result = reg_insn(0, 0, rd, h[12] ? rd : 5'd0, h[6:2]);
             end
+            // C.SWSP: uimm[5:2|7:6] in [12:7]
             6: begin
                offset = (int'(h[8:7]) << 6) | (int'(h[12:9]) << 2);
                result = store_insn(2, h[6:2], offset);
@@ -135,6 +147,7 @@ module riscv_idu_tb;
       #1 reset = 0;
       for (int code = 0; code < 65536; code++) begin
          if ((code & 3) == 3) continue;
+         // The 16'habcd upper halfword must not affect compressed decoding.
          @(negedge clock);
          compressed.addr = 'h100;
          compressed.data = {16'habcd, code[15:0]};
@@ -147,6 +160,7 @@ module riscv_idu_tb;
              actual.op !== reference_idu.op)
             $fatal(1, "compressed decode %h expands to %h: actual=%h expected=%h",
                    code[15:0], expanded.data, actual.op, reference_idu.op);
+         // The 32-bit SRAI immediate carries funct7 bit 0x400; only the shamt must match.
          if (!actual.op.ILLEGAL &&
              {actual.rd, actual.rs1, actual.rs2, actual.immed,
               actual.rd_used, actual.rs1_used, actual.rs2_used} !==

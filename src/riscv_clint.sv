@@ -24,6 +24,7 @@ module riscv_clint (
    logic [31:0] read_data;
    logic mapped;
 
+   // Byte-lane merge of a partial Wishbone write into an existing register word.
    function automatic logic [31:0] merge(
       input logic [31:0] old,
       input logic [31:0] value,
@@ -55,12 +56,15 @@ module riscv_clint (
    always_ff @(posedge clock) begin
       if (reset) begin
          msip <= 1'b0;
+         // All-ones keeps the timer interrupt clear until software programs it.
          mtimecmp <= '1;
          mtime <= '0;
          bus_rsp <= '0;
       end else begin
          bus_rsp <= '0;
          if (tick) mtime <= mtime + 1'b1;
+         // Every strobe is answered on the next cycle; a software mtime write
+         // overrides the same-cycle tick.
          if (access) begin
             bus_rsp.Ack <= mapped;
             bus_rsp.Err <= !mapped;

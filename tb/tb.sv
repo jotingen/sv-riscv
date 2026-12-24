@@ -54,9 +54,12 @@ module tb ();
             retired <= retired + 1;
             if (rvfi[0].insn[1:0] != 2'b11) compressed <= compressed + 1;
             if (rvfi[0].mem_rmask != 0) loads <= loads + 1;
+            // A non-sequential next pc is a redirect (only branches can redirect here).
             if (rvfi[0].pc_wdata != rvfi[0].pc_rdata + (rvfi[0].insn[1:0] == 2'b11 ? 4 : 2))
                redirects <= redirects + 1;
          end
+         // Port 0 is data, port 1 is fetch. Each port allows one outstanding request, stalls
+         // 1 cycle in 20, and acknowledges with a 50% chance per cycle once accepted.
          for (int i = 0; i < 2; i++) begin
             bus_rsp[i].Ack <= 1'b0;
             bus_rsp[i].Stall <= $urandom_range(19, 0) == 0;
@@ -117,6 +120,8 @@ module tb ();
    always #10 clock = ~clock;
 
    initial begin
+      // Each pass resets the core into a fresh random program and runs until a fixed
+      // number of retirements; the totals then confirm every stimulus class occurred.
       for (pass = 0; pass < PASSES; pass++) begin
          reset = 1;
          mem.reset(RETIREMENTS_PER_PASS);

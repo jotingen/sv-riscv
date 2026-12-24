@@ -25,6 +25,8 @@ module riscv_wishbone_driver (
       RESPONSE
    } state_t;
    state_t state;
+   // accepted: the slave took Stb (not stalled), so Stb drops while Cyc waits for
+   // the response. discarded: a flush arrived mid-cycle, so the response is dropped.
    logic accepted;
    logic discarded;
    logic [31:0] address;
@@ -79,6 +81,7 @@ module riscv_wishbone_driver (
             BUS: begin
                if (flush) discarded <= 1'b1;
                if (bus_req.Stb && !bus_rsp.Stall) accepted <= 1'b1;
+               // Pipelined Wishbone allows the response in the same cycle as acceptance.
                if (  (accepted || (bus_req.Stb && !bus_rsp.Stall))
                   && (bus_rsp.Ack || bus_rsp.Err || bus_rsp.Rty)
                ) begin

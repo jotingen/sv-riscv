@@ -21,10 +21,15 @@ module riscv_exu_lsu (
    output riscv_pkg::rvfi_t rvfi,
    output riscv_pkg::trap_t trap
 );
+   // IDLE captures the operation and checks alignment/SC reservation, REQUEST waits
+   // for the bus to accept a beat, WAIT_RESPONSE collects it (an AMO loops back to
+   // REQUEST once for its write beat), and COMPLETE reports the result for one cycle.
    typedef enum logic [1:0] {IDLE, REQUEST, WAIT_RESPONSE, COMPLETE} state_t;
    state_t state;
    riscv_pkg::idu_t pending_idu;
    riscv_pkg::trap_t pending_trap;
+   // pending_write selects the current beat's direction; pending_read and
+   // pending_wrote record whether the whole operation read or wrote memory (RVFI).
    logic [31:0] pending_rs1, pending_rs2, pending_addr, pending_wdata, response_data;
    logic [3:0] pending_sel, access_sel;
    logic pending_write, pending_read, pending_wrote, sc_fail;
@@ -67,6 +72,8 @@ module riscv_exu_lsu (
       pending_writes_memory =
          pending_idu.op.SB || pending_idu.op.SH || pending_idu.op.SW || pending_sc || pending_amo;
 
+      // Loads extract their bytes from the word-aligned beat; SC returns 0 on
+      // success and 1 on failure. AMOs return the original word in rd.
       shifted_data = response_data >> (8 * pending_addr[1:0]);
       load_result = shifted_data;
       if (pending_idu.op.LB) load_result = {{24{shifted_data[7]}}, shifted_data[7:0]};
@@ -75,6 +82,7 @@ module riscv_exu_lsu (
       if (pending_idu.op.LHU) load_result = {16'b0, shifted_data[15:0]};
       result = pending_sc ? {31'b0, sc_fail} : load_result;
 
+      // New memory value for an AMO, computed from the read beat's data.
       amo_result = pending_rs2;
       if (pending_idu.op.AMOADD_W) amo_result = rsp_data + pending_rs2;
       if (pending_idu.op.AMOAND_W) amo_result = rsp_data & pending_rs2;
@@ -179,6 +187,7 @@ module riscv_exu_lsu (
                   pending_trap.value <= pending_addr;
                   state <= COMPLETE;
                end else if (pending_amo && !pending_write) begin
+                  // AMO read beat done: keep the old value for rd and issue the write.
                   response_data <= rsp_data;
                   pending_wdata <= amo_result;
                   pending_write <= 1'b1;

@@ -72,6 +72,8 @@ module riscv_imc_tb;
       .errcode(rvfi_errcode)
    );
    always #5 clock = ~clock;
+   // Byte-addressed memory on the EXU data port, answering the cycle after each strobe.
+   // response_error selects the termination: 0 ACK, 1 ERR, 2 RTY (no write on error).
    always @(posedge clock) begin
       if (reset) bus_rsp <= '0;
       else begin
@@ -103,6 +105,7 @@ module riscv_imc_tb;
       end
    end
 
+   // Instruction encoders. r() always computes x5 = x1 op x2.
    function automatic logic [31:0] i(
       input logic [2:0] f, input logic [4:0] rd, rs1,
       input integer imm, input logic [6:0] opcode = 7'h13
@@ -144,6 +147,10 @@ module riscv_imc_tb;
       @(posedge clock);
       #1;
    endtask
+   // Presents one instruction at pc to the IDU, waits for it to retire, and checks the
+   // RVFI record against rd/data/next_pc. cause >= 0 expects a precise trap with
+   // mtval = value; the next instruction is then expected to carry rvfi.intr as the
+   // first instruction of the handler. The model pc advances to next_pc.
    task automatic run_insn(
       input logic [31:0] insn,
       input logic [4:0] rd,
@@ -185,7 +192,9 @@ module riscv_imc_tb;
          $fatal(1, "trap CSR capture");
       if (monitor_enable && rvfi_errcode !== 0) $fatal(1, "RVFI error %h", rvfi_errcode);
    endtask
-   // Waits for interrupt entry between instructions and moves to the handler.
+   // Waits for interrupt entry between instructions and moves to the handler. Interrupts
+   // are taken while the EXU is idle and flush any presented instruction, so callers must
+   // await the interrupt here before issuing the next run_insn.
    task automatic take_interrupt(input logic [31:0] cause, input logic [31:0] vector);
       logic [31:0] return_pc;
       return_pc = pc;
@@ -210,6 +219,7 @@ module riscv_imc_tb;
       foreach (memory[n]) memory[n] = 0;
       step();
       reset = 0;
+      // x1 = -8 and x2 = 3 feed the RV32I and RV32M register checks below.
       run_insn(i(0, 1, 0, -8), 1, -8, pc+4);
       run_insn(i(0, 2, 0, 3), 2, 3, pc+4);
       run_insn(r(0, 0), 5, -5, pc+4);
@@ -242,11 +252,13 @@ module riscv_imc_tb;
       run_insn(r(1, 5), 5, 'h55555552, pc+4);
       run_insn(r(1, 6), 5, -2, pc+4);
       run_insn(r(1, 7), 5, 2, pc+4);
+      // Division by zero: quotient is all ones, remainder is the dividend.
       run_insn(i(0, 2, 0, 0), 2, 0, pc+4);
       run_insn(r(1, 4), 5, -1, pc+4);
       run_insn(r(1, 5), 5, -1, pc+4);
       run_insn(r(1, 6), 5, -8, pc+4);
       run_insn(r(1, 7), 5, -8, pc+4);
+      // Signed overflow: 0x80000000 / -1 = 0x80000000, remainder 0.
       run_insn('h800000b7, 1, 'h80000000, pc+4);
       run_insn(i(0, 2, 0, -1), 2, -1, pc+4);
       run_insn(r(1, 4), 5, 'h80000000, pc+4);
@@ -270,6 +282,7 @@ module riscv_imc_tb;
       run_insn(i(0, 10, 10, -4, 'h67), 10, pc+4, 'h340);
       run_insn(i(0, 10, 0, 'h104), 10, 'h104, pc+4);
       run_insn(i(0, 11, 0, -128), 11, -128, pc+4);
+      // With x10 = 0x104, offsets -4..-1 hit each byte lane of the word at 0x100.
       for (int lane = 0; lane < 4; lane++) begin
          run_insn(s(0, 10, 11, lane-4), 0, 0, pc+4);
          run_insn(i(0, 5, 10, lane-4, 3), 5, -128, pc+4);
@@ -328,6 +341,7 @@ module riscv_imc_tb;
       run_insn('h900e, 0, 0, pc+2);                  // C.ADD x0,x3
       run_insn('h0006, 0, 0, pc+2);                  // C.SLLI x0,1
       run_insn('h0005, 0, 0, pc+2);                  // C.ADDI x0,1
+      // Traps: mtvec is still 0, so each trapping instruction jumps to address 0.
       run_insn('h00000073, 0, 0, 0, 11, 0);
       run_insn('h30200073, 0, 0, csr.mepc);          // MRET to the ECALL
       if (!mret_seen || !csr.mstatus.MPIE || csr.mstatus.MIE || csr.mstatus.MPP != 3)
@@ -343,8 +357,10 @@ module riscv_imc_tb;
       run_insn('h02009293, 0, 0, 0, 2, 'h02009293); // RV64 SLLI
       run_insn('h0200d293, 0, 0, 0, 2, 'h0200d293); // RV64 SRLI
       run_insn('h4200d293, 0, 0, 0, 2, 'h4200d293); // RV64 SRAI
+      // x10 = 0x123 from C.LW: misaligned LW and SH.
       run_insn(i(2, 5, 10, 0, 3), 0, 0, 0, 4, 'h123);
       run_insn(s(1, 10, 11, 2), 0, 0, 0, 6, 'h125);
+      // Bus ERR on a load and RTY on a store raise access faults; then a clean load.
       allow_bus_fault = 1;
       response_error = 1;
       run_insn(i(0, 5, 10, 0, 3), 0, 0, 0, 5, 'h123);

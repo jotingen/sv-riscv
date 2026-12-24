@@ -3,18 +3,25 @@
 `include "riscv_decode_fn.svh"
 
 class instruction;
+   // Weights are indexed by the opcode numbers used in data() and cdata(). A zero weight
+   // excludes encodings the randomized tb cannot model: stores (read-only memory), loads
+   // other than the x0-relative LW built below, jumps (no controlled target), and
+   // anything that traps. Branches are rare so most of the stream runs straight-line.
    localparam int unsigned BASE_WEIGHTS[49] = '{
       0: 0, 3: 0, 12: 0, 13: 0,                             // Illegal and stores
+      // LHU, LH, LBU, LB, JALR, JAL, FENCE, ECALL, EBREAK
       24: 0, 25: 0, 26: 0, 27: 0, 28: 0, 29: 0, 30: 0, 31: 0, 32: 0,
       35: 10, 36: 10, 37: 10, 38: 10, 39: 10, 40: 10,       // Branches
       default: 100
    };
    localparam int unsigned COMPRESSED_WEIGHTS[27] = '{
+      // C.SWSP, C.SW, C.LWSP, C.LW, C.LI, C.JR, C.JALR, C.JAL, C.J, C.EBREAK
       1: 0, 2: 0, 7: 0, 8: 0, 10: 0, 11: 0, 12: 0, 13: 0, 14: 0, 15: 0,
       16: 10, 17: 10,                                      // C.BNEZ and C.BEQZ
       default: 100
    };
 
+   // Returns an index with probability weights[i] / sum(weights).
    function int pick_weighted(input int unsigned weights[]);
       int unsigned total = 0;
       int unsigned draw;
@@ -28,6 +35,10 @@ class instruction;
       $fatal(1, "Instruction weight selection failed");
    endfunction
 
+   // Builds a 32-bit instruction of a randomly chosen opcode: random operand bits are
+   // overlaid with the opcode's match bits, and the draw is repeated until the generated
+   // decoder recognizes it as that opcode (index 0 instead requires an undefined encoding).
+   // Branches get branch_offset; LW reads a random word of the load region via x0.
    function logic [31:0] data(input int branch_offset, input int data_words);
       int instr_op_ndx = pick_weighted(BASE_WEIGHTS);
       int attempts = 0;
@@ -228,9 +239,11 @@ class instruction;
             data |= riscv_decode_xori_match();
          end
 
+         // B-type immediate scrambling: imm[12|10:5] in [31:25], imm[4:1|11] in [11:7].
          if (instr_op_ndx >= 35 && instr_op_ndx <= 40)
             {data[31], data[7], data[30:25], data[11:8]} =
                {branch_offset[12], branch_offset[11], branch_offset[10:5], branch_offset[4:1]};
+         // LW with rs1 = x0 and a word-aligned immediate inside the load region.
          if (instr_op_ndx == 22) begin
             load_word = 10'($urandom_range(data_words - 1, 0));
             data[31:20] = {load_word, 2'b00};
@@ -339,6 +352,7 @@ class instruction;
       return data;
    endfunction
 
+   // Compressed counterpart of data(); only C.BEQZ/C.BNEZ use branch_offset.
    function logic [15:0] cdata(input int branch_offset);
       int instr_cop_ndx = pick_weighted(COMPRESSED_WEIGHTS);
       int attempts = 0;
@@ -456,6 +470,7 @@ class instruction;
             data |= riscv_decode_c_xor_match();
          end
 
+         // CB-format offset scrambling: offset[8|4:3] in [12:10], offset[7:6|2:1|5] in [6:2].
          if (instr_cop_ndx == 16 || instr_cop_ndx == 17)
             {data[12], data[6:5], data[2], data[11:10], data[4:3]} =
                {branch_offset[8], branch_offset[7:6], branch_offset[5],

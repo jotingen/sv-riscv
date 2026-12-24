@@ -43,6 +43,8 @@ module riscv_tests_tb;
       return addr < MEMORY_BYTES;
    endfunction
 
+   // riscv-tests tohost protocol: 1 means pass; any other nonzero value is
+   // (failing test number << 1) | 1.
    task automatic finish_test(input logic [31:0] value);
       if (value == 1) begin
          $display("riscv_tests_tb %s passed (%0d retirements, %0d cycles)", name, retired, cycles);
@@ -56,6 +58,8 @@ module riscv_tests_tb;
          bus_rsp[0] <= '0;
          bus_rsp[1] <= '0;
       end else begin
+         // Zero-wait-state memory shared by both ports; unmapped addresses return ERR.
+         // Writes are blocking so a same-cycle fetch on port 1 sees a port 0 store.
          for (int port = 0; port < 2; port++) begin
             logic [31:0] base;
             base = {bus_req[port].Adr[31:2], 2'b00};
@@ -98,6 +102,8 @@ module riscv_tests_tb;
       $readmemh(hex, memory);
       void'($value$plusargs("entry=%h", entry));
       if (entry != riscv_pkg::RESET_PC) begin
+         // Place "jal x0, entry" at the reset vector; J-type immediate is scrambled as
+         // imm[20|10:1|11|19:12].
          offset = entry - riscv_pkg::RESET_PC;
          jump = {offset[20], offset[10:1], offset[11], offset[19:12], 5'd0, 7'h6f};
          for (int lane = 0; lane < 4; lane++) memory[riscv_pkg::RESET_PC + lane] = jump[8*lane+:8];

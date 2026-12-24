@@ -1,11 +1,14 @@
 // Shared core operation, pipeline, CSR, and RVFI types.
 package riscv_pkg;
 
+   // RVFI channels exposed by riscv_top; only channel 0 is driven (one retirement
+   // per cycle at most).
    parameter REGISTER_PORTS = 3;
    parameter logic [31:0] RESET_PC = 32'h200;
 
    typedef riscv_csr_pkg::csr_regs_t csr_t;
 
+   // Synchronous exception or interrupt: pc goes to mepc, value to mtval.
    typedef struct packed {
       logic valid;
       logic [31:0] pc;
@@ -85,6 +88,7 @@ package riscv_pkg;
       logic ILLEGAL;
    } op;
 
+   // Fetched instruction; fault marks a bus error at fault_addr (data is then zero).
    typedef struct packed {
       logic [31:0] addr;
       logic [31:0] data;
@@ -92,6 +96,8 @@ package riscv_pkg;
       logic [31:0] fault_addr;
    } ifu_t;
 
+   // Decoded instruction: seq is the retirement order, addr_next the fall-through
+   // PC (+2 or +4), and compressed forms are already expanded to RV32I operands.
    typedef struct packed {
       logic [63:0]  seq;
       logic [31:0]  addr;

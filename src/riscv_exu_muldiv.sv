@@ -11,8 +11,11 @@ module riscv_exu_muldiv (
    logic [31:0] signed_quotient, signed_remainder;
    logic [31:0] safe_divisor;
 
+   // One 33x33 signed multiplier covers all four forms: bit 32 sign-extends an
+   // operand only when that form treats it as signed (MULH both, MULHSU rs1 only).
    assign mul_a = {rs1_data[31] && (op.MULH || op.MULHSU), rs1_data};
    assign mul_b = {rs2_data[31] && op.MULH, rs2_data};
+   // Avoid dividing by zero; the result mux substitutes the spec-defined values.
    assign safe_divisor = rs2_data == 0 ? 32'd1 : rs2_data;
 
 `ifdef RISCV_QUARTUS_LPM
@@ -75,6 +78,8 @@ module riscv_exu_muldiv (
 `endif
 
    always_comb begin
+      // Division by zero and signed overflow (-2^31 / -1) return the values the
+      // RISC-V spec defines instead of trapping.
       result = '0;
       if (op.MUL) result = product[31:0];
       if (op.MULH || op.MULHSU || op.MULHU) result = product[63:32];

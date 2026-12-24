@@ -49,6 +49,9 @@ module riscv_top (
       .csr(csr)
    );
 
+   // The register file is read with the decoded (registered) IDU operands, so
+   // operands are valid when the EXU sees idu_vld; execution is serialized, so no
+   // bypassing is needed.
    riscv_reg riscv_reg (
       .clock(clock),
       .reset(reset),

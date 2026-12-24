@@ -314,6 +314,7 @@ module riscv_idu (
 
       idu_next.data = ifu.data;
 
+      // Map each compressed form onto its RV32I equivalent operation.
       idu_next.op.ADD = dcd_ADD | dcd_C_ADD | dcd_C_MV;
       idu_next.op.ADDI = dcd_ADDI | dcd_C_ADDI | dcd_C_ADDI16SP | dcd_C_ADDI4SPN | dcd_C_LI | dcd_C_NOP;
       idu_next.op.AND = dcd_AND | dcd_C_AND;
@@ -435,6 +436,8 @@ module riscv_idu (
          idu_next.immed[31:0] = immed_i[31:0];
       end
 
+      // Expand compressed operands: x8-x15 for 3-bit rd'/rs1'/rs2' fields, implicit
+      // sp/ra/x0, and the scrambled immediate bit orders of each RV32C format.
       if (ifu.data[1:0] != 2'b11) begin
          idu_next.data[31:16] = '0;
          if (dcd_C_ADD) begin
@@ -641,6 +644,7 @@ module riscv_idu (
          idu_next.op = '0;
          idu_next.op.ILLEGAL = 1'b1;
       end
+      // HINTs with rd=x0: C.LI, C.SLLI, and C.MV execute as a canonical NOP.
       if (  (ifu.data[1:0] == 2'b01 && ifu.data[15:13] == 3'b010 && ifu.data[11:7] == 0)
          || (ifu.data[1:0] == 2'b10 && ifu.data[15:12] == 4'b0000 && ifu.data[11:7] == 0)
          || (ifu.data[1:0] == 2'b10 && ifu.data[15:13] == 3'b100
@@ -653,6 +657,8 @@ module riscv_idu (
          idu_next.immed = '0;
       end
 
+      // Recompute register usage from the final operation so the hazard/RVFI view
+      // ignores encoding bits that an operation does not read or write.
       amo =
            idu_next.op.AMOADD_W | idu_next.op.AMOAND_W | idu_next.op.AMOMAX_W
          | idu_next.op.AMOMAXU_W | idu_next.op.AMOMIN_W | idu_next.op.AMOMINU_W
@@ -697,6 +703,8 @@ module riscv_idu (
       if (!idu_next.rd_used) idu_next.rd = '0;
 
    end
+   // Single-entry pipeline register: accept a new instruction when empty or when the
+   // EXU takes the current one. seq is the retirement order, resynced on a flush.
    assign ifu_ready = !idu_vld || idu_ready;
 
    always_ff @(posedge clock) begin

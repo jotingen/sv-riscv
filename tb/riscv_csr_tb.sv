@@ -69,9 +69,11 @@ module riscv_csr_tb;
       check(csr == CSR_RESET, "riscv_csr reset value");
       regs = CSR_RESET;
       regs.mstatus.MIE = 1'b1;
+      // Load MIE = 1 into the DUT for one cycle so trap entry has an enable to stack.
       force dut.csr = regs;
       @(negedge clock);
       release dut.csr;
+      // An odd trap pc checks that mepc bit 0 is cleared on capture.
       trap = '{valid: 1'b1, pc: 32'h0000_0103, cause: 32'd2, value: 32'h0000_0013};
       @(negedge clock);
       trap = '0;
@@ -85,6 +87,8 @@ module riscv_csr_tb;
       @(negedge clock);
       trap = '0;
       check(!csr.mstatus.MPIE && !csr.mstatus.MIE, "nested trap mstatus");
+      // mret is held for two cycles: the first restores MIE = 0 from the nested stack,
+      // the second restores MIE = 1.
       mret = 1;
       @(negedge clock);
       check(!csr.mstatus.MIE && csr.mstatus.MPIE, "MRET with MPIE clear");
@@ -118,6 +122,7 @@ module riscv_csr_tb;
       check(csr.mcycleh.COUNT == 32'd7 && csr.mcycle.COUNT == 32'd0, "mcycle 64-bit write");
       @(negedge clock);
       check(csr.mcycleh.COUNT == 32'd7 && csr.mcycle.COUNT == 32'd1, "mcycle after write");
+      // mcountinhibit = CY|IR freezes both counters despite clocks and retirements.
       csr_write_en = 1;
       csr_write_addr = CSR_ADDR_MCOUNTINHIBIT;
       csr_write_data = 32'h0000_0005;

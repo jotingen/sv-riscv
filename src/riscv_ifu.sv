@@ -13,9 +13,13 @@ module riscv_ifu (
    output riscv_pkg::ifu_t ifu
 );
    logic [31:0] pc;
+   // Set after a redirect to an odd halfword: the first beat's low half is skipped.
    logic skip_first_half;
    logic req_vld, req_ack, rsp_vld, rsp_err, rsp_ack;
    logic [31:0] rsp_addr, rsp_data;
+   // Three-entry halfword FIFO (entry 0 is oldest) with per-halfword address and
+   // fault tag. Three entries hold the second half of a 32-bit instruction plus a
+   // full new beat.
    logic [2:0][15:0] buffer_data, buffer_data_next;
    logic [2:0][31:0] buffer_addr, buffer_addr_next;
    logic [2:0] buffer_fault, buffer_fault_next;
@@ -70,6 +74,7 @@ module riscv_ifu (
             ifu.fault_addr = buffer_addr[1];
          end
          if (ifu_vld && ifu_ready) begin
+            // Pop the consumed halfwords and shift the remainder to the front.
             consumed = compressed || buffer_fault[0] ? 1 : 2;
             for (int i = 0; i < 3; i++) begin
                if (i + consumed < 3) begin
@@ -81,6 +86,8 @@ module riscv_ifu (
             count_next = count - consumed;
          end
 
+         // Accept a fetched beat only if its halfwords fit after this cycle's pop;
+         // otherwise the driver holds the response until space frees up.
          if (rsp_vld && ifu_ready && count_next + (skip_first_half ? 1 : 2) <= 3) begin
             rsp_ack = 1'b1;
             if (!skip_first_half) begin
@@ -109,6 +116,7 @@ module riscv_ifu (
          buffer_fault <= '0;
       end else begin
          if (req_ack) pc <= pc + 32'd4;
+         // Fetch restarts at the aligned word; an odd-halfword target drops its low half.
          if (flush) begin
             pc <= {flush_addr[31:2], 2'b00};
             skip_first_half <= flush_addr[1];

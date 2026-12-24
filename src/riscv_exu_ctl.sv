@@ -82,6 +82,7 @@ module riscv_exu_ctl (
       ) begin
          trap.valid = 1'b1;
          trap.pc = idu.addr;
+         // A fetch fault takes priority because the instruction bits are invalid.
          if (idu.fault) begin
             trap.cause = 32'd1;
             trap.value = idu.fault_addr;

@@ -28,6 +28,7 @@ module riscv_alu_shift_tb;
    initial begin
       idu = '0;
       idu.rs2 = 5'd1;
+      // Register shifts use only rs2[4:0], so 35 shifts by 3.
       rs2_data = 32'd35;
       rs1_data = 32'h80000001;
       idu.op.SLL = 1;

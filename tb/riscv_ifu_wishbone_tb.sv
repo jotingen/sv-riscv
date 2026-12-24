@@ -30,6 +30,8 @@ module riscv_ifu_wishbone_tb;
             if (requests == 0) first_addr <= bus_req.Adr;
             if (requests == 1) second_addr <= bus_req.Adr;
             requests <= requests + 1;
+            // 0x202 and 0x3fe start "addi x5,x0,5" (0x00500293) split across two words;
+            // all other halfwords are C.NOP.
             case (bus_req.Adr)
                32'h200: bus_rsp.Data <= 32'h02930001;
                32'h204: bus_rsp.Data <= 32'h00010050;
@@ -52,6 +54,8 @@ module riscv_ifu_wishbone_tb;
       bus_rsp = '0;
       repeat (2) @(negedge clock);
       reset = 0;
+      // Redirect to 0x202 with the decoder stalled: one fetch completes and is buffered,
+      // and no further request may issue until the buffer drains.
       ifu_ready = 0;
       flush = 1;
       flush_addr = 32'h202;

@@ -47,6 +47,8 @@ module riscv_pipeline_tb;
    );
    always #5 clock = ~clock;
 
+   // Program image by word address. Mixed-width code from 0x228 packs halfword-aligned
+   // instructions across word boundaries; the comments name each word's halves.
    function automatic logic [31:0] instruction(input logic [31:0] addr);
       case (addr)
          32'h000: instruction = 32'h00100613;  // trap handler: addi x12,x0,1
@@ -85,6 +87,8 @@ module riscv_pipeline_tb;
             bus_inst_rsp.Data <= instruction(bus_inst_req.Adr);
             bus_inst_rsp.Ack <= 1'b1;
          end
+         // Expected data traffic: the LW at 0x20c then the SW at 0x220, both to address 0.
+         // Each response is delayed five cycles and nothing may retire meanwhile.
          if (bus_data_req.Cyc && bus_data_req.Stb) begin
             if (bus_data_req.Adr != 0) $fatal(1, "unexpected data address");
             case (data_requests)
@@ -109,6 +113,7 @@ module riscv_pipeline_tb;
          if (bus_inst_fault || bus_data_fault) $fatal(1, "unexpected bus fault");
          if (rvfi_errcode !== 0) $fatal(1, "RVFI monitor error %h", rvfi_errcode);
          if (rvfi_valid[0]) begin
+            // Expected values follow the program in instruction(), indexed by retirement.
             if (rvfi[0].order != retired) $fatal(1, "retirement order mismatch");
             case (retired)
                0: if (rvfi[0].rd_addr != 1 || rvfi[0].rd_wdata != 5) $fatal(1, "x1");

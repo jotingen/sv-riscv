@@ -13,6 +13,7 @@ module riscv_exu_muldiv_tb;
 
    initial begin
       op = '0;
+      // INT_MIN * -1 and the INT_MIN / -1 overflow case.
       rs1_data = 32'h80000000;
       rs2_data = 32'hffffffff;
       op.MUL = 1;
@@ -63,6 +64,7 @@ module riscv_exu_muldiv_tb;
       op = '0;
       op.REMU = 1;
       check(32'd1);
+      // Division by zero: quotient all ones, remainder is the dividend.
       rs2_data = 0;
       op = '0;
       op.DIV = 1;

@@ -17,6 +17,7 @@ class memory;
             logic [31:0] word_data;
             // Both possible forward targets start a group, never the middle of an instruction.
             branch_offset = 2 * (GROUP_HALFWORDS * $urandom_range(2, 1) - slot);
+            // The last slot only fits a compressed instruction, so none straddles a group.
             if (slot == GROUP_HALFWORDS - 1 || $urandom_range(99, 0) < 60) begin
                program_data[group + slot] = inst.cdata(branch_offset);
                slot++;
@@ -30,6 +31,8 @@ class memory;
       end
    endfunction
 
+   // Fetches return the two halfwords starting at addr; loads index the data region from
+   // address 0 because generated LWs are x0-relative.
    function automatic logic [31:0] memory_read(input logic [31:0] addr, input bit fetch);
       int unsigned index;
       if (fetch) begin

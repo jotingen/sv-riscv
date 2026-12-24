@@ -13,6 +13,8 @@ module riscv_clint_tb;
    riscv_clint dut (.*);
    always #5 clock = ~clock;
 
+   // Single-beat Wishbone access: strobes for one cycle and expects ACK (or ERR when
+   // expect_err) by the next negedge.
    task automatic access(
       input logic write,
       input logic [31:0] addr,
@@ -53,6 +55,8 @@ module riscv_clint_tb;
       repeat (2) @(negedge clock);
       reset = 0;
       if (mtime != 0 || irq_software || irq_timer) $fatal(1, "reset state");
+      // Map: msip 0x0200_0000, mtimecmp 0x0200_4000/4004, mtime 0x0200_bff8/bffc.
+      // mtimecmp resets to all ones so the timer interrupt starts deasserted.
       expect_read('h0200_4000, 32'hffff_ffff);
       expect_read('h0200_4004, 32'hffff_ffff);
 
@@ -71,6 +75,7 @@ module riscv_clint_tb;
       expect_read('h0200_bff8, 5);
       expect_read('h0200_bffc, 0);
 
+      // 0x1_ffff_fffe + 3 ticks carries into the high word.
       write('h0200_bff8, 32'hffff_fffe);
       write('h0200_bffc, 32'h0000_0001);
       tick = 1;
@@ -78,6 +83,8 @@ module riscv_clint_tb;
       tick = 0;
       if (mtime != 64'h2_0000_0001) $fatal(1, "mtime carry: %h", mtime);
 
+      // mtime is 0x2_0000_0001: mtimecmp 0x2_0000_0003 is not reached until a byte write
+      // lowers it to 0x2_0000_0001.
       write('h0200_4004, 32'h0000_0002);
       write('h0200_4000, 32'h0000_0003);
       if (irq_timer) $fatal(1, "timer fired below mtimecmp");
@@ -89,6 +96,7 @@ module riscv_clint_tb;
       write('h0200_bffc, 32'h0000_0003, 4'b0001);
       if (!irq_timer) $fatal(1, "byte write to mtime high word");
 
+      // Unmapped offsets inside the CLINT return ERR.
       access(0, 'h0200_0008, 0, 4'hf, value, 1);
       access(1, 'h0200_8000, 1, 4'hf, value, 1);
       expect_read('h0200_0000, 0);
