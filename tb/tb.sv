@@ -1,18 +1,21 @@
-import axi4_pkg::*;
+import wishbone_pkg::*;
 
 module tb ();
    logic                                                                             clock;
    logic                                                                             reset;
-   axi4_pkg::aw_m    [                                                          0:0] AXI_AW_M;
-   axi4_pkg::aw_s    [                                                          0:0] AXI_AW_S;
-   axi4_pkg::w_m     [                                                          0:0] AXI_W_M;
-   axi4_pkg::w_s     [                                                          0:0] AXI_W_S;
-   axi4_pkg::b_m     [                                                          0:0] AXI_B_M;
-   axi4_pkg::b_s     [                                                          0:0] AXI_B_S;
-   axi4_pkg::ar_m    [                                                          1:0] AXI_AR_M;
-   axi4_pkg::ar_s    [                                                          1:0] AXI_AR_S;
-   axi4_pkg::r_m     [                                                          1:0] AXI_R_M;
-   axi4_pkg::r_s     [                                                          1:0] AXI_R_S;
+   wishbone_pkg::bus_req_t bus_inst_req, bus_data_req;
+   wishbone_pkg::bus_rsp_t bus_inst_rsp, bus_data_rsp;
+   logic bus_inst_fault, bus_data_fault;
+   wishbone_pkg::bus_req_t [1:0] bus_req;
+   wishbone_pkg::bus_rsp_t [1:0] bus_rsp;
+   wishbone_pkg::bus_req_t [1:0] pending_req;
+   logic [1:0] pending;
+   int retired;
+
+   assign bus_req[0] = bus_data_req;
+   assign bus_req[1] = bus_inst_req;
+   assign bus_data_rsp = bus_rsp[0];
+   assign bus_inst_rsp = bus_rsp[1];
 
    logic               [riscv_pkg::REGISTER_PORTS-1:0]                               rvfi_valid;
    riscv_pkg::rvfi_t [                                riscv_pkg::REGISTER_PORTS-1:0] rvfi;
@@ -20,7 +23,6 @@ module tb ();
 
    `include "instruction.svh"
    `include "memory.svh"
-   `include "axi.svh"
 
    //Memory
    memory mem = new();
@@ -29,94 +31,47 @@ module tb ();
       if (!mem.randomize()) $fatal(1, "mem randomization failed");
    end
 
-   //AR
-   axi_ar_s_driver  axi_ar_s_1 = new();
-   axi_ar_s_driver  axi_ar_s_0 = new();
-   axi_ar_m_monitor axi_ar_m_1 = new();
-   axi_ar_m_monitor axi_ar_m_0 = new();
-
    always_ff @(posedge clock) begin
-      if (!axi_ar_s_1.randomize()) $fatal(1, "axi_ar_s randomization failed");
-      AXI_AR_S[1].ARREADY <= axi_ar_s_1.ready;
-      if (!axi_ar_s_0.randomize()) $fatal(1, "axi_ar_s randomization failed");
-      AXI_AR_S[0].ARREADY <= axi_ar_s_0.ready;
-
-      axi_ar_m_1.run("1", AXI_AR_S[1], AXI_AR_M[1]);
-      axi_ar_m_0.run("0", AXI_AR_S[0], AXI_AR_M[0]);
+      if (reset) begin
+         bus_rsp <= '0;
+         pending <= '0;
+         pending_req <= '0;
+         retired <= 0;
+      end else begin
+         if (bus_inst_fault || bus_data_fault) $fatal(1, "Wishbone fault");
+         for (int i = 0; i < riscv_pkg::REGISTER_PORTS; i++) begin
+            if (rvfi_valid[i]) retired <= retired + 1;
+         end
+         for (int i = 0; i < 2; i++) begin
+            bus_rsp[i].Ack <= 1'b0;
+            bus_rsp[i].Stall <= $urandom_range(0, 19) == 0;
+            if (bus_req[i].Cyc && bus_req[i].Stb && !bus_rsp[i].Stall) begin
+               if (pending[i]) $fatal(1, "Unexpected outstanding Wishbone request");
+               if (bus_req[i].Adr[1:0] != 0)
+                  $fatal(1, "Unaligned Wishbone request: %h", bus_req[i].Adr);
+               pending_req[i] <= bus_req[i];
+               pending[i] <= 1'b1;
+            end
+            if (pending[i] && $urandom_range(0, 1)) begin
+               if (!bus_req[i].Cyc) $fatal(1, "Wishbone cycle ended before response");
+               if (pending_req[i].We) begin
+                  if (pending_req[i].Sel != 4'b1111)
+                     $fatal(1, "Subword writes are not supported by this memory model");
+                  mem.memory_write(pending_req[i].Adr, pending_req[i].Data);
+               end else begin
+                  bus_rsp[i].Data <= mem.memory_read(pending_req[i].Adr);
+               end
+               bus_rsp[i].Tga <= pending_req[i].Tga;
+               bus_rsp[i].Tgd <= pending_req[i].Tgd;
+               bus_rsp[i].Tgc <= pending_req[i].Tgc;
+               bus_rsp[i].Ack <= 1'b1;
+               pending[i] <= 1'b0;
+            end
+         end
+      end
    end
 
-   //R
-   axi_r_s_driver axi_r_s_1 = new();
-   axi_r_s_driver axi_r_s_0 = new();
-
-   always_ff @(posedge clock) begin
-      axi_r_s_1.run("1", AXI_R_M[1]);
-      axi_r_s_0.run("0", AXI_R_M[0]);
-
-      AXI_R_S[1] <= axi_r_s_1.AXI_R_S;
-      AXI_R_S[0] <= axi_r_s_0.AXI_R_S;
-   end
-
-   //AW
-   axi_aw_s_driver axi_aw_s_0 = new();
-
-   always_ff @(posedge clock) begin
-      if (!axi_aw_s_0.randomize()) $fatal(1, "axi_aw_s randomization failed");
-      AXI_AW_S[0].AWREADY <= axi_aw_s_0.ready;
-   end
-
-   //W
-   axi_w_s_driver axi_w_s_0 = new();
-
-   always_ff @(posedge clock) begin
-      if (!axi_w_s_0.randomize()) $fatal(1, "axi_w_s randomization failed");
-      AXI_W_S[0].WREADY <= axi_w_s_0.ready;
-   end
-
-   //B
-   axi_b_s_driver axi_b_s_0 = new();
-
-   always_ff @(posedge clock) begin
-      axi_b_s_0.run("0", AXI_B_M[0]);
-
-      AXI_B_S[0] <= axi_b_s_0.AXI_B_S;
-   end
-
-
-   riscv_top DUT (
-       .AXI_COMMON(axi4_pkg::common'{ACLK: clock, ARESETn: ~reset}),
-       .AXI_AW_M  (AXI_AW_M),
-       .*
-   );
-
-   bind DUT axi4_assert axi4_riscv_assert_inst_1 (
-       .AXI_COMMON(DUT.AXI_COMMON),
-       .AXI_AW_M({{$bits(axi4_pkg::aw_m) {'0}}}),
-       .AXI_AW_S({{$bits(axi4_pkg::aw_s) {'0}}}),
-       .AXI_W_M({{$bits(axi4_pkg::w_m) {'0}}}),
-       .AXI_W_S({{$bits(axi4_pkg::w_s) {'0}}}),
-       .AXI_B_M({{$bits(axi4_pkg::b_m) {'0}}}),
-       .AXI_B_S({{$bits(axi4_pkg::b_s) {'0}}}),
-       .AXI_AR_M({DUT.AXI_AR_M[1]}),
-       .AXI_AR_S({DUT.AXI_AR_S[1]}),
-       .AXI_R_M({DUT.AXI_R_M[1]}),
-       .AXI_R_S({DUT.AXI_R_S[1]}),
-       .*
-   );
-   bind DUT axi4_assert axi4_riscv_assert_inst_0 (
-       .AXI_COMMON(DUT.AXI_COMMON),
-       .AXI_AW_M({DUT.AXI_AW_M[0]}),
-       .AXI_AW_S({DUT.AXI_AW_S[0]}),
-       .AXI_W_M({DUT.AXI_W_M[0]}),
-       .AXI_W_S({DUT.AXI_W_S[0]}),
-       .AXI_B_M({DUT.AXI_B_M[0]}),
-       .AXI_B_S({DUT.AXI_B_S[0]}),
-       .AXI_AR_M({DUT.AXI_AR_M[0]}),
-       .AXI_AR_S({DUT.AXI_AR_S[0]}),
-       .AXI_R_M({DUT.AXI_R_M[0]}),
-       .AXI_R_S({DUT.AXI_R_S[0]}),
-       .*
-   );
+   riscv_top DUT (.*);
 
    bind DUT.riscv_idu riscv_idu_assert riscv_idu_assert_inst (.*);
 
@@ -165,13 +120,12 @@ module tb ();
          reset = 1;
          for (int cycle = 0; cycle < 50; cycle++) begin
             mem.reset();
-            axi_ar_m_1.reset("1");
-            axi_ar_m_0.reset("1");
             #10;
          end
          #10;
          #0 reset = 0;
          #10000;
+         if (retired == 0) $fatal(1, "No instructions retired");
       end
       $display("TB passed");
       $finish;

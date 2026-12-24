@@ -1,9 +1,9 @@
-import axi4_pkg::*;
 import riscv_pkg::*;
 
 module riscv_idu (
     input logic clock,
     input logic reset,
+    input logic hold,
 
     input logic flush,
     input logic [63:0] flush_seq,
@@ -558,7 +558,7 @@ module riscv_idu (
       idu_vld <= '0;
       idu <= idu;
       seq <= seq;
-      if (ifu_vld) begin
+      if (ifu_vld && !hold) begin
          idu_vld <= '1;
          idu <= idu_next;
          seq <= seq + 1'd1;

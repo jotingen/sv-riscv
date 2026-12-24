@@ -1,26 +1,19 @@
-import axi4_pkg::*;
+import wishbone_pkg::*;
 import riscv_pkg::*;
 
 module riscv_top (
-    input axi4_pkg::common       AXI_COMMON,
-    input axi4_pkg::aw_s         AXI_AW_S,
-    input axi4_pkg::w_s          AXI_W_S,
-    input axi4_pkg::b_s          AXI_B_S,
-    input axi4_pkg::ar_s   [1:0] AXI_AR_S,
-    input axi4_pkg::r_s    [1:0] AXI_R_S,
-
-    output axi4_pkg::aw_m       AXI_AW_M,
-    output axi4_pkg::w_m        AXI_W_M,
-    output axi4_pkg::b_m        AXI_B_M,
-    output axi4_pkg::ar_m [1:0] AXI_AR_M,
-    output axi4_pkg::r_m  [1:0] AXI_R_M,
+    input logic clock,
+    input logic reset,
+    input wishbone_pkg::bus_rsp_t bus_inst_rsp,
+    output wishbone_pkg::bus_req_t bus_inst_req,
+    input wishbone_pkg::bus_rsp_t bus_data_rsp,
+    output wishbone_pkg::bus_req_t bus_data_req,
+    output logic bus_inst_fault,
+    output logic bus_data_fault,
 
     output logic [riscv_pkg::REGISTER_PORTS-1:0] rvfi_valid,
     output riscv_pkg::rvfi_t [riscv_pkg::REGISTER_PORTS-1:0] rvfi
 );
-
-   logic                                                  clock;
-   logic                                                  reset;
 
    riscv_pkg::csr_t                                       csr;
 
@@ -46,10 +39,6 @@ module riscv_top (
    logic            [                         31:0]       flush_addr;
    logic            [                         63:0]       flush_seq;
 
-   //Extract clock and reset
-   assign clock = AXI_COMMON.ACLK;
-   assign reset = ~AXI_COMMON.ARESETn;
-
    riscv_csr riscv_csr (
        .clock(clock),
        .reset(reset),
@@ -72,10 +61,10 @@ module riscv_top (
    riscv_ifu riscv_ifu (
        .clock   (clock),
        .reset   (reset),
-       .AXI_AR_S(AXI_AR_S[1]),
-       .AXI_R_S (AXI_R_S[1]),
-       .AXI_AR_M(AXI_AR_M[1]),
-       .AXI_R_M (AXI_R_M[1]),
+       .bus_rsp(bus_inst_rsp),
+       .bus_req(bus_inst_req),
+       .bus_fault(bus_inst_fault),
+       .hold(hold),
        .flush (flush),
        .flush_addr ( flush_addr[31:0]),
        .ifu_vld (ifu_vld),
@@ -85,6 +74,7 @@ module riscv_top (
    riscv_idu riscv_idu (
        .clock   (clock),
        .reset   (reset),
+       .hold(hold),
        .flush (flush),
        .flush_seq(flush_seq[63:0]),
        .ifu_vld (ifu_vld),
@@ -97,17 +87,9 @@ module riscv_top (
        .clock(clock),
        .reset(reset),
 
-       .AXI_AW_S(AXI_AW_S),
-       .AXI_W_S (AXI_W_S),
-       .AXI_B_S (AXI_B_S),
-       .AXI_AR_S(AXI_AR_S[0]),
-       .AXI_R_S (AXI_R_S[0]),
-
-       .AXI_AW_M(AXI_AW_M),
-       .AXI_W_M (AXI_W_M),
-       .AXI_B_M (AXI_B_M),
-       .AXI_AR_M(AXI_AR_M[0]),
-       .AXI_R_M (AXI_R_M[0]),
+       .bus_rsp(bus_data_rsp),
+       .bus_req(bus_data_req),
+       .bus_fault(bus_data_fault),
 
        .csr(csr),
 

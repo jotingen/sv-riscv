@@ -1,16 +1,15 @@
-import axi4_pkg::*;
+import wishbone_pkg::*;
 import riscv_pkg::*;
 
 module riscv_ifu (
     input logic clock,
     input logic reset,
 
-    input axi4_pkg::ar_s AXI_AR_S,
-    input axi4_pkg::r_s  AXI_R_S,
+    input wishbone_pkg::bus_rsp_t bus_rsp,
+    output wishbone_pkg::bus_req_t bus_req,
+    output logic bus_fault,
 
-    output axi4_pkg::ar_m AXI_AR_M,
-    output axi4_pkg::r_m  AXI_R_M,
-
+    input logic hold,
     input logic flush,
     input logic [31:0] flush_addr,
 
@@ -28,6 +27,7 @@ module riscv_ifu (
 
    logic              buffer_is_compressed;
 
+   logic              req_vld;
    logic              req_ack;
 
    logic              rsp_vld;
@@ -35,15 +35,25 @@ module riscv_ifu (
    logic [31:0]       rsp_data;
    logic              rsp_ack;
    logic [31:0]       PC;
+   logic              skip_first_half;
 
-   riscv_axi_driver axi_driver (
+   always_ff @(posedge clock) begin
+      req_vld <= '1;
+
+      if (reset) begin
+         req_vld <= '0;
+      end
+   end
+
+   riscv_wishbone_driver bus_driver (
        .clock(clock),
        .reset(reset),
 
-       .req_vld ('1),
+       .req_vld (req_vld),
        .req_rnw ('1),
        .req_addr(PC),
-       .req_data('x),
+       .req_data('0),
+       .req_sel(4'b1111),
 
        .flush(flush),
 
@@ -55,33 +65,33 @@ module riscv_ifu (
 
        .rsp_ack(rsp_ack),
 
-       .AXI_AW_S('0),
-       .AXI_W_S ('0),
-       .AXI_B_S ('0),
-       .AXI_AR_S(AXI_AR_S),
-       .AXI_R_S (AXI_R_S),
-
-       .AXI_AW_M(),
-       .AXI_W_M (),
-       .AXI_B_M (),
-       .AXI_AR_M(AXI_AR_M),
-       .AXI_R_M (AXI_R_M)
+       .fault(bus_fault),
+       .bus_req(bus_req),
+       .bus_rsp(bus_rsp)
    );
 
    //Update PC for next fetch
    always_ff @(posedge clock) begin
-      PC[31:0] = PC[31:0];
-
       if (req_ack) begin
-         PC[31:0] = PC[31:0] + 'd4;
+         PC[31:0] <= PC[31:0] + 'd4;
       end
 
       if (flush) begin
-         PC[31:0] = flush_addr[31:0];
+         PC[31:0] <= {flush_addr[31:2], 2'b00};
       end
 
       if (reset) begin
-         PC[31:0] = 'h200;
+         PC[31:0] <= 'h200;
+      end
+   end
+
+   always_ff @(posedge clock) begin
+      if (reset) begin
+         skip_first_half <= 1'b0;
+      end else if (flush) begin
+         skip_first_half <= flush_addr[1];
+      end else if (rsp_vld && rsp_ack) begin
+         skip_first_half <= 1'b0;
       end
    end
 
@@ -301,6 +311,24 @@ module riscv_ifu (
             buffer_data_next = 'x;
          end
       endcase
+
+      if (rsp_vld && skip_first_half) begin
+         ifu_vld = '0;
+         rsp_ack = '1;
+         buffer_vld_next = 3'b001;
+         buffer_addr_next = '0;
+         buffer_data_next = '0;
+         buffer_addr_next[0] = rsp_addr + 'd2;
+         buffer_data_next[0] = rsp_data[31:16];
+      end
+
+      if (hold) begin
+         ifu_vld = '0;
+         rsp_ack = '0;
+         buffer_vld_next = buffer_vld;
+         buffer_addr_next = buffer_addr;
+         buffer_data_next = buffer_data;
+      end
 
       if (flush) begin
          ifu_vld = '0;

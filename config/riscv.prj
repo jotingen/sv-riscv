@@ -1,4 +1,4 @@
-sv  riscv ../include/axi4_pkg.svh
+sv  riscv ../include/wishbone_pkg.svh
 sv  riscv ../include/riscv_pkg.svh
 
 sv  riscv ../src/riscv_top.sv
@@ -10,10 +10,9 @@ sv  riscv ../src/riscv_decode.sv
 sv  riscv ../src/riscv_exu.sv
 sv  riscv ../src/riscv_exu_alu.sv
 sv  riscv ../src/riscv_exu_ctl.sv
-sv  riscv ../src/riscv_exu_lsu.sv
-sv  riscv ../src/riscv_axi_driver.sv
+sv  riscv ../src/riscv_wishbone_lsu.sv
+sv  riscv ../src/riscv_wishbone_driver.sv
 
-sv  riscv ../asserts/axi4_assert.sv
 sv  riscv ../asserts/riscv_idu_assert.sv
 sv  riscv ../tb/riscv_rvfimon.v
 sv  riscv ../tb/asserts/riscv_rvfimon_assert.sv

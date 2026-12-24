@@ -1,21 +1,13 @@
-import axi4_pkg::*;
+import wishbone_pkg::*;
 import riscv_pkg::*;
 
 module riscv_exu (
     input logic clock,
     input logic reset,
 
-    input axi4_pkg::aw_s AXI_AW_S,
-    input axi4_pkg::w_s  AXI_W_S,
-    input axi4_pkg::b_s  AXI_B_S,
-    input axi4_pkg::ar_s AXI_AR_S,
-    input axi4_pkg::r_s  AXI_R_S,
-
-    output axi4_pkg::aw_m AXI_AW_M,
-    output axi4_pkg::w_m  AXI_W_M,
-    output axi4_pkg::b_m  AXI_B_M,
-    output axi4_pkg::ar_m AXI_AR_M,
-    output axi4_pkg::r_m  AXI_R_M,
+    input wishbone_pkg::bus_rsp_t bus_rsp,
+    output wishbone_pkg::bus_req_t bus_req,
+    output logic bus_fault,
 
     input riscv_pkg::csr_t csr,
 
@@ -50,12 +42,14 @@ module riscv_exu (
 
    logic lsu_vld;
    logic lsu_done;
+   logic lsu_busy;
 
    //Based on idu op, determine what block should process and if it can
    always_comb begin
-      hold = '0;
+      hold = lsu_busy | (idu_vld & idu.op.LW);
       alu_vld = '0;
       ctl_vld = '0;
+      lsu_vld = '0;
       register_lock_en = '0;
 
       if (idu_vld) begin
@@ -115,8 +109,19 @@ module riscv_exu (
             end else begin
                ctl_vld = '1;
                if (idu.rd_used) begin
-                  register_lock_en[0]   = '1;
-                  register_lock[0][4:0] = idu.rd[4:0];
+                  register_lock_en[1]   = '1;
+                  register_lock[1][4:0] = idu.rd[4:0];
+               end
+            end
+
+         if(  idu.op.LW )
+            if (lsu_vld & ~lsu_done) begin
+               hold = '1;
+            end else begin
+               lsu_vld = '1;
+               if (idu.rd_used) begin
+                  register_lock_en[2]   = '1;
+                  register_lock[2][4:0] = idu.rd[4:0];
                end
             end
       end
@@ -168,32 +173,25 @@ module riscv_exu (
        .rvfi      (rvfi[1])
    );
 
-   riscv_exu_lsu riscv_exu_lsu (
+   riscv_wishbone_lsu riscv_exu_lsu (
        .clock(clock),
        .reset(reset),
 
-       .AXI_AW_S(AXI_AW_S),
-       .AXI_W_S (AXI_W_S),
-       .AXI_B_S (AXI_B_S),
-       .AXI_AR_S(AXI_AR_S),
-       .AXI_R_S (AXI_R_S),
+       .bus_rsp(bus_rsp),
+       .bus_req(bus_req),
+       .bus_fault(bus_fault),
 
-       .AXI_AW_M(AXI_AW_M),
-       .AXI_W_M (AXI_W_M),
-       .AXI_B_M (AXI_B_M),
-       .AXI_AR_M(AXI_AR_M),
-       .AXI_R_M (AXI_R_M),
-
-       .vld(lsu_vld),
+       .idu_vld(lsu_vld),
        .idu(idu),
 
        .rs1_data(register[idu.rs1][31:0]),
        .rs2_data(register[idu.rs2][31:0]),
 
-       .register_write_en  (register_write_en[0]),
-       .register_write     (register_write[0][4:0]),
-       .register_write_data(register_write_data[0][31:0]),
+       .register_write_en  (register_write_en[2]),
+       .register_write     (register_write[2][4:0]),
+       .register_write_data(register_write_data[2][31:0]),
 
+       .busy(lsu_busy),
        .done(lsu_done),
 
        .rvfi_valid(rvfi_valid[2]),

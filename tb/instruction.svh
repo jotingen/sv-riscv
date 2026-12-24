@@ -38,7 +38,7 @@ class instruction;
             25 := 0,  //LH
             24 := 0,  //LHU
             23 := 100,  //LUI
-            22 := 0,  //LW
+            22 := 100,  //LW
             21 := 100,  //MUL
             20 := 100,  //MULH
             19 := 100,  //MULHSU

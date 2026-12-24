@@ -1,0 +1,70 @@
+`timescale 1ns/1ps
+
+module riscv_ifu_wishbone_tb;
+   logic clock = 0;
+   logic reset = 1;
+   logic hold = 0;
+   logic flush = 0;
+   logic [31:0] flush_addr = 0;
+   wishbone_pkg::bus_rsp_t bus_rsp;
+   wishbone_pkg::bus_req_t bus_req;
+   logic bus_fault, ifu_vld;
+   riscv_pkg::ifu_t ifu;
+   int requests = 0;
+   logic [31:0] first_addr, second_addr;
+
+   riscv_ifu dut (.*);
+   always #5 clock = ~clock;
+
+   always @(posedge clock) begin
+      if (reset) begin
+         bus_rsp <= '0;
+         requests <= 0;
+      end else begin
+         bus_rsp.Ack <= 0;
+         if (bus_req.Cyc && bus_req.Stb && !bus_rsp.Stall) begin
+            if (bus_req.We || bus_req.Sel != 4'b1111 || bus_req.Adr[1:0] != 0)
+               $fatal(1, "invalid fetch request");
+            if (requests == 0) first_addr <= bus_req.Adr;
+            if (requests == 1) second_addr <= bus_req.Adr;
+            requests <= requests + 1;
+            case (bus_req.Adr)
+               32'h200: bus_rsp.Data <= 32'h02930001;
+               32'h204: bus_rsp.Data <= 32'h00010050;
+               default: bus_rsp.Data <= 32'h00010001;
+            endcase
+            bus_rsp.Ack <= 1;
+         end
+      end
+   end
+
+   initial begin
+      #5000;
+      $fatal(1, "fetch test timeout");
+   end
+
+   initial begin
+      bus_rsp = '0;
+      repeat (2) @(negedge clock);
+      reset = 0;
+      hold = 1;
+      flush = 1;
+      flush_addr = 32'h202;
+      @(negedge clock);
+      flush = 0;
+      repeat (10) @(negedge clock);
+      if (ifu_vld || requests != 1)
+         $fatal(1, "fetch did not hold its buffered response");
+      hold = 0;
+      while (!ifu_vld) begin
+         @(negedge clock);
+         if (bus_fault) $fatal(1, "fetch fault");
+      end
+      if (ifu.addr !== 32'h202 || ifu.data !== 32'h00500293)
+         $fatal(1, "incorrect unaligned instruction: %h at %h", ifu.data, ifu.addr);
+      if (requests < 2 || first_addr !== 32'h200 || second_addr !== 32'h204)
+         $fatal(1, "fetch did not use aligned Wishbone requests");
+      $display("riscv_ifu_wishbone_tb passed");
+      $finish;
+   end
+endmodule
