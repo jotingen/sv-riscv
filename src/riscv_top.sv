@@ -9,12 +9,19 @@ module riscv_top (
    output logic bus_inst_fault,
    output logic bus_data_fault,
    output logic unsupported_instruction,
+   input logic irq_software,
+   input logic irq_timer,
+   input logic irq_external,
+   input logic [63:0] mtime,
    output logic [riscv_pkg::REGISTER_PORTS-1:0] rvfi_valid,
    output riscv_pkg::rvfi_t [riscv_pkg::REGISTER_PORTS-1:0] rvfi
 );
    riscv_pkg::csr_t csr;
    riscv_pkg::trap_t trap;
-   logic mret;
+   logic mret, retire;
+   logic csr_write_en;
+   logic [11:0] csr_write_addr;
+   logic [31:0] csr_write_data;
    logic ifu_vld, ifu_ready, idu_vld, idu_ready;
    riscv_pkg::ifu_t ifu;
    riscv_pkg::idu_t idu;
@@ -31,7 +38,15 @@ module riscv_top (
       .reset(reset),
       .trap(trap),
       .mret(mret),
-      .csr  (csr)
+      .retire(retire),
+      .csr_write_en(csr_write_en),
+      .csr_write_addr(csr_write_addr),
+      .csr_write_data(csr_write_data),
+      .irq_software(irq_software),
+      .irq_timer(irq_timer),
+      .irq_external(irq_external),
+      .mtime(mtime),
+      .csr(csr)
    );
 
    riscv_reg riscv_reg (
@@ -78,6 +93,10 @@ module riscv_top (
       .csr(csr),
       .trap(trap),
       .mret(mret),
+      .retire(retire),
+      .csr_write_en(csr_write_en),
+      .csr_write_addr(csr_write_addr),
+      .csr_write_data(csr_write_data),
       .idu_vld(idu_vld),
       .idu_ready(idu_ready),
       .unsupported_instruction(unsupported_instruction),

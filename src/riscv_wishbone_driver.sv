@@ -1,4 +1,5 @@
-// Single-outstanding Wishbone adapter with flush handling and sticky faults.
+// Single-outstanding Wishbone adapter with flush handling. Bus errors are returned
+// with their response so callers can raise precise traps; fault is a sticky diagnostic.
 module riscv_wishbone_driver (
    input logic clock,
    input logic reset,
@@ -10,6 +11,7 @@ module riscv_wishbone_driver (
    input logic [3:0] req_sel,
    output logic req_ack,
    output logic rsp_vld,
+   output logic rsp_err,
    output logic [31:0] rsp_addr,
    output logic [31:0] rsp_data,
    input logic rsp_ack,
@@ -20,8 +22,7 @@ module riscv_wishbone_driver (
    typedef enum logic [1:0] {
       IDLE,
       BUS,
-      RESPONSE,
-      FAULT
+      RESPONSE
    } state_t;
    state_t state;
    logic accepted;
@@ -31,13 +32,16 @@ module riscv_wishbone_driver (
    logic [3:0] select_bytes;
    logic write_request;
    logic [31:0] response_data;
+   logic response_error;
+   logic fault_seen;
 
    always_comb begin
       req_ack = !reset && !flush && state == IDLE && req_vld;
       rsp_vld = !reset && !flush && state == RESPONSE;
+      rsp_err = response_error;
       rsp_addr = address;
       rsp_data = response_data;
-      fault = state == FAULT;
+      fault = fault_seen;
 
       bus_req = '0;
       bus_req.Cyc = !reset && state == BUS;
@@ -58,6 +62,8 @@ module riscv_wishbone_driver (
          select_bytes <= '0;
          write_request <= 1'b0;
          response_data <= '0;
+         response_error <= 1'b0;
+         fault_seen <= 1'b0;
       end else begin
          case (state)
             IDLE:
@@ -76,19 +82,18 @@ module riscv_wishbone_driver (
                if (  (accepted || (bus_req.Stb && !bus_rsp.Stall))
                   && (bus_rsp.Ack || bus_rsp.Err || bus_rsp.Rty)
                ) begin
-                  if (bus_rsp.Err || bus_rsp.Rty) begin
-                     state <= FAULT;
-                  end else if (discarded || flush) begin
+                  if (bus_rsp.Err || bus_rsp.Rty) fault_seen <= 1'b1;
+                  if (discarded || flush) begin
                      state <= IDLE;
                   end else begin
                      response_data <= bus_rsp.Data;
+                     response_error <= bus_rsp.Err || bus_rsp.Rty;
                      state <= RESPONSE;
                   end
                end
             end
             RESPONSE: if (flush || rsp_ack) state <= IDLE;
-            FAULT: state <= FAULT;
-            default: state <= FAULT;
+            default: state <= IDLE;
          endcase
       end
    end

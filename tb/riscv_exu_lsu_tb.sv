@@ -1,11 +1,11 @@
-// All byte lanes, extension, stores, backpressure, and recoverable data traps.
+// All byte lanes, extension, stores, backpressure, recoverable data traps, and RV32A.
 `timescale 1ns / 1ps
 module riscv_exu_lsu_tb;
    logic clock = 0;
    logic reset = 1;
    wishbone_pkg::bus_rsp_t bus_rsp;
    wishbone_pkg::bus_req_t bus_req;
-   logic bus_fault, idu_vld;
+   logic bus_fault, idu_vld, reservation_clear;
    riscv_pkg::idu_t idu;
    logic [31:0] rs1_data, rs2_data;
    logic register_write_en;
@@ -15,6 +15,10 @@ module riscv_exu_lsu_tb;
    riscv_pkg::rvfi_t rvfi;
    riscv_pkg::trap_t trap;
    integer sequence_number = 0;
+   logic auto_mem = 0;
+   logic auto_err = 0;
+   logic [31:0] mem_word;
+   integer bus_beats;
 
    riscv_exu_lsu dut (.*);
    always #5 clock = ~clock;
@@ -123,11 +127,123 @@ module riscv_exu_lsu_tb;
       sequence_number++;
    endtask
 
+   // Single-word memory that acknowledges each beat one cycle after the strobe.
+   always @(posedge clock) begin
+      wishbone_pkg::bus_rsp_t rsp;
+      if (auto_mem) begin
+         rsp = '0;
+         if (bus_req.Cyc && bus_req.Stb) begin
+            bus_beats++;
+            rsp.Ack = !auto_err;
+            rsp.Err = auto_err;
+            rsp.Data = mem_word;
+            if (bus_req.We && !auto_err) begin
+               for (int i = 0; i < 4; i++)
+                  if (bus_req.Sel[i]) mem_word[8*i+:8] <= bus_req.Data[8*i+:8];
+            end
+         end
+         bus_rsp <= rsp;
+      end
+   end
+   // op: 0 LR, 1 SC, 2 SWAP, 3 ADD, 4 XOR, 5 AND, 6 OR, 7 MIN, 8 MAX, 9 MINU, 10 MAXU.
+   task automatic atomic(
+      input integer op,
+      input logic [31:0] addr,
+      input logic [31:0] rs2,
+      input logic [31:0] expected_rd,
+      input logic [31:0] expected_mem,
+      input integer expected_beats,
+      input integer expected_cause = -1
+   );
+      idu = '0;
+      case (op)
+         0: idu.op.LR_W = 1;
+         1: idu.op.SC_W = 1;
+         2: idu.op.AMOSWAP_W = 1;
+         3: idu.op.AMOADD_W = 1;
+         4: idu.op.AMOXOR_W = 1;
+         5: idu.op.AMOAND_W = 1;
+         6: idu.op.AMOOR_W = 1;
+         7: idu.op.AMOMIN_W = 1;
+         8: idu.op.AMOMAX_W = 1;
+         9: idu.op.AMOMINU_W = 1;
+         10: idu.op.AMOMAXU_W = 1;
+         default: $fatal(1, "bad atomic op");
+      endcase
+      idu.seq = sequence_number;
+      idu.addr = 'h300;
+      idu.addr_next = 'h304;
+      idu.rs1 = 1;
+      idu.rs2 = op == 0 ? 0 : 2;
+      idu.rd = 3;
+      rs1_data = addr;
+      rs2_data = rs2;
+      bus_beats = 0;
+      idu_vld = 1;
+      step();
+      idu_vld = 0;
+      idu = '0;
+      while (!done) step();
+      if (expected_cause >= 0) begin
+         if (!trap.valid || trap.cause != expected_cause || trap.value != addr || register_write_en)
+            $fatal(1, "atomic op=%0d trap cause=%0d", op, trap.cause);
+      end else begin
+         if (trap.valid || !register_write_en || register_write != 3
+             || register_write_data != expected_rd || rvfi.rd_wdata != expected_rd)
+            $fatal(1, "atomic op=%0d rd=%h expected=%h", op, register_write_data, expected_rd);
+         if (op >= 2 && (rvfi.mem_rmask != 15 || rvfi.mem_wmask != 15))
+            $fatal(1, "AMO rvfi masks");
+      end
+      step();
+      if (mem_word != expected_mem) $fatal(1, "atomic op=%0d mem=%h expected=%h", op, mem_word, expected_mem);
+      if (bus_beats != expected_beats)
+         $fatal(1, "atomic op=%0d beats=%0d expected=%0d", op, bus_beats, expected_beats);
+      if (busy || done) $fatal(1, "atomic completion did not clear");
+      sequence_number++;
+   endtask
+
+   task automatic atomics();
+      auto_mem = 1;
+      mem_word = 32'h0000_0010;
+      atomic(1, 'h100, 32'h55, 1, 32'h10, 0);
+      atomic(0, 'h100, 0, 32'h10, 32'h10, 1);
+      atomic(1, 'h104, 32'h55, 1, 32'h10, 0);
+      atomic(1, 'h100, 32'h55, 1, 32'h10, 0);
+      atomic(0, 'h100, 0, 32'h10, 32'h10, 1);
+      atomic(1, 'h100, 32'h55, 0, 32'h55, 1);
+      atomic(1, 'h100, 32'h66, 1, 32'h55, 0);
+      atomic(0, 'h100, 0, 32'h55, 32'h55, 1);
+      reservation_clear = 1;
+      step();
+      reservation_clear = 0;
+      atomic(1, 'h100, 32'h66, 1, 32'h55, 0);
+      atomic(2, 'h100, 32'h12345678, 32'h55, 32'h12345678, 2);
+      atomic(3, 'h100, 32'h00000008, 32'h12345678, 32'h12345680, 2);
+      atomic(4, 'h100, 32'hffff0000, 32'h12345680, 32'hedcb5680, 2);
+      atomic(5, 'h100, 32'h0f0f0f0f, 32'hedcb5680, 32'h0d0b0600, 2);
+      atomic(6, 'h100, 32'h80000001, 32'h0d0b0600, 32'h8d0b0601, 2);
+      atomic(7, 'h100, 32'h00000005, 32'h8d0b0601, 32'h8d0b0601, 2);
+      atomic(8, 'h100, 32'h00000005, 32'h8d0b0601, 32'h00000005, 2);
+      atomic(9, 'h100, 32'hffffffff, 32'h00000005, 32'h00000005, 2);
+      atomic(10, 'h100, 32'hffffffff, 32'h00000005, 32'hffffffff, 2);
+      atomic(7, 'h100, 32'h00000001, 32'hffffffff, 32'hffffffff, 2);
+      atomic(0, 'h102, 0, 0, 32'hffffffff, 0, 4);
+      atomic(3, 'h101, 1, 0, 32'hffffffff, 0, 6);
+      atomic(1, 'h103, 1, 0, 32'hffffffff, 0, 6);
+      auto_err = 1;
+      atomic(3, 'h100, 1, 0, 32'hffffffff, 1, 7);
+      atomic(0, 'h100, 0, 0, 32'hffffffff, 1, 5);
+      auto_err = 0;
+      atomic(1, 'h100, 32'h1, 1, 32'hffffffff, 0);
+      auto_mem = 0;
+      bus_rsp = '0;
+   endtask
+
    initial begin
       bus_rsp = '0;
       idu = '0;
       idu_vld = 0;
-      rs1_data = 0;
+      reservation_clear = 0;      rs1_data = 0;
       rs2_data = 0;
       step();
       reset = 0;
@@ -157,6 +273,7 @@ module riscv_exu_lsu_tb;
       if (!bus_fault) $fatal(1, "bus error diagnostic was not retained");
       access(7, 'h100, 0, 15, 2);
       access(4, 'h100, 32'h80ff7f01, 15);
+      atomics();
       reset = 1;
       step();
       if (bus_fault) $fatal(1, "reset did not clear fault diagnostic");
@@ -164,6 +281,6 @@ module riscv_exu_lsu_tb;
       $finish;
    end
    initial begin
-      #20000 $fatal(1, "LSU test timeout");
+      #40000 $fatal(1, "LSU test timeout");
    end
 endmodule

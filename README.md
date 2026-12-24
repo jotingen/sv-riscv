@@ -1,8 +1,9 @@
 <!-- Project overview, verification guidance, and known implementation gaps. -->
 # RISC-V core
 
-This is a 32-bit core with RV32IMC instruction execution implemented; the
-privileged architecture and system integration remain unfinished.
+This is a 32-bit machine-mode core implementing RV32IMAC with Zicsr and
+Zifencei, plus `MRET` and `WFI`, machine interrupts, and a CLINT. Supervisor/user
+modes, the Sv32 MMU, and system integration remain unfinished.
 The active design has separate
 instruction and data Wishbone ports in `riscv_top`, using `bus_req_t` and
 `bus_rsp_t` from `include\wishbone_pkg.svh`. Their field widths and ordering
@@ -13,35 +14,62 @@ addresses; bus beats are word-aligned, with little-endian byte selects and
 shifted store data for byte and halfword accesses.
 `Stb` stays asserted until the request is accepted, and
 `Cyc` stays asserted until its response. Tags are zero. A bus `Err` or `Rty`
-latches the corresponding `bus_inst_fault` or `bus_data_fault` until reset.
+latches the corresponding `bus_inst_fault` or `bus_data_fault` diagnostic until
+reset.
 Data-bus errors retire as load/store access-fault exceptions; `Rty` is treated
 as an access fault, not retried. The LSU releases its adapter afterward so
 the handler can access memory despite the retained diagnostic.
 Misaligned halfword/word accesses trap without issuing a bus request.
-Instruction-bus faults still stop fetch until reset rather than raising a
-precise instruction access fault.
+An instruction-bus fault tags the fetched parcel and retires as a precise
+instruction access fault (cause 1) with `mtval` set to the faulting address,
+including the second half of a straddling 32-bit instruction; fetch resumes
+at the trap vector.
 
 The frontend uses a halfword fetch buffer and ready/valid decode interface.
 Execution is serialized: one instruction completes and retires before the
 next issues. Register writeback, redirects, and RVFI are emitted at retirement
 on channel 0; the other RVFI channels remain inactive.
-All 40 RV32I and eight RV32M operations, plus the 27 integer RV32C forms, have
+All 40 RV32I, eight RV32M, and eleven RV32A operations, the 27 integer RV32C
+forms, the six Zicsr instructions, `FENCE.I`, `MRET`, and `WFI` have
 execution paths. `FENCE` completes without an additional bus operation because
 older memory transactions have already completed in this serialized design.
+`FENCE.I` flushes the fetch buffer and refetches the next instruction.
+`LR.W`/`SC.W` use a single-word reservation, cleared by `SC`, traps, and
+`MRET`. AMOs are a read then a write on the data port without bus locking,
+which is sufficient for a single hart with no other bus masters; `aq`/`rl` are
+ignored because accesses are already strictly ordered.
 `JAL`/`JALR` write the instruction-length-dependent return address; `JALR`
 clears target bit 0. Integer compressed HINTs act without architectural effects,
 and reserved compressed/RV64 shift encodings are rejected.
 
-Illegal instructions, `ECALL`, `EBREAK`/`C.EBREAK`, misaligned data accesses,
-and data access faults retire as synchronous traps, suppressing register
-writeback and redirecting to the base of `mtvec`. Trap retirement records
-`mepc`, `mcause`, and `mtval`, and stacks `mstatus.MIE` into `MPIE`. Execution
-is machine-mode only (`mstatus.MPP` is fixed at M); `mtvec` resets to zero and
-is not yet software-writable. `MRET` returns to `mepc`, restoring `MIE` from
-`MPIE` and setting `MPIE`. This is a limited execution environment, not a
-complete privileged trap implementation: without CSR instructions, a handler
-cannot read the trap cause or advance `mepc`, so `MRET` re-executes the
-trapping instruction.
+Illegal instructions (including illegal CSR accesses), `ECALL`,
+`EBREAK`/`C.EBREAK`, instruction access faults, misaligned data accesses, and
+data access faults retire as synchronous traps, suppressing register writeback
+and redirecting to the base of `mtvec`. Trap retirement records `mepc`,
+`mcause`, and `mtval`, and stacks `mstatus.MIE` into `MPIE`. Execution is
+machine-mode only (`mstatus.MPP` is fixed at M). `MRET` returns to `mepc`,
+restoring `MIE` from `MPIE` and setting `MPIE`. The core resets to
+`RESET_PC` (`0x200`).
+
+Implemented CSRs are the machine information registers, `misa`, `mstatus`/
+`mstatush`, `mtvec` (direct and vectored modes), `mie`, `mip`, `mscratch`,
+`mepc`, `mcause`, `mtval`, `mcountinhibit`, the 64-bit `mcycle`/`minstret`
+counters, and the read-only `cycle`, `instret`, and `time` views. `time`
+mirrors the `mtime` input.
+
+Machine software, timer, and external interrupts come from the `irq_software`,
+`irq_timer`, and `irq_external` inputs of `riscv_top` and appear in `mip`.
+An enabled pending interrupt is taken between instructions, with priority
+external > software > timer; vectored `mtvec` jumps to `base + 4*cause`.
+`WFI` stalls until any interrupt is pending in `mip` and enabled in `mie`,
+regardless of `mstatus.MIE`. There is no PLIC: `irq_external` is a raw
+level-sensitive input.
+
+`src\riscv_clint.sv` is a Wishbone CLINT with the SiFive/OpenSBI layout:
+`msip` at offset `0x0000`, `mtimecmp` at `0x4000`, and `mtime` at `0xBFF8`
+(64-bit registers as two words). `mtime` advances on its `tick` input. It
+drives `mtime`, `irq_software`, and `irq_timer` for the core; unmapped
+offsets return `Err`. Its base address is chosen by the system interconnect.
 Unknown extensions decode as illegal instructions rather than stalling.
 `unsupported_instruction` remains an internal-consistency diagnostic for a
 decoded operation without an execution path.
@@ -104,19 +132,20 @@ been verified.
 
 ## Verification
 
-`.\bin\run-directed-tests.ps1 -Test all` runs nine directed Questa testbenches.
+`.\bin\run-directed-tests.ps1 -Test all` runs ten directed Questa testbenches.
 The instruction coverage is split across these suites:
 
 | Testbench | What it checks |
 | --- | --- |
-| `riscv_imc_tb` | All 40 RV32I and 8 RV32M instructions and all 27 integer RV32C forms through decode, execution, and retirement, including divide-by-zero and signed division overflow. Uses the RVFI ISA monitor where supported, with explicit checks for HINTs, fences, traps, and `MRET`. |
+| `riscv_imc_tb` | Every RV32IMAC, Zicsr, and Zifencei operation, `MRET`, and `WFI` through decode, execution, and retirement, including divide-by-zero, signed division overflow, illegal CSR accesses, counters, LR/SC and AMOs, fetch faults, `WFI` stalls, and direct/vectored interrupt priority and masking. Uses the RVFI ISA monitor where supported, with explicit checks elsewhere. |
 | `riscv_idu_tb` | All 49,152 encodings with a compressed instruction prefix, compared against an independent RV32I expansion for legality, register operands, and immediates. |
 | `riscv_pipeline_tb` | Actual Wishbone fetch, mixed-width calls/returns, in-order retirement, `FENCE` after a delayed store, and fetch from the trap vector. |
-| `riscv_exu_lsu_tb` | Load/store widths and byte lanes, sign extension, backpressure, and data traps and recovery. |
-| `riscv_csr_tb` | Generated CSR reset values, access checks, write masks and WARL retention, and `mstatus` updates on trap entry and `MRET`. |
+| `riscv_exu_lsu_tb` | Load/store widths and byte lanes, sign extension, backpressure, data traps and recovery, LR/SC reservations, all AMOs, and atomic misalignment and bus errors. |
+| `riscv_csr_tb` | Generated CSR reset values, access checks, write masks and WARL retention, aliases, `mip`/`mie`, counters and inhibit, the `time` input, and `mstatus` updates on trap entry and `MRET`. |
+| `riscv_ifu_wishbone_tb` | Fetch backpressure and redirects, and precise fetch faults including straddling instructions and recovery. |
+| `riscv_clint_tb` | CLINT `msip`, byte lanes, `mtime` counting and carry, `mtimecmp` comparison, and `Err` on unmapped offsets. |
 
-Separate tests cover the Wishbone adapter, fetch backpressure/redirects,
-register shifts, and portable or Intel LPM multiply/divide arithmetic. This
+Separate tests cover the Wishbone adapter, register shifts, and portable or Intel LPM multiply/divide arithmetic. This
 is simulation coverage, not ISA certification.
 The RVFI generator isolates signed DIV/REM expressions from unsigned ternary
 context in the pinned upstream model so simulation uses signed arithmetic.
@@ -151,24 +180,48 @@ From PowerShell at the repository root, the equivalent commands include:
 python .\bin\generate_rvfi_monitor.py
 ```
 
+### riscv-tests
+
+`.\bin\run-riscv-tests.ps1` builds the official
+[riscv-tests](https://github.com/riscv-software-src/riscv-tests) `p`-environment
+programs from `submodules\riscv-tests` and runs each one on `riscv_top` in
+`tb\riscv_tests_tb.sv`, which provides a shared 256 KiB memory and ends on a
+`tohost` write. It needs a RISC-V GCC (`riscv-none-elf-gcc` or
+`riscv64-unknown-elf-gcc`) on `PATH`, in `RISCV_GCC`, or passed with `-Gcc`.
+Programs are linked at `RESET_PC`; a test whose entry is further aligned is
+reached through a `JAL` the harness places at `RESET_PC`. Build output and logs
+are in `sim\riscv-tests`.
+
+`powershell
+.\bin\run-riscv-tests.ps1 -Gcc C:\path\to\riscv-none-elf-gcc.exe
+.\bin\run-riscv-tests.ps1 -Suite rv32ua -Test lrsc
+`
+
+The default suites are `rv32ui`, `rv32um`, `rv32ua`, `rv32uc`, and `rv32mi`.
+All 73 run tests pass. Five are skipped because they need features this core
+omits: `rv32ui-ma_data` (hardware misaligned accesses), `rv32mi-breakpoint`
+(Sdtrig), `rv32mi-zicntr` (`mcounteren`/U-mode), `rv32mi-instret_overflow`,
+and `rv32mi-pmpaddr` (PMP). The `u` tests run in machine mode because user
+mode is absent.
+
 The DE10-Nano regressions depend on its complete board system, peripherals,
 firmware and toolchain; they are not standalone CPU tests for this core.
 
 ## Known gaps
 
-- Zicsr, Zifencei (`FENCE.I`), atomics (A), interrupts, `WFI`, supervisor/user
-  modes and their trap returns, privilege transitions, and address translation
-  are absent. Machine-mode `MRET` is implemented.
-- Instruction fetch bus faults are sticky, not precise architectural exceptions.
-- Full architectural compliance, formal proofs, FPGA synthesis/timing, and
+- Supervisor/user modes, `SRET`, delegation (`medeleg`/`mideleg`),
+  `mcounteren`, `SFENCE.VMA`, the Sv32 MMU, and PMP are absent.
+- Misaligned loads and stores trap; firmware (for example OpenSBI) must emulate
+  them.
+- AMOs are not bus-locked, and there is no PLIC or debug/trigger support.
+- Full architectural certification, formal proofs, FPGA synthesis/timing, and
   compiled-software/Linux boot have not been established.
 
 ## Linux requirements
 
 The upstream kernel build baseline is **RV32IMA_Zicsr_Zifencei** (or the RV64
 equivalent). C is optional; floating point and vector support can be disabled.
-Thus RV32IMC is not sufficient: A, CSR instructions, and instruction-fetch
-synchronization are additional requirements.
+This core now meets that instruction baseline.
 See the upstream [RISC-V Makefile](https://github.com/torvalds/linux/blob/master/arch/riscv/Makefile).
 
 A conventional RV32 Linux system also needs supervisor/user privilege support,
@@ -184,4 +237,6 @@ which avoids supervisor-mode firmware and page translation. It still needs
 the kernel's instruction baseline and working privileged trap/CSR, timer,
 memory, and platform support. See `RISCV_M_MODE`, `RISCV_SBI`, and `MMU` in
 [Kconfig](https://github.com/torvalds/linux/blob/master/arch/riscv/Kconfig).
-Neither Linux configuration is currently supported by this core.
+Neither Linux configuration has been booted on this core. The NOMMU M-mode
+route mainly needs a platform (RAM, UART, devicetree) around the existing CLINT;
+the MMU route additionally needs S/U modes, delegation, `SFENCE.VMA`, and Sv32.

@@ -2,6 +2,7 @@
 package riscv_pkg;
 
    parameter REGISTER_PORTS = 3;
+   parameter logic [31:0] RESET_PC = 32'h200;
 
    typedef riscv_csr_pkg::csr_regs_t csr_t;
 
@@ -15,6 +16,15 @@ package riscv_pkg;
    typedef struct packed {
       logic ADD;
       logic ADDI;
+      logic AMOADD_W;
+      logic AMOAND_W;
+      logic AMOMAX_W;
+      logic AMOMAXU_W;
+      logic AMOMIN_W;
+      logic AMOMINU_W;
+      logic AMOOR_W;
+      logic AMOSWAP_W;
+      logic AMOXOR_W;
       logic AND;
       logic ANDI;
       logic AUIPC;
@@ -24,17 +34,25 @@ package riscv_pkg;
       logic BLT;
       logic BLTU;
       logic BNE;
+      logic CSRRC;
+      logic CSRRCI;
+      logic CSRRS;
+      logic CSRRSI;
+      logic CSRRW;
+      logic CSRRWI;
       logic DIV;
       logic DIVU;
       logic EBREAK;
       logic ECALL;
       logic FENCE;
+      logic FENCE_I;
       logic JAL;
       logic JALR;
       logic LB;
       logic LBU;
       logic LH;
       logic LHU;
+      logic LR_W;
       logic LUI;
       logic LW;
       logic MRET;
@@ -47,6 +65,7 @@ package riscv_pkg;
       logic REM;
       logic REMU;
       logic SB;
+      logic SC_W;
       logic SH;
       logic SLL;
       logic SLLI;
@@ -60,6 +79,7 @@ package riscv_pkg;
       logic SRLI;
       logic SUB;
       logic SW;
+      logic WFI;
       logic XOR;
       logic XORI;
       logic ILLEGAL;
@@ -68,6 +88,8 @@ package riscv_pkg;
    typedef struct packed {
       logic [31:0] addr;
       logic [31:0] data;
+      logic        fault;
+      logic [31:0] fault_addr;
    } ifu_t;
 
    typedef struct packed {
@@ -83,6 +105,8 @@ package riscv_pkg;
       logic         rs2_used;
       logic [4:0]   rs2;
       logic [31:0]  immed;
+      logic         fault;
+      logic [31:0]  fault_addr;
    } idu_t;
 
    typedef struct packed {

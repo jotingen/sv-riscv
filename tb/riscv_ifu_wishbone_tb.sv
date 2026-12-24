@@ -1,4 +1,4 @@
-// Directed test for fetch backpressure and a halfword-aligned redirect.
+// Directed test for fetch backpressure, a halfword-aligned redirect, and fetch access faults.
 `timescale 1ns / 1ps
 
 module riscv_ifu_wishbone_tb;
@@ -23,6 +23,7 @@ module riscv_ifu_wishbone_tb;
          requests <= 0;
       end else begin
          bus_rsp.Ack <= 0;
+         bus_rsp.Err <= 0;
          if (bus_req.Cyc && bus_req.Stb && !bus_rsp.Stall) begin
             if (bus_req.We || bus_req.Sel != 4'b1111 || bus_req.Adr[1:0] != 0)
                $fatal(1, "invalid fetch request");
@@ -32,9 +33,12 @@ module riscv_ifu_wishbone_tb;
             case (bus_req.Adr)
                32'h200: bus_rsp.Data <= 32'h02930001;
                32'h204: bus_rsp.Data <= 32'h00010050;
+               32'h3fc: bus_rsp.Data <= 32'h02930001;
                default: bus_rsp.Data <= 32'h00010001;
             endcase
-            bus_rsp.Ack <= 1;
+            // The 0x400 page is unmapped and returns a bus error.
+            bus_rsp.Ack <= bus_req.Adr[31:8] != 24'h4;
+            bus_rsp.Err <= bus_req.Adr[31:8] == 24'h4;
          end
       end
    end
@@ -72,9 +76,36 @@ module riscv_ifu_wishbone_tb;
       end
       ifu_ready = 1;
       @(negedge clock);
-      if (!ifu_vld || ifu.addr !== 32'h206 || ifu.data !== 32'h00000001)
+      if (!ifu_vld || ifu.addr !== 32'h206 || ifu.data !== 32'h00000001 || ifu.fault)
          $fatal(1, "incorrect instruction after cross-word fetch");
-      $display("riscv_ifu_wishbone_tb passed");
+
+      // A 32-bit instruction whose upper halfword faults reports the second halfword.
+      flush = 1;
+      flush_addr = 32'h3fe;
+      @(negedge clock);
+      flush = 0;
+      while (!ifu_vld) @(negedge clock);
+      if (!ifu.fault || ifu.addr !== 32'h3fe || ifu.fault_addr !== 32'h400)
+         $fatal(1, "straddling fetch fault addr=%h fault_addr=%h", ifu.addr, ifu.fault_addr);
+      if (!bus_fault) $fatal(1, "fetch fault diagnostic was not set");
+
+      // A fault on the first halfword reports the instruction address.
+      flush = 1;
+      flush_addr = 32'h402;
+      @(negedge clock);
+      flush = 0;
+      while (!ifu_vld) @(negedge clock);
+      if (!ifu.fault || ifu.addr !== 32'h402 || ifu.fault_addr !== 32'h402)
+         $fatal(1, "fetch fault addr=%h fault_addr=%h", ifu.addr, ifu.fault_addr);
+
+      // Fetch recovers after a redirect away from the faulting region.
+      flush = 1;
+      flush_addr = 32'h200;
+      @(negedge clock);
+      flush = 0;
+      while (!ifu_vld) @(negedge clock);
+      if (ifu.fault || ifu.addr !== 32'h200 || ifu.data !== 32'h00000001)
+         $fatal(1, "fetch did not recover after a fault: %h at %h", ifu.data, ifu.addr);      $display("riscv_ifu_wishbone_tb passed");
       $finish;
    end
 endmodule

@@ -1,4 +1,5 @@
-// Instruction-level IDU/EXU/register/CSR integration with the RVFI ISA oracle.
+// Instruction-level IDU/EXU/register/CSR integration with the RVFI ISA oracle, plus
+// Zicsr, Zifencei, RV32A, WFI, interrupts, and fetch-fault checks.
 `timescale 1ns / 1ps
 module riscv_imc_tb;
    logic clock = 0, reset = 1;
@@ -10,7 +11,13 @@ module riscv_imc_tb;
    riscv_pkg::idu_t idu;
    riscv_pkg::csr_t csr;
    riscv_pkg::trap_t trap;
-   logic mret;
+   logic mret, retire, csr_write_en;
+   logic [11:0] csr_write_addr;
+   logic [31:0] csr_write_data;
+   logic irq_software = 0, irq_timer = 0, irq_external = 0;
+   logic [63:0] mtime = '0;
+   logic fetch_fault = 0;
+   logic [31:0] fetch_fault_addr = '0;
    riscv_pkg::op seen = '0;
    logic [31:0] rs1_data, rs2_data, register_write_data;
    logic register_write_en;
@@ -123,6 +130,16 @@ module riscv_imc_tb;
    );
       return {16'b0, f, imm[5], rd, imm[4:0], 2'b01};
    endfunction
+   function automatic logic [31:0] csr_op(
+      input logic [2:0] f, input logic [4:0] rd, rs1, input logic [11:0] addr
+   );
+      return {addr, rs1, f, rd, 7'h73};
+   endfunction
+   function automatic logic [31:0] amo(
+      input logic [4:0] f5, input logic [4:0] rd, rs1, rs2
+   );
+      return {f5, 2'b00, rs2, rs1, 3'b010, rd, 7'h2f};
+   endfunction
    task automatic step();
       @(posedge clock);
       #1;
@@ -141,12 +158,14 @@ module riscv_imc_tb;
       if (!ifu_ready) $fatal(1, "decoder not ready");
       ifu.addr = pc;
       ifu.data = insn;
+      ifu.fault = fetch_fault;
+      ifu.fault_addr = fetch_fault_addr;
       ifu_vld = 1;
       step();
       ifu_vld = 0;
       while (!rvfi_valid[0]) step();
       seen |= idu.op;
-      if (!$onehot(idu.op)) $fatal(1, "ambiguous decode %h", insn);
+      if (fetch_fault ? idu.op != 0 : !$onehot(idu.op)) $fatal(1, "ambiguous decode %h", insn);
       if (rvfi_valid != 1 || rvfi[0].order != retired || rvfi[0].insn != insn ||
           rvfi[0].pc_rdata != pc || rvfi[0].pc_wdata != next_pc ||
           rvfi[0].rd_addr != rd || rvfi[0].rd_wdata != data ||
@@ -165,6 +184,24 @@ module riscv_imc_tb;
       if (cause >= 0 && (csr.mepc != old_pc || csr.mcause != cause || csr.mtval != value))
          $fatal(1, "trap CSR capture");
       if (monitor_enable && rvfi_errcode !== 0) $fatal(1, "RVFI error %h", rvfi_errcode);
+   endtask
+   // Waits for interrupt entry between instructions and moves to the handler.
+   task automatic take_interrupt(input logic [31:0] cause, input logic [31:0] vector);
+      logic [31:0] return_pc;
+      return_pc = pc;
+      for (int n = 0; !trap.valid; n++) begin
+         if (n > 10) $fatal(1, "interrupt %h was not taken", cause);
+         step();
+      end
+      if (trap.cause != cause || trap.pc != return_pc || rvfi_valid != 0 || !flush ||
+          flush_addr != vector)
+         $fatal(1, "interrupt entry cause=%h pc=%h flush=%h", trap.cause, trap.pc, flush_addr);
+      step();
+      if (csr.mepc != return_pc || csr.mcause != cause || csr.mtval != 0 ||
+          csr.mstatus.MIE || !csr.mstatus.MPIE)
+         $fatal(1, "interrupt CSR capture");
+      pc = vector;
+      expect_intr = 1;
    endtask
 
    initial begin
@@ -317,11 +354,136 @@ module riscv_imc_tb;
       run_insn(i(0, 5, 10, 0, 3), 5, 0, pc+4);
       if (!bus_fault) $fatal(1, "access-fault diagnostic was not sticky");
       run_insn(i(0, 0, 0, 0), 0, 0, pc+4);
-      if (&seen !== 1'b1) $fatal(1, "missing RV32IMC operation coverage: %h", ~seen);
-      $display("riscv_imc_tb passed (%0d instructions, all 48 I/M operations plus MRET and illegal)", retired);
+
+      // Instruction fetch access fault: precise trap with the faulting address in mtval.
+      fetch_fault = 1;
+      fetch_fault_addr = pc + 2;
+      run_insn(0, 0, 0, 0, 1, pc + 2);
+      fetch_fault = 0;
+
+      // Zicsr read/modify/write forms on mscratch.
+      run_insn(csr_op(1, 0, 0, 'h340), 0, 0, pc+4);           // CSRRW x0, mscratch, x0
+      run_insn(i(0, 6, 0, 'h0f0), 6, 'h0f0, pc+4);
+      run_insn(i(0, 7, 0, 'h10f), 7, 'h10f, pc+4);
+      run_insn(csr_op(1, 5, 6, 'h340), 5, 0, pc+4);           // CSRRW
+      run_insn(csr_op(2, 5, 7, 'h340), 5, 'h0f0, pc+4);       // CSRRS
+      run_insn(csr_op(3, 5, 6, 'h340), 5, 'h1ff, pc+4);       // CSRRC
+      run_insn(csr_op(5, 5, 5, 'h340), 5, 'h10f, pc+4);       // CSRRWI 5
+      run_insn(csr_op(6, 5, 'h18, 'h340), 5, 5, pc+4);        // CSRRSI
+      run_insn(csr_op(7, 5, 1, 'h340), 5, 'h1d, pc+4);        // CSRRCI
+      run_insn(csr_op(2, 5, 0, 'h340), 5, 'h1c, pc+4);        // CSRR
+      if (csr.mscratch != 'h1c) $fatal(1, "mscratch after Zicsr sequence");
+      run_insn(csr_op(2, 5, 0, 'hf14), 5, 0, pc+4);           // mhartid
+      run_insn(csr_op(2, 5, 0, 'h301), 5, 'h40001105, pc+4);  // misa RV32IMAC
+      run_insn(csr_op(1, 0, 6, 'hf14), 0, 0, 0, 2, csr_op(1, 0, 6, 'hf14));
+      run_insn(csr_op(2, 5, 0, 'h100), 0, 0, 0, 2, csr_op(2, 5, 0, 'h100));
+      run_insn(csr_op(5, 0, 1, 'hc00), 0, 0, 0, 2, csr_op(5, 0, 1, 'hc00));
+      // Counters: inhibit, write, and read back through the user aliases.
+      run_insn(csr_op(5, 0, 5, 'h320), 0, 0, pc+4);           // mcountinhibit = CY|IR
+      run_insn(csr_op(5, 0, 7, 'hb00), 0, 0, pc+4);           // mcycle = 7
+      run_insn(csr_op(1, 0, 6, 'hb02), 0, 0, pc+4);           // minstret = 0xf0
+      run_insn(csr_op(2, 5, 0, 'hc00), 5, 7, pc+4);           // cycle
+      run_insn(csr_op(2, 5, 0, 'hc02), 5, 'h0f0, pc+4);       // instret
+      run_insn(csr_op(2, 5, 0, 'hc80), 5, 0, pc+4);           // cycleh
+      run_insn(csr_op(5, 0, 0, 'h320), 0, 0, pc+4);           // counters run again
+      run_insn(csr_op(2, 5, 0, 'hb02), 5, 'h0f0, pc+4);
+      run_insn(csr_op(2, 5, 0, 'hb02), 5, 'h0f1, pc+4);
+      run_insn(32'h0000100f, 0, 0, pc+4);                     // FENCE.I
+
+      // RV32A on data memory at 0x100.
+      run_insn(i(0, 10, 0, 'h100), 10, 'h100, pc+4);
+      run_insn(i(0, 11, 0, 5), 11, 5, pc+4);
+      run_insn(s(2, 10, 11, 0), 0, 0, pc+4);
+      run_insn(amo('b00011, 5, 10, 11), 5, 1, pc+4);          // SC without reservation
+      run_insn(amo('b00010, 5, 10, 0), 5, 5, pc+4);           // LR
+      run_insn(i(0, 11, 0, 9), 11, 9, pc+4);
+      run_insn(amo('b00011, 5, 10, 11), 5, 0, pc+4);          // SC succeeds
+      run_insn(amo('b00011, 5, 10, 11), 5, 1, pc+4);          // reservation consumed
+      run_insn(i(2, 5, 10, 0, 3), 5, 9, pc+4);
+      run_insn(amo('b00001, 5, 10, 11), 5, 9, pc+4);          // AMOSWAP
+      run_insn(amo('b00000, 5, 10, 11), 5, 9, pc+4);          // AMOADD -> 18
+      run_insn(amo('b00100, 5, 10, 11), 5, 18, pc+4);         // AMOXOR -> 27
+      run_insn(amo('b01100, 5, 10, 11), 5, 27, pc+4);         // AMOAND -> 9
+      run_insn(i(0, 11, 0, 6), 11, 6, pc+4);
+      run_insn(amo('b01000, 5, 10, 11), 5, 9, pc+4);          // AMOOR -> 15
+      run_insn(i(0, 11, 0, -3), 11, -3, pc+4);
+      run_insn(amo('b10000, 5, 10, 11), 5, 15, pc+4);         // AMOMIN -> -3
+      run_insn(i(0, 11, 0, 4), 11, 4, pc+4);
+      run_insn(amo('b10100, 5, 10, 11), 5, -3, pc+4);         // AMOMAX -> 4
+      run_insn(i(0, 11, 0, -3), 11, -3, pc+4);
+      run_insn(amo('b11000, 5, 10, 11), 5, 4, pc+4);          // AMOMINU -> 4
+      run_insn(amo('b11100, 5, 10, 11), 5, 4, pc+4);          // AMOMAXU -> -3
+      run_insn(i(2, 5, 10, 0, 3), 5, -3, pc+4);
+      run_insn(amo('b00010, 5, 10, 0), 5, -3, pc+4);          // LR
+      run_insn('h00000073, 0, 0, 0, 11, 0);                   // trap clears reservation
+      run_insn('h30200073, 0, 0, csr.mepc);
+      run_insn(amo('b00011, 5, 10, 11), 5, 1, pc+4);
+      run_insn(amo('b00000, 5, 11, 11), 0, 0, 0, 6, -3);      // misaligned AMO
+
+      // WFI with nothing pending stalls until an enabled interrupt is pending.
+      run_insn(i(0, 6, 0, 'h301), 6, 'h301, pc+4);
+      run_insn(csr_op(1, 0, 6, 'h305), 0, 0, pc+4);           // mtvec vectored at 0x300
+      run_insn(i(0, 6, 0, -'h778), 6, 'hfffff888, pc+4);
+      run_insn(csr_op(1, 0, 6, 'h304), 0, 0, pc+4);           // mie = MEIE|MTIE|MSIE
+      fork
+         begin
+            repeat (20) @(posedge clock);
+            irq_timer <= 1;
+         end
+         begin
+            run_insn(32'h10500073, 0, 0, pc+4);               // WFI, mstatus.MIE clear
+            if (!irq_timer) $fatal(1, "WFI retired before the timer interrupt");
+         end
+      join
+      run_insn(csr_op(2, 5, 0, 'h344), 5, 'h80, pc+4);        // mip.MTIP
+      run_insn(csr_op(6, 0, 8, 'h300), 0, 0, pc+4);           // mstatus.MIE = 1
+      take_interrupt(32'h8000_0007, 'h31c);
+      run_insn(csr_op(2, 5, 0, 'h342), 5, 32'h8000_0007, pc+4);
+      irq_timer = 0;
+      run_insn('h30200073, 0, 0, csr.mepc);                   // back with MIE restored
+      if (!csr.mstatus.MIE) $fatal(1, "MRET did not restore MIE");
+      // External beats software and timer; software beats timer.
+      irq_software = 1;
+      irq_external = 1;
+      irq_timer = 1;
+      take_interrupt(32'h8000_000b, 'h32c);
+      irq_external = 0;
+      run_insn(i(0, 0, 0, 0), 0, 0, pc+4);
+      run_insn('h30200073, 0, 0, csr.mepc);
+      take_interrupt(32'h8000_0003, 'h30c);
+      irq_software = 0;
+      irq_timer = 0;
+      run_insn('h30200073, 0, 0, csr.mepc);
+      // Direct mode, WFI with MIE set: WFI retires, then the interrupt records the next pc.
+      run_insn(csr_op(5, 0, 0, 'h305), 0, 0, pc+4);           // mtvec = 0, direct
+      fork
+         begin
+            repeat (5) @(posedge clock);
+            irq_software <= 1;
+         end
+         begin
+            run_insn(32'h10500073, 0, 0, pc+4);
+            if (!irq_software) $fatal(1, "WFI retired before the software interrupt");
+         end
+      join
+      take_interrupt(32'h8000_0003, 0);
+      irq_software = 0;
+      run_insn('h30200073, 0, 0, csr.mepc);
+      // A clear mstatus.MIE holds off a pending interrupt until it is set.
+      run_insn(csr_op(7, 0, 8, 'h300), 0, 0, pc+4);           // mstatus.MIE = 0
+      irq_timer = 1;
+      run_insn(i(0, 0, 0, 0), 0, 0, pc+4);
+      run_insn(csr_op(6, 0, 8, 'h300), 0, 0, pc+4);
+      take_interrupt(32'h8000_0007, 0);
+      run_insn(csr_op(3, 0, 6, 'h304), 0, 0, pc+4);           // clear mie
+      run_insn('h30200073, 0, 0, csr.mepc);
+      run_insn(i(0, 0, 0, 0), 0, 0, pc+4);
+      irq_timer = 0;
+      if (&seen !== 1'b1) $fatal(1, "missing RV32IMAC operation coverage: %h", ~seen);
+      $display("riscv_imc_tb passed (%0d instructions, all RV32IMAC/Zicsr/Zifencei operations plus MRET, WFI, interrupts, and traps)", retired);
       $finish;
    end
    initial begin
-      #100000 $fatal(1, "instruction integration timeout");
+      #400000 $fatal(1, "instruction integration timeout");
    end
 endmodule

@@ -21,12 +21,16 @@ CUSTOM_RANGES = [
 PRIV_MODES = {"U": 0, "S": 1, "VS": 1, "H": 2, "M": 3, "D": 3}
 SV_KEYWORDS = {
     "bit", "byte", "do", "else", "end", "for", "if", "int", "logic", "new", "null",
-    "output", "input", "reg", "string", "type", "var", "wire", "with",
+    "output", "input", "reg", "string", "time", "type", "var", "wire", "with",
 }
 
 
 class CsrError(Exception):
     pass
+
+
+def member(name):
+    return name if name not in SV_KEYWORDS else f"{name}_csr"
 
 
 def parse_args():
@@ -68,12 +72,16 @@ def bit_range(location):
     return hi, lo
 
 
-def rv32_location(field):
+def rv32_location(field, split64=False):
     if field.get("base") == 64:
         return None
     for key in ("location_rv32", "location"):
         if key in field:
             hi, lo = bit_range(field[key])
+            # 64-bit counters are split on RV32; the low half lives in the base CSR
+            # and the high half in its separate *h CSR.
+            if split64 and lo < XLEN <= hi:
+                hi = XLEN - 1
             return (hi, lo) if hi < XLEN else None
     return None
 
@@ -142,8 +150,9 @@ def standard_csr(name, impl, addresses, udb):
     if int(data["address"]) != addresses[name]:
         raise CsrError(f"{name}: riscv-opcodes and riscv-unified-db addresses differ")
     layout = {}
+    split64 = data.get("length") == 64
     for field_name, field in (data.get("fields") or {}).items():
-        location = rv32_location(field)
+        location = rv32_location(field, split64)
         if location:
             layout[field_name] = (*location, "")
     return {
@@ -194,10 +203,27 @@ def generate(config_path, opcodes, udb):
     if extra:
         raise CsrError(f"unknown top-level keys {sorted(extra)}")
     addresses = load_addresses(opcodes)
-    csrs = [standard_csr(name, impl or {}, addresses, udb) for name, impl in (config.get("csrs") or {}).items()]
+    standard = {name: impl or {} for name, impl in (config.get("csrs") or {}).items()}
+    alias_impl = {name: impl for name, impl in standard.items() if "alias" in impl}
+    csrs = [
+        standard_csr(name, impl, addresses, udb)
+        for name, impl in standard.items() if name not in alias_impl
+    ]
     custom = [custom_csr(name, impl or {}, addresses) for name, impl in (config.get("custom") or {}).items()]
     implemented = csrs + custom
-    seen = {}
+    implemented_names = {csr["name"] for csr in implemented}
+    aliases = []
+    for name, impl in alias_impl.items():
+        if set(impl) != {"alias"}:
+            raise CsrError(f"{name}: alias CSRs take no other keys")
+        if name not in addresses:
+            raise CsrError(f"{name} is not an RV32 CSR in riscv-opcodes")
+        if impl["alias"] not in implemented_names:
+            raise CsrError(f"{name}: alias target {impl['alias']!r} is not implemented")
+        if (addresses[name] >> 10) != 3:
+            raise CsrError(f"{name}: aliases must use a read-only CSR address")
+        aliases.append({"name": name, "address": addresses[name], "target": impl["alias"]})
+    seen = {alias["address"]: alias["name"] for alias in aliases}
     for csr in implemented:
         if csr["address"] in seen:
             raise CsrError(f"{csr['name']} and {seen[csr['address']]} share an address")
@@ -257,7 +283,7 @@ def generate(config_path, opcodes, udb):
     out.append("")
     out.append("   typedef struct packed {")
     for csr in implemented:
-        out.append(f"      csr_{csr['name']}_t {csr['name']};")
+        out.append(f"      csr_{csr['name']}_t {member(csr['name'])};")
     out.append("   } csr_regs_t;")
     out.append("")
     out.append("   localparam csr_regs_t CSR_RESET = {")
@@ -274,7 +300,7 @@ def generate(config_path, opcodes, udb):
     out.append("   );")
     out.append("      logic implemented;")
     out.append("      case (addr)")
-    for csr in implemented:
+    for csr in implemented + aliases:
         out.append(f"         CSR_ADDR_{csr['name'].upper()}: implemented = 1'b1;")
     out.append("         default: implemented = 1'b0;")
     out.append("      endcase")
@@ -290,7 +316,9 @@ def generate(config_path, opcodes, udb):
     out.append("   );")
     out.append("      case (addr)")
     for csr in implemented:
-        out.append(f"         CSR_ADDR_{csr['name'].upper()}: return regs.{csr['name']};")
+        out.append(f"         CSR_ADDR_{csr['name'].upper()}: return regs.{member(csr['name'])};")
+    for alias in aliases:
+        out.append(f"         CSR_ADDR_{alias['name'].upper()}: return regs.{member(alias['target'])};")
     out.append("         default: return '0;")
     out.append("      endcase")
     out.append("   endfunction")
@@ -308,7 +336,7 @@ def generate(config_path, opcodes, udb):
     for csr in implemented:
         if not csr["wmask"]:
             continue
-        name, upper = csr["name"], csr["name"].upper()
+        name, upper = member(csr["name"]), csr["name"].upper()
         out.append(f"         CSR_ADDR_{upper}: begin")
         out.append(f"            next.{name} = (regs.{name} & ~CSR_{upper}_WMASK)")
         out.append(f"               | (value & CSR_{upper}_WMASK);")

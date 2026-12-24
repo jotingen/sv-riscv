@@ -1,0 +1,182 @@
+param(
+   [string[]]$Suite = @('rv32ui', 'rv32um', 'rv32ua', 'rv32uc', 'rv32mi'),
+   [string]$Test = '*',
+   [string]$Gcc = $env:RISCV_GCC
+)
+
+# Builds riscv-tests p-environment programs with a bare-metal RISC-V GCC, linked at the
+# core reset vector, and runs each in Questa with tb\riscv_tests_tb.sv.
+
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $PSScriptRoot
+$testsRoot = Join-Path $root 'submodules\riscv-tests'
+
+# Tests that need features this machine-mode-only core does not implement.
+$skip = @{
+   'rv32mi-breakpoint' = 'Sdtrig trigger module'
+   'rv32mi-instret_overflow' = 'Smcntrpmf/hpm counter overflow'
+   'rv32mi-pmpaddr' = 'PMP'
+   'rv32mi-zicntr' = 'U/S-mode counter enables (mcounteren/scounteren)'
+   'rv32ui-ma_data' = 'hardware misaligned loads/stores (the core traps; firmware emulates)'
+}
+
+if (-not (Test-Path (Join-Path $testsRoot 'env\p\riscv_test.h'))) {
+   throw 'riscv-tests is missing; run: git submodule update --init --depth 1 --recursive submodules/riscv-tests'
+}
+if (-not $Gcc) {
+   foreach ($name in @('riscv-none-elf-gcc', 'riscv64-unknown-elf-gcc', 'riscv32-unknown-elf-gcc')) {
+      $found = Get-Command $name -ErrorAction SilentlyContinue
+      if ($found) {
+         $Gcc = $found.Source
+         break
+      }
+   }
+}
+if (-not $Gcc -or -not (Test-Path $Gcc)) {
+   throw 'RISC-V GCC was not found. Put riscv-none-elf-gcc on PATH, set RISCV_GCC, or pass -Gcc.'
+}
+$prefix = $Gcc -replace 'gcc(\.exe)?$', ''
+$objcopy = "${prefix}objcopy"
+$nm = "${prefix}nm"
+
+$questaBin = $null
+if ($env:QUESTA_HOME) {
+   $questaBin = Join-Path $env:QUESTA_HOME 'win64'
+} else {
+   $vlog = Get-Command 'vlog.exe' -ErrorAction SilentlyContinue
+   if ($vlog) {
+      $questaBin = Split-Path -Parent $vlog.Source
+   } else {
+      $alteraRoot = Join-Path $env:SystemDrive 'altera'
+      if (Test-Path $alteraRoot) {
+         foreach ($version in Get-ChildItem $alteraRoot -Directory | Sort-Object Name -Descending) {
+            $candidate = Join-Path $version.FullName 'questa_fse\win64'
+            if (Test-Path (Join-Path $candidate 'vlog.exe')) {
+               $questaBin = $candidate
+               break
+            }
+         }
+      }
+   }
+}
+if (-not $questaBin -or -not (Test-Path (Join-Path $questaBin 'vsim.exe'))) {
+   throw 'Questa was not found. Set QUESTA_HOME to the Questa installation directory.'
+}
+if (-not $env:SALT_LICENSE_SERVER) {
+   $env:SALT_LICENSE_SERVER = [Environment]::GetEnvironmentVariable('SALT_LICENSE_SERVER', 'User')
+}
+
+$workDir = Join-Path $root 'sim\riscv-tests'
+$buildDir = Join-Path $workDir 'build'
+New-Item -ItemType Directory -Force -Path $buildDir | Out-Null
+
+# The p environment expects RAM at 0x80000000; this core resets to RESET_PC (0x200).
+# Tests that align .text.init further are reached through a harness JAL trampoline.
+$linkScript = Join-Path $buildDir 'link.ld'
+@'
+OUTPUT_ARCH( "riscv" )
+ENTRY(_start)
+
+SECTIONS
+{
+  . = 0x200;
+  .text.init : { *(.text.init) }
+  . = ALIGN(0x1000);
+  .tohost : { *(.tohost) }
+  . = ALIGN(0x1000);
+  .text : { *(.text) }
+  . = ALIGN(0x1000);
+  .data : { *(.data) }
+  .bss : { *(.bss) }
+  _end = .;
+}
+'@ | Set-Content -Encoding ascii $linkScript
+
+$programs = @()
+foreach ($suiteName in $Suite) {
+   $makefrag = Join-Path $testsRoot "isa\$suiteName\Makefrag"
+   if (-not (Test-Path $makefrag)) {
+      throw "Unknown riscv-tests suite: $suiteName"
+   }
+   $text = (Get-Content $makefrag -Raw) -replace '\\\r?\n', ' '
+   if ($text -notmatch "(?m)^${suiteName}_sc_tests\s*=\s*(.*)$") {
+      throw "No test list found in $makefrag"
+   }
+   $march = if ($suiteName -eq 'rv32uc') { 'rv32imac_zicsr_zifencei' } else { 'rv32ima_zicsr_zifencei' }
+   foreach ($name in ($Matches[1].Trim() -split '\s+')) {
+      if ($name -notlike $Test) { continue }
+      $id = "$suiteName-$name"
+      $elf = Join-Path $buildDir "$id.elf"
+      $hex = Join-Path $buildDir "$id.hex"
+      & $Gcc "-march=$march" '-mabi=ilp32' '-static' '-mcmodel=medany' '-fvisibility=hidden' `
+         '-nostdlib' '-nostartfiles' `
+         "-I$(Join-Path $testsRoot 'env\p')" "-I$(Join-Path $testsRoot 'isa\macros\scalar')" `
+         "-T$linkScript" (Join-Path $testsRoot "isa\$suiteName\$name.S") '-o' $elf
+      if ($LASTEXITCODE -ne 0) { throw "Failed to build $id" }
+      & $objcopy '-O' 'verilog' $elf $hex
+      if ($LASTEXITCODE -ne 0) { throw "Failed to convert $id" }
+      $symbols = & $nm $elf
+      $symbol = $symbols | Where-Object { $_ -match '\stohost$' }
+      $start = $symbols | Where-Object { $_ -match '\s_start$' }
+      if (-not $symbol -or -not $start) { throw "No tohost or _start symbol in $id" }
+      $programs += [pscustomobject]@{
+         Id = $id
+         Hex = $hex
+         ToHost = ($symbol -split '\s+')[0]
+         Entry = ($start -split '\s+')[0]
+      }
+   }
+}
+if ($programs.Count -eq 0) {
+   throw 'No tests selected.'
+}
+
+$sources = @()
+foreach ($line in Get-Content (Join-Path $root 'config\riscv.prj')) {
+   if ($line -match '^\s*sv\s+\S+\s+(\S+)\s*$') {
+      $relative = $Matches[1] -replace '/', '\'
+      if ($relative -match '^\.\.\\(include|src)\\') {
+         $sources += [System.IO.Path]::GetFullPath((Join-Path (Join-Path $root 'config') $relative))
+      }
+   }
+}
+$sources += Join-Path $root 'tb\riscv_tests_tb.sv'
+
+Push-Location $workDir
+try {
+   if (Test-Path 'work') { Remove-Item -Recurse -Force 'work' }
+   & (Join-Path $questaBin 'vlib.exe') 'work' | Out-Null
+   & (Join-Path $questaBin 'vlog.exe') -sv -work work -quiet @sources
+   if ($LASTEXITCODE -ne 0) { throw 'Questa compilation failed.' }
+   & (Join-Path $questaBin 'vopt.exe') -quiet 'work.riscv_tests_tb' -o 'riscv_tests_opt' | Out-Null
+   if ($LASTEXITCODE -ne 0) { throw 'Questa optimization failed.' }
+
+   $passed = @()
+   $failed = @()
+   $skipped = @()
+   foreach ($program in $programs) {
+      if ($skip.ContainsKey($program.Id)) {
+         Write-Host ("SKIP {0} ({1})" -f $program.Id, $skip[$program.Id])
+         $skipped += $program.Id
+         continue
+      }
+      $log = Join-Path $buildDir "$($program.Id).log"
+      & (Join-Path $questaBin 'vsim.exe') -c -quiet -onfinish exit -l $log 'riscv_tests_opt' `
+         "+hex=$($program.Hex)" "+tohost=$($program.ToHost)" "+entry=$($program.Entry)" "+name=$($program.Id)" `
+         -do 'run -all' | Out-Null
+      $result = Get-Content $log -Raw
+      if ($result -match [regex]::Escape("$($program.Id) passed") -and
+          $result -notmatch '(?m)^#?\s*\*\* (Error|Fatal):') {
+         Write-Host "PASS $($program.Id)"
+         $passed += $program.Id
+      } else {
+         $reason = ([regex]::Match($result, '(?m)^# \*\* (Error|Fatal):.*$')).Value
+         Write-Host "FAIL $($program.Id) $reason"
+         $failed += $program.Id
+      }
+   }
+   Write-Host ("riscv-tests: {0} passed, {1} failed, {2} skipped" -f $passed.Count, $failed.Count, $skipped.Count)
+   if ($failed.Count -ne 0) { throw "riscv-tests failures: $($failed -join ', ')" }
+} finally {
+   Pop-Location
+}

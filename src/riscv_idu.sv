@@ -90,6 +90,25 @@ module riscv_idu (
    logic        dcd_SW;
    logic        dcd_XOR;
    logic        dcd_XORI;
+   logic        dcd_AMOADD_W;
+   logic        dcd_AMOAND_W;
+   logic        dcd_AMOMAX_W;
+   logic        dcd_AMOMAXU_W;
+   logic        dcd_AMOMIN_W;
+   logic        dcd_AMOMINU_W;
+   logic        dcd_AMOOR_W;
+   logic        dcd_AMOSWAP_W;
+   logic        dcd_AMOXOR_W;
+   logic        dcd_CSRRC;
+   logic        dcd_CSRRCI;
+   logic        dcd_CSRRS;
+   logic        dcd_CSRRSI;
+   logic        dcd_CSRRW;
+   logic        dcd_CSRRWI;
+   logic        dcd_FENCE_I;
+   logic        dcd_LR_W;
+   logic        dcd_SC_W;
+   logic        dcd_WFI;
    logic        dcd_defined;
    logic        dcd_compressed;
    logic        dcd_bimm12hi;
@@ -136,6 +155,7 @@ module riscv_idu (
    logic [31:0] immed_u;
    logic [31:0] immed_j;
    logic [31:0] shamt;
+   logic        amo;
 
    riscv_decode decode (
       .data       (ifu.data),
@@ -215,6 +235,25 @@ module riscv_idu (
       .SW         (dcd_SW),
       .XOR        (dcd_XOR),
       .XORI       (dcd_XORI),
+      .AMOADD_W   (dcd_AMOADD_W),
+      .AMOAND_W   (dcd_AMOAND_W),
+      .AMOMAX_W   (dcd_AMOMAX_W),
+      .AMOMAXU_W  (dcd_AMOMAXU_W),
+      .AMOMIN_W   (dcd_AMOMIN_W),
+      .AMOMINU_W  (dcd_AMOMINU_W),
+      .AMOOR_W    (dcd_AMOOR_W),
+      .AMOSWAP_W  (dcd_AMOSWAP_W),
+      .AMOXOR_W   (dcd_AMOXOR_W),
+      .CSRRC      (dcd_CSRRC),
+      .CSRRCI     (dcd_CSRRCI),
+      .CSRRS      (dcd_CSRRS),
+      .CSRRSI     (dcd_CSRRSI),
+      .CSRRW      (dcd_CSRRW),
+      .CSRRWI     (dcd_CSRRWI),
+      .FENCE_I    (dcd_FENCE_I),
+      .LR_W       (dcd_LR_W),
+      .SC_W       (dcd_SC_W),
+      .WFI        (dcd_WFI),
       .defined    (dcd_defined),
       .compressed (dcd_compressed),
       .bimm12hi   (dcd_bimm12hi),
@@ -239,6 +278,8 @@ module riscv_idu (
       .c_uimm8sp_s(dcd_c_uimm8sp_s),
       .c_uimm8sphi(dcd_c_uimm8sphi),
       .c_uimm8splo(dcd_c_uimm8splo),
+      .aq         (),
+      .csr        (),
       .fm         (dcd_fm),
       .imm12      (dcd_imm12),
       .imm12hi    (dcd_imm12hi),
@@ -250,12 +291,14 @@ module riscv_idu (
       .rd_p       (dcd_rd_p),
       .rd_rs1     (dcd_rd_rs1),
       .rd_rs1_p   (dcd_rd_rs1_p),
+      .rl         (),
       .rs1        (dcd_rs1),
       .rs1_p      (dcd_rs1_p),
       .rs2        (dcd_rs2),
       .rs2_p      (dcd_rs2_p),
       .shamtd     (dcd_shamtd),
-      .succ       (dcd_succ)
+      .succ       (dcd_succ),
+      .zimm       ()
    );
 
    always_comb begin
@@ -320,6 +363,26 @@ module riscv_idu (
       idu_next.op.SW = dcd_SW | dcd_C_SW | dcd_C_SWSP;
       idu_next.op.XOR = dcd_XOR | dcd_C_XOR;
       idu_next.op.XORI = dcd_XORI;
+
+      idu_next.op.AMOADD_W = dcd_AMOADD_W;
+      idu_next.op.AMOAND_W = dcd_AMOAND_W;
+      idu_next.op.AMOMAX_W = dcd_AMOMAX_W;
+      idu_next.op.AMOMAXU_W = dcd_AMOMAXU_W;
+      idu_next.op.AMOMIN_W = dcd_AMOMIN_W;
+      idu_next.op.AMOMINU_W = dcd_AMOMINU_W;
+      idu_next.op.AMOOR_W = dcd_AMOOR_W;
+      idu_next.op.AMOSWAP_W = dcd_AMOSWAP_W;
+      idu_next.op.AMOXOR_W = dcd_AMOXOR_W;
+      idu_next.op.CSRRC = dcd_CSRRC;
+      idu_next.op.CSRRCI = dcd_CSRRCI;
+      idu_next.op.CSRRS = dcd_CSRRS;
+      idu_next.op.CSRRSI = dcd_CSRRSI;
+      idu_next.op.CSRRW = dcd_CSRRW;
+      idu_next.op.CSRRWI = dcd_CSRRWI;
+      idu_next.op.FENCE_I = dcd_FENCE_I;
+      idu_next.op.LR_W = dcd_LR_W;
+      idu_next.op.SC_W = dcd_SC_W;
+      idu_next.op.WFI = dcd_WFI;
 
       idu_next.op.ILLEGAL = ~dcd_defined;
 
@@ -590,6 +653,10 @@ module riscv_idu (
          idu_next.immed = '0;
       end
 
+      amo =
+           idu_next.op.AMOADD_W | idu_next.op.AMOAND_W | idu_next.op.AMOMAX_W
+         | idu_next.op.AMOMAXU_W | idu_next.op.AMOMIN_W | idu_next.op.AMOMINU_W
+         | idu_next.op.AMOOR_W | idu_next.op.AMOSWAP_W | idu_next.op.AMOXOR_W;
       idu_next.rs2_used =
            idu_next.op.ADD | idu_next.op.SUB | idu_next.op.AND | idu_next.op.OR
          | idu_next.op.XOR | idu_next.op.SLL | idu_next.op.SRL | idu_next.op.SRA
@@ -598,20 +665,33 @@ module riscv_idu (
          | idu_next.op.DIV | idu_next.op.DIVU | idu_next.op.REM | idu_next.op.REMU
          | idu_next.op.BEQ | idu_next.op.BNE | idu_next.op.BLT | idu_next.op.BLTU
          | idu_next.op.BGE | idu_next.op.BGEU
-         | idu_next.op.SB | idu_next.op.SH | idu_next.op.SW;
+         | idu_next.op.SB | idu_next.op.SH | idu_next.op.SW
+         | idu_next.op.SC_W | amo;
       idu_next.rs1_used =
            idu_next.rs2_used
          | idu_next.op.ADDI | idu_next.op.ANDI | idu_next.op.ORI | idu_next.op.XORI
          | idu_next.op.SLLI | idu_next.op.SRLI | idu_next.op.SRAI
          | idu_next.op.SLTI | idu_next.op.SLTIU | idu_next.op.JALR
-         | idu_next.op.LB | idu_next.op.LBU | idu_next.op.LH | idu_next.op.LHU | idu_next.op.LW;
+         | idu_next.op.LB | idu_next.op.LBU | idu_next.op.LH | idu_next.op.LHU | idu_next.op.LW
+         | idu_next.op.LR_W | idu_next.op.CSRRW | idu_next.op.CSRRS | idu_next.op.CSRRC;
       idu_next.rd_used =
          !(  idu_next.op.BEQ | idu_next.op.BNE | idu_next.op.BLT | idu_next.op.BLTU
            | idu_next.op.BGE | idu_next.op.BGEU
            | idu_next.op.SB | idu_next.op.SH | idu_next.op.SW
            | idu_next.op.ECALL | idu_next.op.EBREAK | idu_next.op.FENCE | idu_next.op.MRET
+           | idu_next.op.FENCE_I | idu_next.op.WFI
            | idu_next.op.ILLEGAL
           );
+      // A fetch fault replaces the instruction so the EXU raises a precise trap.
+      if (ifu.fault) begin
+         idu_next.op = '0;
+         idu_next.rd_used = 1'b0;
+         idu_next.rs1_used = 1'b0;
+         idu_next.rs2_used = 1'b0;
+         idu_next.immed = '0;
+         idu_next.fault = 1'b1;
+         idu_next.fault_addr = ifu.fault_addr;
+      end
       if (!idu_next.rs1_used) idu_next.rs1 = '0;
       if (!idu_next.rs2_used) idu_next.rs2 = '0;
       if (!idu_next.rd_used) idu_next.rd = '0;

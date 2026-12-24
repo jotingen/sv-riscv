@@ -9,3 +9,7 @@
 	path = submodules/riscv-unified-db
 	url = https://github.com/riscv/riscv-unified-db.git
 	shallow = true
+[submodule "submodules/riscv-tests"]
+	path = submodules/riscv-tests
+	url = https://github.com/riscv-software-src/riscv-tests.git
+	shallow = true

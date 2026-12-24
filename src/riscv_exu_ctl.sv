@@ -1,4 +1,5 @@
-// Branches, jumps, serialized fences, trap return, and synchronous instruction exceptions.
+// Branches, jumps, serialized fences, Zicsr, WFI, trap return, and synchronous
+// instruction exceptions.
 module riscv_exu_ctl (
    input logic clock,
    input logic reset,
@@ -17,10 +18,18 @@ module riscv_exu_ctl (
    output logic rvfi_valid,
    output riscv_pkg::rvfi_t rvfi,
    output riscv_pkg::trap_t trap,
-   output logic mret
+   output logic mret,
+   output logic csr_write_en,
+   output logic [11:0] csr_write_addr,
+   output logic [31:0] csr_write_data
 );
+   localparam logic [1:0] PRIV_M = 2'b11;
+
    logic branch_taken;
    logic [31:0] target;
+   logic csr_op, csr_imm, csr_writes, csr_legal;
+   logic [11:0] csr_addr;
+   logic [31:0] csr_source, csr_old;
 
    always_comb begin
       branch_taken =
@@ -33,14 +42,34 @@ module riscv_exu_ctl (
       target = idu.addr + idu.immed;
       if (idu.op.JALR) target = (rs1_data + idu.immed) & 32'hfffffffe;
 
+      csr_imm = idu.op.CSRRWI || idu.op.CSRRSI || idu.op.CSRRCI;
+      csr_op = csr_imm || idu.op.CSRRW || idu.op.CSRRS || idu.op.CSRRC;
+      csr_addr = idu.data[31:20];
+      csr_source = csr_imm ? {27'b0, idu.data[19:15]} : rs1_data;
+      // CSRRS/CSRRC with x0 or a zero immediate read without writing.
+      csr_writes = idu.op.CSRRW || idu.op.CSRRWI || idu.data[19:15] != 0;
+      csr_legal = riscv_csr_pkg::csr_access_legal(csr_addr, PRIV_M, csr_writes);
+      csr_old = riscv_csr_pkg::csr_read(csr, csr_addr);
+
       done = vld && !reset;
       rvfi_valid = done;
-      register_write_en = done && (idu.op.JAL || idu.op.JALR) && idu.rd != 0;
+      register_write_en = done && (idu.op.JAL || idu.op.JALR || csr_op) && idu.rd != 0;
       register_write = register_write_en ? idu.rd : 5'b0;
-      register_write_data = register_write_en ? idu.addr_next : 32'b0;
+      register_write_data = '0;
+      if (register_write_en) register_write_data = csr_op ? csr_old : idu.addr_next;
+      csr_write_en = done && csr_op && csr_writes && csr_legal;
+      csr_write_addr = csr_addr;
+      csr_write_data = csr_source;
+      if (idu.op.CSRRS || idu.op.CSRRSI) csr_write_data = csr_old | csr_source;
+      if (idu.op.CSRRC || idu.op.CSRRCI) csr_write_data = csr_old & ~csr_source;
       flush = done && (branch_taken || idu.op.JAL || idu.op.JALR);
       flush_addr = target;
       flush_seq = idu.seq + 1'b1;
+      // FENCE.I discards prefetched instructions so later fetches observe stores.
+      if (done && idu.op.FENCE_I) begin
+         flush = 1'b1;
+         flush_addr = idu.addr_next;
+      end
       // Machine mode is the only privilege level, so MRET is always legal.
       mret = done && idu.op.MRET;
       if (mret) begin
@@ -48,10 +77,15 @@ module riscv_exu_ctl (
          flush_addr = csr.mepc;
       end
       trap = '0;
-      if (done && (idu.op.ECALL || idu.op.EBREAK || idu.op.ILLEGAL)) begin
+      if (done && (idu.op.ECALL || idu.op.EBREAK || idu.op.ILLEGAL || idu.fault
+         || (csr_op && !csr_legal))
+      ) begin
          trap.valid = 1'b1;
          trap.pc = idu.addr;
-         if (idu.op.ILLEGAL) begin
+         if (idu.fault) begin
+            trap.cause = 32'd1;
+            trap.value = idu.fault_addr;
+         end else if (idu.op.ILLEGAL || csr_op) begin
             trap.cause = 32'd2;
             trap.value = idu.data;
          end else if (idu.op.EBREAK) begin
@@ -60,6 +94,10 @@ module riscv_exu_ctl (
          end else begin
             trap.cause = 32'd11;
          end
+         register_write_en = 1'b0;
+         register_write = '0;
+         register_write_data = '0;
+         csr_write_en = 1'b0;
          flush = 1'b1;
          // All synchronous exceptions use BASE, including when mtvec is vectored.
          flush_addr = {csr.mtvec.BASE, 2'b00};

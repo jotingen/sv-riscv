@@ -133,7 +133,8 @@
             "riscv_pipeline_tb",
             "riscv_imc_tb",
             "riscv_idu_tb",
-            "riscv_csr_tb"
+            "riscv_csr_tb",
+            "riscv_clint_tb"
          ]
       }
    ]

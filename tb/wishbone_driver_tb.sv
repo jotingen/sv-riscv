@@ -6,7 +6,7 @@ module wishbone_driver_tb;
    logic req_vld, req_rnw, req_ack;
    logic [31:0] req_addr, req_data;
    logic [3:0] req_sel;
-   logic rsp_vld, rsp_ack, fault;
+   logic rsp_vld, rsp_err, rsp_ack, fault;
    logic [31:0] rsp_addr, rsp_data;
    wishbone_pkg::bus_req_t bus_req;
    wishbone_pkg::bus_rsp_t bus_rsp;
@@ -32,7 +32,7 @@ module wishbone_driver_tb;
       req_data = data;
       req_sel = sel;
       #1;
-      check(req_ack && !rsp_vld && !fault, "request not accepted in idle");
+      check(req_ack && !rsp_vld, "request not accepted in idle");
       step();
       req_vld = 0;
       #1;
@@ -172,22 +172,30 @@ module wishbone_driver_tb;
       #1;
       check(!rsp_vld && !bus_req.Cyc, "flushed response persisted");
 
-      // ERR wins over ACK; fault persists through flush and new requests.
+      // ERR wins over ACK and is returned with the response; fault is a sticky
+      // diagnostic, but the driver keeps servicing requests.
       start_request(1, 32'h00000400, 0, 4'b1111);
       bus_rsp.Ack = 1;
       bus_rsp.Err = 1;
       step();
       bus_rsp = '0;
-      check(fault && !rsp_vld && !bus_req.Cyc, "ERR did not latch fault");
-      req_vld = 1;
-      flush = 1;
-      repeat (3) begin
-         step();
-         check(fault && !req_ack && !rsp_vld && !bus_req.Cyc, "ERR fault was not sticky");
-      end
+      check(fault && rsp_vld && rsp_err && rsp_addr == 32'h00000400 && !bus_req.Cyc,
+            "ERR was not returned with the response");
+      rsp_ack = 1;
+      step();
+      rsp_ack = 0;
+      check(fault && !rsp_vld, "ERR response was not consumed");
+      start_request(1, 32'h00000480, 0, 4'b1111);
+      bus_rsp.Ack = 1;
+      step();
+      bus_rsp = '0;
+      check(fault && rsp_vld && !rsp_err, "driver did not continue after ERR");
+      rsp_ack = 1;
+      step();
+      rsp_ack = 0;
       reset_driver();
 
-      // RTY after acceptance must fault even when the request was flushed.
+      // RTY after acceptance records the fault even when the request was flushed.
       start_request(0, 32'h00000500, 32'h01234567, 4'b0011);
       step();
       check(bus_req.Cyc && !bus_req.Stb, "RTY request not accepted");
@@ -197,12 +205,7 @@ module wishbone_driver_tb;
       bus_rsp.Rty = 1;
       step();
       bus_rsp.Rty = 0;
-      check(fault && !rsp_vld && !bus_req.Cyc, "RTY did not latch fault");
-      req_vld = 1;
-      repeat (2) begin
-         step();
-         check(fault && !req_ack && !rsp_vld && !bus_req.Cyc, "RTY fault was not sticky");
-      end
+      check(fault && !rsp_vld && !bus_req.Cyc, "flushed RTY did not latch fault");
       reset_driver();
       start_request(1, 32'h00000600, 0, 4'b1111);
       bus_rsp.Ack = 1;

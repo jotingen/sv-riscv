@@ -8,8 +8,11 @@
 #   reset:  value     Reset value (default 0).
 #   mask:   value     Writable bits within a rw field, right-aligned (default all).
 #   legal:  [values]  WARL legal values; illegal writes retain the old field value.
+#   alias:  name      Read-only view of another implemented CSR (no storage), for
+#                     example the user counters cycle/instret.
 #
-# Fields omitted from an implemented CSR are read-only zero.
+# Fields omitted from an implemented CSR are read-only zero. 64-bit counters keep
+# their low half in the base CSR and their high half in the matching *h CSR.
 #
 # Custom CSRs must use an address in a custom range reserved by the privileged
 # specification and must give each field a location, for example:
@@ -32,6 +35,7 @@ csrs:
    misa:
       fields:
          MXL: {reset: 1}
+         A: {reset: 1}
          C: {reset: 1}
          I: {reset: 1}
          M: {reset: 1}
@@ -47,8 +51,17 @@ csrs:
       fields:
          BASE: {access: rw}
          MODE: {access: rw, legal: [0, 1]}
-   mie: {}
-   mip: {}
+   mie:
+      fields:
+         MEIE: {access: rw}
+         MTIE: {access: rw}
+         MSIE: {access: rw}
+   # Pending bits are driven by the interrupt inputs in riscv_csr.
+   mip:
+      fields:
+         MEIP: {}
+         MTIP: {}
+         MSIP: {}
 
    mscratch:
       fields:
@@ -63,5 +76,34 @@ csrs:
    mtval:
       fields:
          VALUE: {access: rw}
+
+   # Counters increment in riscv_csr; software writes take priority.
+   mcountinhibit:
+      fields:
+         CY: {access: rw}
+         IR: {access: rw}
+   mcycle:
+      fields:
+         COUNT: {access: rw}
+   mcycleh:
+      fields:
+         COUNT: {access: rw}
+   minstret:
+      fields:
+         COUNT: {access: rw}
+   minstreth:
+      fields:
+         COUNT: {access: rw}
+   cycle: {alias: mcycle}
+   cycleh: {alias: mcycleh}
+   instret: {alias: minstret}
+   instreth: {alias: minstreth}
+   # time/timeh mirror the platform mtime input.
+   time:
+      fields:
+         COUNT: {}
+   timeh:
+      fields:
+         COUNT: {}
 
 custom: {}

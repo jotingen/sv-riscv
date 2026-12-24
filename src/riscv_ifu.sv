@@ -1,4 +1,5 @@
-// Fetch and assemble instructions using a halfword FIFO and Wishbone.
+// Fetch and assemble instructions using a halfword FIFO and Wishbone. Bus errors are
+// tagged on the affected halfwords and delivered in order as precise fetch faults.
 module riscv_ifu (
    input logic clock,
    input logic reset,
@@ -13,10 +14,11 @@ module riscv_ifu (
 );
    logic [31:0] pc;
    logic skip_first_half;
-   logic req_vld, req_ack, rsp_vld, rsp_ack;
+   logic req_vld, req_ack, rsp_vld, rsp_err, rsp_ack;
    logic [31:0] rsp_addr, rsp_data;
    logic [2:0][15:0] buffer_data, buffer_data_next;
    logic [2:0][31:0] buffer_addr, buffer_addr_next;
+   logic [2:0] buffer_fault, buffer_fault_next;
    logic [1:0] count, count_next;
    logic   compressed;
    integer consumed;
@@ -33,6 +35,7 @@ module riscv_ifu (
       .flush(flush),
       .req_ack(req_ack),
       .rsp_vld(rsp_vld),
+      .rsp_err(rsp_err),
       .rsp_addr(rsp_addr),
       .rsp_data(rsp_data),
       .rsp_ack(rsp_ack),
@@ -44,6 +47,7 @@ module riscv_ifu (
    always_comb begin
       buffer_data_next = buffer_data;
       buffer_addr_next = buffer_addr;
+      buffer_fault_next = buffer_fault;
       count_next = count;
       rsp_ack = 1'b0;
       ifu_vld = 1'b0;
@@ -52,15 +56,26 @@ module riscv_ifu (
       consumed = 0;
 
       if (!flush) begin
-         ifu_vld = count != 0 && (compressed || count >= 2);
+         // A faulting first halfword cannot be decoded, so report it alone.
+         ifu_vld = count != 0 && (buffer_fault[0] || compressed || count >= 2);
          ifu.addr = buffer_addr[0];
          ifu.data = compressed ? {16'b0, buffer_data[0]} : {buffer_data[1], buffer_data[0]};
+         if (buffer_fault[0]) begin
+            ifu.data = '0;
+            ifu.fault = 1'b1;
+            ifu.fault_addr = buffer_addr[0];
+         end else if (!compressed && buffer_fault[1]) begin
+            ifu.data = '0;
+            ifu.fault = 1'b1;
+            ifu.fault_addr = buffer_addr[1];
+         end
          if (ifu_vld && ifu_ready) begin
-            consumed = compressed ? 1 : 2;
+            consumed = compressed || buffer_fault[0] ? 1 : 2;
             for (int i = 0; i < 3; i++) begin
                if (i + consumed < 3) begin
                   buffer_data_next[i] = buffer_data[i+consumed];
                   buffer_addr_next[i] = buffer_addr[i+consumed];
+                  buffer_fault_next[i] = buffer_fault[i+consumed];
                end
             end
             count_next = count - consumed;
@@ -71,10 +86,12 @@ module riscv_ifu (
             if (!skip_first_half) begin
                buffer_data_next[count_next] = rsp_data[15:0];
                buffer_addr_next[count_next] = rsp_addr;
+               buffer_fault_next[count_next] = rsp_err;
                count_next = count_next + 1'b1;
             end
             buffer_data_next[count_next] = rsp_data[31:16];
             buffer_addr_next[count_next] = rsp_addr + 32'd2;
+            buffer_fault_next[count_next] = rsp_err;
             count_next = count_next + 1'b1;
          end
       end
@@ -84,11 +101,12 @@ module riscv_ifu (
 
    always_ff @(posedge clock) begin
       if (reset) begin
-         pc <= 32'h200;
+         pc <= riscv_pkg::RESET_PC;
          skip_first_half <= 1'b0;
          count <= '0;
          buffer_data <= '0;
          buffer_addr <= '0;
+         buffer_fault <= '0;
       end else begin
          if (req_ack) pc <= pc + 32'd4;
          if (flush) begin
@@ -100,6 +118,7 @@ module riscv_ifu (
          count <= count_next;
          buffer_data <= buffer_data_next;
          buffer_addr <= buffer_addr_next;
+         buffer_fault <= buffer_fault_next;
       end
    end
 endmodule

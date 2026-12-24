@@ -14,6 +14,7 @@ sv  riscv ../src/riscv_exu_muldiv.sv
 sv  riscv ../src/riscv_exu_ctl.sv
 sv  riscv ../src/riscv_exu_lsu.sv
 sv  riscv ../src/riscv_wishbone_driver.sv
+sv  riscv ../src/riscv_clint.sv
 
 sv  riscv ../asserts/riscv_idu_assert.sv
 sv  riscv ../tb/riscv_rvfimon.v

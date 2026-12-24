@@ -525,7 +525,7 @@ package riscv_csr_pkg;
       logic B; // ro
       logic A; // ro
    } csr_misa_t;
-   localparam logic [31:0] CSR_MISA_RESET = 32'h4000_1104;
+   localparam logic [31:0] CSR_MISA_RESET = 32'h4000_1105;
    localparam logic [31:0] CSR_MISA_WMASK = 32'h0000_0000;
 
    // mstatus (Machine Status), layout from submodules/riscv-unified-db/spec/std/isa/csr/mstatus.yaml.
@@ -584,21 +584,21 @@ package riscv_csr_pkg;
       logic [17:0] RSVD_31_14;
       logic LCOFIE; // ro
       logic SGEIE; // ro
-      logic MEIE; // ro
+      logic MEIE; // rw
       logic VSEIE; // ro
       logic SEIE; // ro
       logic RSVD_8_8;
-      logic MTIE; // ro
+      logic MTIE; // rw
       logic VSTIE; // ro
       logic STIE; // ro
       logic RSVD_4_4;
-      logic MSIE; // ro
+      logic MSIE; // rw
       logic VSSIE; // ro
       logic SSIE; // ro
       logic RSVD_0_0;
    } csr_mie_t;
    localparam logic [31:0] CSR_MIE_RESET = 32'h0000_0000;
-   localparam logic [31:0] CSR_MIE_WMASK = 32'h0000_0000;
+   localparam logic [31:0] CSR_MIE_WMASK = 32'h0000_0888;
 
    // mip (Machine Interrupt Pending), layout from submodules/riscv-unified-db/spec/std/isa/csr/mip.yaml.
    typedef struct packed {
@@ -650,6 +650,86 @@ package riscv_csr_pkg;
    localparam logic [31:0] CSR_MTVAL_RESET = 32'h0000_0000;
    localparam logic [31:0] CSR_MTVAL_WMASK = 32'hFFFF_FFFF;
 
+   // mcountinhibit (Machine Counter Inhibit), layout from submodules/riscv-unified-db/spec/std/isa/csr/Zicntr/mcountinhibit.yaml.
+   typedef struct packed {
+      logic HPM31; // ro
+      logic HPM30; // ro
+      logic HPM29; // ro
+      logic HPM28; // ro
+      logic HPM27; // ro
+      logic HPM26; // ro
+      logic HPM25; // ro
+      logic HPM24; // ro
+      logic HPM23; // ro
+      logic HPM22; // ro
+      logic HPM21; // ro
+      logic HPM20; // ro
+      logic HPM19; // ro
+      logic HPM18; // ro
+      logic HPM17; // ro
+      logic HPM16; // ro
+      logic HPM15; // ro
+      logic HPM14; // ro
+      logic HPM13; // ro
+      logic HPM12; // ro
+      logic HPM11; // ro
+      logic HPM10; // ro
+      logic HPM9; // ro
+      logic HPM8; // ro
+      logic HPM7; // ro
+      logic HPM6; // ro
+      logic HPM5; // ro
+      logic HPM4; // ro
+      logic HPM3; // ro
+      logic IR; // rw
+      logic RSVD_1_1;
+      logic CY; // rw
+   } csr_mcountinhibit_t;
+   localparam logic [31:0] CSR_MCOUNTINHIBIT_RESET = 32'h0000_0000;
+   localparam logic [31:0] CSR_MCOUNTINHIBIT_WMASK = 32'h0000_0005;
+
+   // mcycle (Machine Cycle Counter), layout from submodules/riscv-unified-db/spec/std/isa/csr/mcycle.yaml.
+   typedef struct packed {
+      logic [31:0] COUNT; // rw
+   } csr_mcycle_t;
+   localparam logic [31:0] CSR_MCYCLE_RESET = 32'h0000_0000;
+   localparam logic [31:0] CSR_MCYCLE_WMASK = 32'hFFFF_FFFF;
+
+   // mcycleh (High-half machine Cycle Counter), layout from submodules/riscv-unified-db/spec/std/isa/csr/mcycleh.yaml.
+   typedef struct packed {
+      logic [31:0] COUNT; // rw
+   } csr_mcycleh_t;
+   localparam logic [31:0] CSR_MCYCLEH_RESET = 32'h0000_0000;
+   localparam logic [31:0] CSR_MCYCLEH_WMASK = 32'hFFFF_FFFF;
+
+   // minstret (Machine Instructions Retired Counter), layout from submodules/riscv-unified-db/spec/std/isa/csr/minstret.yaml.
+   typedef struct packed {
+      logic [31:0] COUNT; // rw
+   } csr_minstret_t;
+   localparam logic [31:0] CSR_MINSTRET_RESET = 32'h0000_0000;
+   localparam logic [31:0] CSR_MINSTRET_WMASK = 32'hFFFF_FFFF;
+
+   // minstreth (Machine Instructions Retired Counter), layout from submodules/riscv-unified-db/spec/std/isa/csr/minstreth.yaml.
+   typedef struct packed {
+      logic [31:0] COUNT; // rw
+   } csr_minstreth_t;
+   localparam logic [31:0] CSR_MINSTRETH_RESET = 32'h0000_0000;
+   localparam logic [31:0] CSR_MINSTRETH_WMASK = 32'hFFFF_FFFF;
+
+   // time (Timer for RDTIME Instruction), layout from submodules/riscv-unified-db/spec/std/isa/csr/time.yaml.
+   typedef struct packed {
+      logic [31:0] COUNT; // ro
+   } csr_time_t;
+   localparam logic [31:0] CSR_TIME_RESET = 32'h0000_0000;
+   localparam logic [31:0] CSR_TIME_WMASK = 32'h0000_0000;
+
+   // timeh (High-half timer for RDTIME Instruction), layout from submodules/riscv-unified-db/spec/std/isa/csr/timeh.yaml.
+   typedef struct packed {
+      logic [31:0] COUNT; // ro
+   } csr_timeh_t;
+   localparam logic [31:0] CSR_TIMEH_RESET = 32'h0000_0000;
+   localparam logic [31:0] CSR_TIMEH_WMASK = 32'h0000_0000;
+
    typedef struct packed {
       csr_mvendorid_t mvendorid;
       csr_marchid_t marchid;
@@ -666,6 +746,13 @@ package riscv_csr_pkg;
       csr_mepc_t mepc;
       csr_mcause_t mcause;
       csr_mtval_t mtval;
+      csr_mcountinhibit_t mcountinhibit;
+      csr_mcycle_t mcycle;
+      csr_mcycleh_t mcycleh;
+      csr_minstret_t minstret;
+      csr_minstreth_t minstreth;
+      csr_time_t time_csr;
+      csr_timeh_t timeh;
    } csr_regs_t;
 
    localparam csr_regs_t CSR_RESET = {
@@ -683,7 +770,14 @@ package riscv_csr_pkg;
       CSR_MSCRATCH_RESET,
       CSR_MEPC_RESET,
       CSR_MCAUSE_RESET,
-      CSR_MTVAL_RESET
+      CSR_MTVAL_RESET,
+      CSR_MCOUNTINHIBIT_RESET,
+      CSR_MCYCLE_RESET,
+      CSR_MCYCLEH_RESET,
+      CSR_MINSTRET_RESET,
+      CSR_MINSTRETH_RESET,
+      CSR_TIME_RESET,
+      CSR_TIMEH_RESET
    };
 
    // Software access is legal for implemented CSRs at or below the current
@@ -710,6 +804,17 @@ package riscv_csr_pkg;
          CSR_ADDR_MEPC: implemented = 1'b1;
          CSR_ADDR_MCAUSE: implemented = 1'b1;
          CSR_ADDR_MTVAL: implemented = 1'b1;
+         CSR_ADDR_MCOUNTINHIBIT: implemented = 1'b1;
+         CSR_ADDR_MCYCLE: implemented = 1'b1;
+         CSR_ADDR_MCYCLEH: implemented = 1'b1;
+         CSR_ADDR_MINSTRET: implemented = 1'b1;
+         CSR_ADDR_MINSTRETH: implemented = 1'b1;
+         CSR_ADDR_TIME: implemented = 1'b1;
+         CSR_ADDR_TIMEH: implemented = 1'b1;
+         CSR_ADDR_CYCLE: implemented = 1'b1;
+         CSR_ADDR_CYCLEH: implemented = 1'b1;
+         CSR_ADDR_INSTRET: implemented = 1'b1;
+         CSR_ADDR_INSTRETH: implemented = 1'b1;
          default: implemented = 1'b0;
       endcase
       return implemented
@@ -737,6 +842,17 @@ package riscv_csr_pkg;
          CSR_ADDR_MEPC: return regs.mepc;
          CSR_ADDR_MCAUSE: return regs.mcause;
          CSR_ADDR_MTVAL: return regs.mtval;
+         CSR_ADDR_MCOUNTINHIBIT: return regs.mcountinhibit;
+         CSR_ADDR_MCYCLE: return regs.mcycle;
+         CSR_ADDR_MCYCLEH: return regs.mcycleh;
+         CSR_ADDR_MINSTRET: return regs.minstret;
+         CSR_ADDR_MINSTRETH: return regs.minstreth;
+         CSR_ADDR_TIME: return regs.time_csr;
+         CSR_ADDR_TIMEH: return regs.timeh;
+         CSR_ADDR_CYCLE: return regs.mcycle;
+         CSR_ADDR_CYCLEH: return regs.mcycleh;
+         CSR_ADDR_INSTRET: return regs.minstret;
+         CSR_ADDR_INSTRETH: return regs.minstreth;
          default: return '0;
       endcase
    endfunction
@@ -760,6 +876,10 @@ package riscv_csr_pkg;
             if (!(next.mtvec.MODE inside {0, 1}))
                next.mtvec.MODE = regs.mtvec.MODE;
          end
+         CSR_ADDR_MIE: begin
+            next.mie = (regs.mie & ~CSR_MIE_WMASK)
+               | (value & CSR_MIE_WMASK);
+         end
          CSR_ADDR_MSCRATCH: begin
             next.mscratch = (regs.mscratch & ~CSR_MSCRATCH_WMASK)
                | (value & CSR_MSCRATCH_WMASK);
@@ -775,6 +895,26 @@ package riscv_csr_pkg;
          CSR_ADDR_MTVAL: begin
             next.mtval = (regs.mtval & ~CSR_MTVAL_WMASK)
                | (value & CSR_MTVAL_WMASK);
+         end
+         CSR_ADDR_MCOUNTINHIBIT: begin
+            next.mcountinhibit = (regs.mcountinhibit & ~CSR_MCOUNTINHIBIT_WMASK)
+               | (value & CSR_MCOUNTINHIBIT_WMASK);
+         end
+         CSR_ADDR_MCYCLE: begin
+            next.mcycle = (regs.mcycle & ~CSR_MCYCLE_WMASK)
+               | (value & CSR_MCYCLE_WMASK);
+         end
+         CSR_ADDR_MCYCLEH: begin
+            next.mcycleh = (regs.mcycleh & ~CSR_MCYCLEH_WMASK)
+               | (value & CSR_MCYCLEH_WMASK);
+         end
+         CSR_ADDR_MINSTRET: begin
+            next.minstret = (regs.minstret & ~CSR_MINSTRET_WMASK)
+               | (value & CSR_MINSTRET_WMASK);
+         end
+         CSR_ADDR_MINSTRETH: begin
+            next.minstreth = (regs.minstreth & ~CSR_MINSTRETH_WMASK)
+               | (value & CSR_MINSTRETH_WMASK);
          end
          default: ;
       endcase

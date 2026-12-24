@@ -1,4 +1,4 @@
-// In-order execution, hazard serialization, and single-point retirement.
+// In-order execution, hazard serialization, interrupt entry, and single-point retirement.
 module riscv_exu (
    input logic clock,
    input logic reset,
@@ -8,6 +8,10 @@ module riscv_exu (
    input riscv_pkg::csr_t csr,
    output riscv_pkg::trap_t trap,
    output logic mret,
+   output logic retire,
+   output logic csr_write_en,
+   output logic [11:0] csr_write_addr,
+   output logic [31:0] csr_write_data,
    input logic idu_vld,
    output logic idu_ready,
    output logic unsupported_instruction,
@@ -26,7 +30,8 @@ module riscv_exu (
    typedef enum logic [1:0] {
       IDLE,
       WAIT_LSU,
-      RETIRE
+      RETIRE,
+      INTERRUPT
    } state_t;
    state_t state;
    logic alu_vld, ctl_vld, lsu_vld;
@@ -47,7 +52,16 @@ module riscv_exu (
    riscv_pkg::rvfi_t commit_rvfi;
    riscv_pkg::trap_t ctl_trap, lsu_trap, commit_trap;
    logic ctl_mret, commit_mret;
+   logic ctl_csr_write_en, commit_csr_write_en;
+   logic [11:0] ctl_csr_write_addr, commit_csr_write_addr;
+   logic [31:0] ctl_csr_write_data, commit_csr_write_data;
    logic handler_pending;
+   logic [31:0] next_pc;
+   logic [63:0] next_seq;
+   logic [2:0] irq_pending;
+   logic irq_any, irq_take, wfi_wait;
+   logic [4:0] irq_code;
+   logic [31:0] irq_vector;
 
    always_comb begin
       alu_supported =
@@ -87,24 +101,61 @@ module riscv_exu (
          | idu.op.BLT
          | idu.op.BLTU
          | idu.op.BNE
+         | idu.op.CSRRC
+         | idu.op.CSRRCI
+         | idu.op.CSRRS
+         | idu.op.CSRRSI
+         | idu.op.CSRRW
+         | idu.op.CSRRWI
          | idu.op.JAL
          | idu.op.JALR
          | idu.op.ECALL
          | idu.op.EBREAK
          | idu.op.FENCE
+         | idu.op.FENCE_I
          | idu.op.MRET
-         | idu.op.ILLEGAL;
+         | idu.op.WFI
+         | idu.op.ILLEGAL
+         | idu.fault;
       lsu_supported =
            idu.op.LB | idu.op.LBU | idu.op.LH | idu.op.LHU | idu.op.LW
-         | idu.op.SB | idu.op.SH | idu.op.SW;
+         | idu.op.SB | idu.op.SH | idu.op.SW
+         | idu.op.LR_W | idu.op.SC_W
+         | idu.op.AMOADD_W | idu.op.AMOAND_W | idu.op.AMOMAX_W | idu.op.AMOMAXU_W
+         | idu.op.AMOMIN_W | idu.op.AMOMINU_W | idu.op.AMOOR_W | idu.op.AMOSWAP_W
+         | idu.op.AMOXOR_W;
+
+      // Priority is MEI, MSI, then MTI. Interrupts are taken between instructions.
+      irq_pending =
+         {
+            csr.mip.MEIP && csr.mie.MEIE,
+            csr.mip.MSIP && csr.mie.MSIE,
+            csr.mip.MTIP && csr.mie.MTIE
+         };
+      irq_any = |irq_pending;
+      irq_code = irq_pending[2] ? 5'd11 : irq_pending[1] ? 5'd3 : 5'd7;
+      irq_vector = {csr.mtvec.BASE, 2'b00};
+      if (csr.mtvec.MODE == 1) irq_vector = irq_vector + {25'b0, irq_code, 2'b00};
+      // WFI waits for any enabled interrupt, even with mstatus.MIE clear, then retires
+      // so a taken interrupt records the following instruction in mepc.
+      wfi_wait = idu.op.WFI && !idu.fault && !irq_any;
+      irq_take =
+           state == IDLE
+         && !reset
+         && csr.mstatus.MIE
+         && irq_any
+         && !(idu_vld && idu.op.WFI && !idu.fault);
 
       idu_ready =
            state == IDLE
          && !reset
+         && !irq_take
+         && !wfi_wait
          && (alu_supported || ctl_supported || lsu_supported);
       unsupported_instruction =
            state == IDLE
          && !reset
+         && !irq_take
          && idu_vld
          && !(alu_supported || ctl_supported || lsu_supported);
       alu_vld = idu_vld && idu_ready && alu_supported;
@@ -114,7 +165,7 @@ module riscv_exu (
       register_write_en = state == RETIRE && commit_write_en;
       register_write = commit_write;
       register_write_data = commit_data;
-      flush = state == RETIRE && commit_flush;
+      flush = (state == RETIRE && commit_flush) || state == INTERRUPT;
       flush_addr = commit_flush_addr;
       flush_seq = commit_flush_seq;
       rvfi_valid = '0;
@@ -124,8 +175,12 @@ module riscv_exu (
       rvfi[0].mode = 2'b11;
       rvfi[0].intr = handler_pending;
       trap = commit_trap;
-      trap.valid = state == RETIRE && commit_trap.valid;
+      trap.valid = (state == RETIRE || state == INTERRUPT) && commit_trap.valid;
       mret = state == RETIRE && commit_mret;
+      retire = state == RETIRE && !commit_trap.valid;
+      csr_write_en = state == RETIRE && commit_csr_write_en;
+      csr_write_addr = commit_csr_write_addr;
+      csr_write_data = commit_csr_write_data;
    end
 
    riscv_exu_alu alu (
@@ -160,7 +215,10 @@ module riscv_exu (
       .rvfi_valid(ctl_rvfi_valid),
       .rvfi(ctl_rvfi),
       .trap(ctl_trap),
-      .mret(ctl_mret)
+      .mret(ctl_mret),
+      .csr_write_en(ctl_csr_write_en),
+      .csr_write_addr(ctl_csr_write_addr),
+      .csr_write_data(ctl_csr_write_data)
    );
    riscv_exu_lsu riscv_exu_lsu (
       .clock(clock),
@@ -172,6 +230,7 @@ module riscv_exu (
       .idu(idu),
       .rs1_data(rs1_data),
       .rs2_data(rs2_data),
+      .reservation_clear(trap.valid || mret),
       .register_write_en(lsu_write_en),
       .register_write(lsu_write),
       .register_write_data(lsu_data),
@@ -194,14 +253,32 @@ module riscv_exu (
          commit_rvfi <= '0;
          commit_trap <= '0;
          commit_mret <= 1'b0;
+         commit_csr_write_en <= 1'b0;
+         commit_csr_write_addr <= '0;
+         commit_csr_write_data <= '0;
          handler_pending <= 1'b0;
+         next_pc <= riscv_pkg::RESET_PC;
+         next_seq <= '0;
       end else begin
          case (state)
             IDLE:
-            if (idu_vld && idu_ready) begin
+            if (irq_take) begin
+               commit_write_en <= 1'b0;
+               commit_csr_write_en <= 1'b0;
+               commit_mret <= 1'b0;
+               commit_trap.valid <= 1'b1;
+               commit_trap.pc <= next_pc;
+               commit_trap.cause <= {1'b1, 26'b0, irq_code};
+               commit_trap.value <= '0;
+               commit_flush <= 1'b1;
+               commit_flush_addr <= irq_vector;
+               commit_flush_seq <= next_seq;
+               state <= INTERRUPT;
+            end else if (idu_vld && idu_ready) begin
                commit_flush <= 1'b0;
                commit_trap <= '0;
                commit_mret <= 1'b0;
+               commit_csr_write_en <= 1'b0;
                if (alu_vld && alu_done && alu_rvfi_valid) begin
                   commit_write_en <= alu_write_en;
                   commit_write <= alu_write;
@@ -218,6 +295,9 @@ module riscv_exu (
                   commit_flush <= ctl_flush;
                   commit_flush_addr <= ctl_flush_addr;
                   commit_flush_seq <= ctl_flush_seq;
+                  commit_csr_write_en <= ctl_csr_write_en;
+                  commit_csr_write_addr <= ctl_csr_write_addr;
+                  commit_csr_write_data <= ctl_csr_write_data;
                   state <= RETIRE;
                end else if (lsu_vld) begin
                   state <= WAIT_LSU;
@@ -238,6 +318,13 @@ module riscv_exu (
             end
             RETIRE: begin
                handler_pending <= commit_trap.valid;
+               next_pc <= commit_rvfi.pc_wdata;
+               next_seq <= commit_rvfi.order + 1'b1;
+               state <= IDLE;
+            end
+            INTERRUPT: begin
+               handler_pending <= 1'b1;
+               next_pc <= commit_flush_addr;
                state <= IDLE;
             end
             default: state <= IDLE;

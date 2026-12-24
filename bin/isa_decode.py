@@ -31,8 +31,14 @@ for inst, inst_fields in isa.items():
     # print(inst_fields)
     # print(inst_fields["extension"])
     # print(inst)
-    extension_matched = inst in ["mret"]
+    extension_matched = inst in ["mret", "wfi"]
     for extension in inst_fields["extension"]:
+        if (
+            extension.endswith("rv_zicsr")
+            or extension.endswith("rv_zifencei")
+            or (extension.endswith("rv_a") and inst.endswith("_w"))
+        ):
+            extension_matched = True
         if (
             extension.endswith("rv_c")
             or extension.endswith("rv32_c")

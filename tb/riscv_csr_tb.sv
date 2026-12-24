@@ -1,4 +1,5 @@
-// Directed tests for the generated CSR package and riscv_csr trap entry and MRET.
+// Directed tests for the generated CSR package and riscv_csr trap entry, MRET,
+// software writes, counters, and interrupt-pending inputs.
 `timescale 1ns / 1ps
 
 module riscv_csr_tb;
@@ -8,6 +9,14 @@ module riscv_csr_tb;
    logic reset = 1;
    riscv_pkg::trap_t trap = '0;
    logic mret = 0;
+   logic retire = 0;
+   logic csr_write_en = 0;
+   logic [11:0] csr_write_addr = '0;
+   logic [31:0] csr_write_data = '0;
+   logic irq_software = 0;
+   logic irq_timer = 0;
+   logic irq_external = 0;
+   logic [63:0] mtime = '0;
    riscv_pkg::csr_t csr;
    csr_regs_t regs;
 
@@ -20,10 +29,10 @@ module riscv_csr_tb;
 
    initial begin
       regs = CSR_RESET;
-      check(csr_read(regs, CSR_ADDR_MISA) == 32'h4000_1104, "misa reset is not RV32IMC");
+      check(csr_read(regs, CSR_ADDR_MISA) == 32'h4000_1105, "misa reset is not RV32IMAC");
       check(regs.mstatus.MPP == 2'b11, "mstatus.MPP is not machine mode");
       check(csr_read(regs, CSR_ADDR_MSTATUS) == 32'h0000_1800, "mstatus reset value");
-      check(csr_read(regs, CSR_ADDR_CYCLE) == '0, "unimplemented CSR reads nonzero");
+      check(csr_read(regs, CSR_ADDR_SATP) == '0, "unimplemented CSR reads nonzero");
 
       check(csr_access_legal(CSR_ADDR_MSCRATCH, 2'b11, 1'b1), "mscratch write rejected");
       check(csr_access_legal(CSR_ADDR_MHARTID, 2'b11, 1'b0), "mhartid read rejected");
@@ -31,6 +40,17 @@ module riscv_csr_tb;
       check(!csr_access_legal(CSR_ADDR_MSCRATCH, 2'b00, 1'b0), "user access to M CSR accepted");
       check(!csr_access_legal(CSR_ADDR_SSTATUS, 2'b11, 1'b0), "unimplemented CSR accepted");
 
+      check(csr_access_legal(CSR_ADDR_CYCLE, 2'b11, 1'b0), "cycle read rejected");
+      check(!csr_access_legal(CSR_ADDR_CYCLE, 2'b11, 1'b1), "cycle alias write accepted");
+      check(!csr_access_legal(CSR_ADDR_TIME, 2'b11, 1'b1), "time write accepted");
+      check(csr_access_legal(CSR_ADDR_MCYCLEH, 2'b11, 1'b1), "mcycleh write rejected");
+      regs = csr_write(regs, CSR_ADDR_MCYCLE, 32'h1234_5678);
+      check(csr_read(regs, CSR_ADDR_CYCLE) == 32'h1234_5678, "cycle alias read");
+      regs = csr_write(regs, CSR_ADDR_MIP, '1);
+      check(csr_read(regs, CSR_ADDR_MIP) == '0, "mip pending bits are software writable");
+      regs = csr_write(regs, CSR_ADDR_MIE, '1);
+      check(csr_read(regs, CSR_ADDR_MIE) == 32'h0000_0888, "mie writable bits");
+      regs = CSR_RESET;
       regs = csr_write(regs, CSR_ADDR_MSCRATCH, 32'hDEAD_BEEF);
       check(regs.mscratch == 32'hDEAD_BEEF, "mscratch write");
       regs = csr_write(regs, CSR_ADDR_MEPC, 32'h1234_5679);
@@ -72,6 +92,64 @@ module riscv_csr_tb;
       check(csr.mstatus.MIE && csr.mstatus.MPIE, "MRET with MPIE set");
       mret = 0;
       check(csr.mepc == 32'h0 && csr.mstatus.MPP == 2'b11, "MRET changed mepc or MPP");
+
+      // Counters: mcycle every clock, minstret on retire, both inhibited by mcountinhibit.
+      begin
+         logic [63:0] cycle0, instret0;
+         cycle0 = {csr.mcycleh.COUNT, csr.mcycle.COUNT};
+         instret0 = {csr.minstreth.COUNT, csr.minstret.COUNT};
+         repeat (3) @(negedge clock);
+         check({csr.mcycleh.COUNT, csr.mcycle.COUNT} == cycle0 + 3, "mcycle increment");
+         check({csr.minstreth.COUNT, csr.minstret.COUNT} == instret0, "minstret without retire");
+         retire = 1;
+         repeat (2) @(negedge clock);
+         retire = 0;
+         check({csr.minstreth.COUNT, csr.minstret.COUNT} == instret0 + 2, "minstret increment");
+      end
+      csr_write_en = 1;
+      csr_write_addr = CSR_ADDR_MCYCLE;
+      csr_write_data = 32'hFFFF_FFFF;
+      @(negedge clock);
+      csr_write_addr = CSR_ADDR_MCYCLEH;
+      csr_write_data = 32'h0000_0007;
+      @(negedge clock);
+      csr_write_en = 0;
+      // The mcycle low word incremented to wrap on the mcycleh write cycle.
+      check(csr.mcycleh.COUNT == 32'd7 && csr.mcycle.COUNT == 32'd0, "mcycle 64-bit write");
+      @(negedge clock);
+      check(csr.mcycleh.COUNT == 32'd7 && csr.mcycle.COUNT == 32'd1, "mcycle after write");
+      csr_write_en = 1;
+      csr_write_addr = CSR_ADDR_MCOUNTINHIBIT;
+      csr_write_data = 32'h0000_0005;
+      @(negedge clock);
+      csr_write_en = 0;
+      retire = 1;
+      repeat (3) @(negedge clock);
+      retire = 0;
+      check(csr.mcycle.COUNT == 32'd2, "mcountinhibit.CY ignored");
+      check(csr.mcountinhibit.CY && csr.mcountinhibit.IR, "mcountinhibit write");
+
+      mtime = 64'h0000_0012_3456_789A;
+      irq_software = 1;
+      irq_external = 1;
+      @(negedge clock);
+      check(csr.time_csr.COUNT == 32'h3456_789A && csr.timeh.COUNT == 32'h12, "time mirrors mtime");
+      check(csr.mip.MSIP && !csr.mip.MTIP && csr.mip.MEIP, "mip inputs");
+      irq_software = 0;
+      irq_external = 0;
+      irq_timer = 1;
+      @(negedge clock);
+      check(!csr.mip.MSIP && csr.mip.MTIP && !csr.mip.MEIP, "mip timer input");
+
+      // Trap entry wins over a same-cycle software write.
+      csr_write_en = 1;
+      csr_write_addr = CSR_ADDR_MSCRATCH;
+      csr_write_data = 32'h1111_1111;
+      trap = '{valid: 1'b1, pc: 32'h0000_0040, cause: 32'h8000_0007, value: 32'h0};
+      @(negedge clock);
+      trap = '0;
+      csr_write_en = 0;
+      check(csr.mcause == 32'h8000_0007 && csr.mscratch != 32'h1111_1111, "trap and write priority");
 
       $display("riscv_csr_tb passed");
       $finish;
