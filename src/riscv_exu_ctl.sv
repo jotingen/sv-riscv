@@ -1,40 +1,42 @@
-// Control-flow execution, branch redirects, and RVFI reporting.
+// Combinational control-flow execution and branch redirect information.
 import riscv_pkg::*;
 
 module riscv_exu_ctl (
-    input logic clock,
-    input logic reset,
+   input logic clock,
+   input logic reset,
 
-    input riscv_pkg::csr_t csr,
+   input riscv_pkg::csr_t csr,
 
-    input logic            vld,
-    input riscv_pkg::idu_t idu,
+   input logic            vld,
+   input riscv_pkg::idu_t idu,
 
-    input logic [31:0] rs1_data,
-    input logic [31:0] rs2_data,
+   input logic [31:0] rs1_data,
+   input logic [31:0] rs2_data,
 
-    output logic        register_write_en,
-    output logic [ 4:0] register_write,
-    output logic [31:0] register_write_data,
+   output logic        register_write_en,
+   output logic [ 4:0] register_write,
+   output logic [31:0] register_write_data,
 
-    output logic done,
+   output logic done,
 
-    output logic flush,
-    output logic [31:0] flush_addr,
-    output logic [63:0] flush_seq,
+   output logic flush,
+   output logic [31:0] flush_addr,
+   output logic [63:0] flush_seq,
 
-    output logic rvfi_valid,
-    output riscv_pkg::rvfi_t rvfi
+   output logic rvfi_valid,
+   output riscv_pkg::rvfi_t rvfi
 );
 
-   always_ff @(posedge clock) begin
+   always_comb begin
       done = '0;
 
       register_write_en = '0;
-      register_write[4:0] = register_write[4:0];
-      register_write_data[31:0] = register_write_data[31:0];
+      register_write[4:0] = '0;
+      register_write_data[31:0] = '0;
 
       flush = '0;
+      flush_addr = '0;
+      flush_seq = '0;
 
       rvfi_valid = '0;
       rvfi = '0;
@@ -127,7 +129,7 @@ module riscv_exu_ctl (
          if (idu.op.JALR) begin
          end
          if (idu.op.ILLEGAL) begin
-            done  = '1;
+            done = '1;
             flush = '1;
             if (csr.mtvec.mode == 2'b00) begin
                flush_addr[31:0] = {csr.mtvec.base[31:2], 2'd0};
@@ -154,6 +156,8 @@ module riscv_exu_ctl (
       if (reset) begin
          done = '0;
          register_write_en = '0;
+         rvfi_valid = '0;
+         flush = '0;
       end
    end
 

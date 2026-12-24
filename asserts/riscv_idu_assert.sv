@@ -1,14 +1,14 @@
 // Simulation assertions for reset, clock, and decoded instruction validity.
 import riscv_pkg::*;
 module riscv_idu_assert (
-    input logic clock,
-    input logic reset,
+   input logic clock,
+   input logic reset,
 
-    input logic        ifu_vld,
-    input riscv_pkg::ifu_t ifu,
+   input logic            ifu_vld,
+   input riscv_pkg::ifu_t ifu,
 
-    input logic                idu_vld,
-    input riscv_pkg::idu_t      idu
+   input logic            idu_vld,
+   input riscv_pkg::idu_t idu
 );
 
    //Wait for reset for most asserts
@@ -53,12 +53,7 @@ module riscv_idu_assert (
 
    //Output
    idu_x_assert :
-   assert property (
-         @(posedge clock) 
-            if(enable_assert) 
-               if(idu_vld)
-                  ^idu !== 'x
-      )
+   assert property (@(posedge clock) if (enable_assert) if (idu_vld) ^idu !== 'x)
    else $fatal(1, "%m assertion fail");
 
 endmodule

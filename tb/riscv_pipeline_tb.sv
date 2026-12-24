@@ -1,0 +1,124 @@
+// Directed in-order retirement, dependency, load, and branch-flush test.
+`timescale 1ns / 1ps
+module riscv_pipeline_tb;
+   logic clock = 0;
+   logic reset = 1;
+   wishbone_pkg::bus_req_t bus_inst_req, bus_data_req;
+   wishbone_pkg::bus_rsp_t bus_inst_rsp, bus_data_rsp;
+   logic bus_inst_fault, bus_data_fault;
+   logic unsupported_instruction;
+   logic [riscv_pkg::REGISTER_PORTS-1:0] rvfi_valid;
+   riscv_pkg::rvfi_t [riscv_pkg::REGISTER_PORTS-1:0] rvfi;
+   logic [15:0] rvfi_errcode;
+   integer retired = 0;
+   integer unsupported_cycles = 0;
+   integer load_delay = 0;
+
+   riscv_top dut (.*);
+   riscv_rvfimon monitor (
+      .clock(clock),
+      .reset(reset),
+      .rvfi_valid(rvfi_valid),
+      .rvfi_order({rvfi[2].order, rvfi[1].order, rvfi[0].order}),
+      .rvfi_insn({rvfi[2].insn, rvfi[1].insn, rvfi[0].insn}),
+      .rvfi_trap({rvfi[2].trap, rvfi[1].trap, rvfi[0].trap}),
+      .rvfi_halt({rvfi[2].halt, rvfi[1].halt, rvfi[0].halt}),
+      .rvfi_intr({rvfi[2].intr, rvfi[1].intr, rvfi[0].intr}),
+      .rvfi_mode({rvfi[2].mode, rvfi[1].mode, rvfi[0].mode}),
+      .rvfi_rs1_addr({rvfi[2].rs1_addr, rvfi[1].rs1_addr, rvfi[0].rs1_addr}),
+      .rvfi_rs2_addr({rvfi[2].rs2_addr, rvfi[1].rs2_addr, rvfi[0].rs2_addr}),
+      .rvfi_rs1_rdata({rvfi[2].rs1_rdata, rvfi[1].rs1_rdata, rvfi[0].rs1_rdata}),
+      .rvfi_rs2_rdata({rvfi[2].rs2_rdata, rvfi[1].rs2_rdata, rvfi[0].rs2_rdata}),
+      .rvfi_rd_addr({rvfi[2].rd_addr, rvfi[1].rd_addr, rvfi[0].rd_addr}),
+      .rvfi_rd_wdata({rvfi[2].rd_wdata, rvfi[1].rd_wdata, rvfi[0].rd_wdata}),
+      .rvfi_pc_rdata({rvfi[2].pc_rdata, rvfi[1].pc_rdata, rvfi[0].pc_rdata}),
+      .rvfi_pc_wdata({rvfi[2].pc_wdata, rvfi[1].pc_wdata, rvfi[0].pc_wdata}),
+      .rvfi_mem_addr({rvfi[2].mem_addr, rvfi[1].mem_addr, rvfi[0].mem_addr}),
+      .rvfi_mem_rmask({rvfi[2].mem_rmask, rvfi[1].mem_rmask, rvfi[0].mem_rmask}),
+      .rvfi_mem_wmask({rvfi[2].mem_wmask, rvfi[1].mem_wmask, rvfi[0].mem_wmask}),
+      .rvfi_mem_rdata({rvfi[2].mem_rdata, rvfi[1].mem_rdata, rvfi[0].mem_rdata}),
+      .rvfi_mem_wdata({rvfi[2].mem_wdata, rvfi[1].mem_wdata, rvfi[0].mem_wdata}),
+      .rvfi_mem_extamo({rvfi[2].mem_extamo, rvfi[1].mem_extamo, rvfi[0].mem_extamo}),
+      .errcode(rvfi_errcode)
+   );
+   always #5 clock = ~clock;
+
+   function automatic logic [31:0] instruction(input logic [31:0] addr);
+      case (addr)
+         32'h200: instruction = 32'h00500093;  // addi x1,x0,5
+         32'h204: instruction = 32'h00308113;  // addi x2,x1,3
+         32'h208: instruction = 32'h001101b3;  // add x3,x2,x1
+         32'h20c: instruction = 32'h00002203;  // lw x4,0(x0)
+         32'h210: instruction = 32'h003202b3;  // add x5,x4,x3
+         32'h214: instruction = 32'h00528463;  // beq x5,x5,+8
+         32'h218: instruction = 32'h06300313;  // skipped
+         32'h21c: instruction = 32'h00128313;  // addi x6,x5,1
+         32'h220: instruction = 32'h00602023;  // sw x6,0(x0), not implemented
+         32'h224: instruction = 32'h00100393;  // must not retire
+         default: instruction = 32'h00000013;
+      endcase
+   endfunction
+
+   always_ff @(posedge clock) begin
+      if (reset) begin
+         bus_inst_rsp <= '0;
+         bus_data_rsp <= '0;
+         load_delay <= 0;
+      end else begin
+         bus_inst_rsp.Ack <= 1'b0;
+         bus_data_rsp.Ack <= 1'b0;
+         if (bus_inst_req.Cyc && bus_inst_req.Stb) begin
+            bus_inst_rsp.Data <= instruction(bus_inst_req.Adr);
+            bus_inst_rsp.Ack <= 1'b1;
+         end
+         if (bus_data_req.Cyc && bus_data_req.Stb) begin
+            if (bus_data_req.We || bus_data_req.Adr != 0) $fatal(1, "unexpected data request");
+            if (load_delay != 0) $fatal(1, "duplicate load request");
+            load_delay <= 1;
+         end
+         if (load_delay > 0 && load_delay < 5) begin
+            if (rvfi_valid != '0) $fatal(1, "retired while waiting for load");
+            load_delay <= load_delay + 1;
+         end else if (load_delay == 5) begin
+            bus_data_rsp.Data <= 32'd10;
+            bus_data_rsp.Ack <= 1'b1;
+            load_delay <= 0;
+         end
+         if (bus_inst_fault || bus_data_fault) $fatal(1, "unexpected bus fault");
+         if (rvfi_errcode !== 0) $fatal(1, "RVFI monitor error %h", rvfi_errcode);
+         if (rvfi_valid[0]) begin
+            if (rvfi[0].order != retired) $fatal(1, "retirement order mismatch");
+            case (retired)
+               0: if (rvfi[0].rd_addr != 1 || rvfi[0].rd_wdata != 5) $fatal(1, "x1");
+               1: if (rvfi[0].rd_addr != 2 || rvfi[0].rd_wdata != 8) $fatal(1, "x2 dependency");
+               2: if (rvfi[0].rd_addr != 3 || rvfi[0].rd_wdata != 13) $fatal(1, "x3 dependency");
+               3: if (rvfi[0].rd_addr != 4 || rvfi[0].rd_wdata != 10) $fatal(1, "load");
+               4: if (rvfi[0].rd_addr != 5 || rvfi[0].rd_wdata != 23) $fatal(1, "load dependency");
+               5: if (rvfi[0].pc_rdata != 'h214 || rvfi[0].pc_wdata != 'h21c) $fatal(1, "branch");
+               6: begin
+                  if (rvfi[0].pc_rdata != 'h21c || rvfi[0].rd_addr != 6 || rvfi[0].rd_wdata != 24)
+                     $fatal(1, "branch flush");
+               end
+               default: $fatal(1, "unexpected retirement");
+            endcase
+            retired <= retired + 1;
+         end
+         if (unsupported_instruction) begin
+            if (retired != 7 || rvfi_valid != '0 || bus_data_req.Cyc)
+               $fatal(1, "unsupported instruction was not stalled");
+            unsupported_cycles <= unsupported_cycles + 1;
+            if (unsupported_cycles == 5) begin
+               $display("riscv_pipeline_tb passed");
+               $finish;
+            end
+         end else if (unsupported_cycles != 0) begin
+            $fatal(1, "unsupported instruction indication did not remain asserted");
+         end
+      end
+   end
+
+   initial begin
+      #20 reset = 0;
+      #20000 $fatal(1, "pipeline timeout");
+   end
+endmodule

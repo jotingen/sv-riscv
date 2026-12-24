@@ -1,5 +1,5 @@
 // Directed tests for Wishbone word loads, retirement data, and faults.
-`timescale 1ns/1ps
+`timescale 1ns / 1ps
 
 module riscv_exu_lsu_tb;
    logic clock = 0;
@@ -58,9 +58,13 @@ module riscv_exu_lsu_tb;
       rs1_data = '0;
       check(busy, "LSU did not retain the load");
       step();
-      check(bus_req.Cyc && bus_req.Stb && !bus_req.We &&
-            bus_req.Adr == 32'h10c && bus_req.Sel == 4'b1111,
-            "incorrect load request");
+      check(
+           bus_req.Cyc
+         && bus_req.Stb
+         && !bus_req.We
+         && bus_req.Adr == 32'h10c
+         && bus_req.Sel == 4'b1111,
+         "incorrect load request");
       bus_rsp.Stall = 1;
       repeat (2) begin
          step();
@@ -75,12 +79,21 @@ module riscv_exu_lsu_tb;
       step();
       bus_rsp.Ack = 0;
       step();
-      check(done && rvfi_valid && register_write_en && register_write == 3 &&
-            register_write_data == 32'hdeadbeef, "incorrect load completion");
-      check(rvfi.order == 7 && rvfi.pc_rdata == 32'h200 &&
-            rvfi.rs1_rdata == 32'h100 && rvfi.mem_addr == 32'h10c &&
-            rvfi.mem_rmask == 4'b1111 && rvfi.mem_rdata == 32'hdeadbeef,
-            "incorrect load retirement information");
+      check(
+           done
+         && rvfi_valid
+         && register_write_en
+         && register_write == 3
+         && register_write_data == 32'hdeadbeef,
+         "incorrect load completion");
+      check(
+           rvfi.order == 7
+         && rvfi.pc_rdata == 32'h200
+         && rvfi.rs1_rdata == 32'h100
+         && rvfi.mem_addr == 32'h10c
+         && rvfi.mem_rmask == 4'b1111
+         && rvfi.mem_rdata == 32'hdeadbeef,
+         "incorrect load retirement information");
       step();
       check(!busy && !done && !rvfi_valid, "load completion did not clear");
 
@@ -90,8 +103,7 @@ module riscv_exu_lsu_tb;
       idu_vld = 1;
       step();
       idu_vld = 0;
-      check(bus_fault && busy && !bus_req.Cyc && !rvfi_valid,
-            "misaligned load was not reported");
+      check(bus_fault && busy && !bus_req.Cyc && !rvfi_valid, "misaligned load was not reported");
       reset = 1;
       step();
       check(!bus_fault && !busy, "reset did not clear LSU fault");
@@ -105,8 +117,7 @@ module riscv_exu_lsu_tb;
       bus_rsp.Err = 1;
       step();
       bus_rsp.Err = 0;
-      check(bus_fault && busy && !rvfi_valid && !register_write_en,
-            "bus error was not reported");
+      check(bus_fault && busy && !rvfi_valid && !register_write_en, "bus error was not reported");
       $display("riscv_exu_lsu_tb passed");
       $finish;
    end

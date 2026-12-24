@@ -9,6 +9,7 @@ sv  riscv ../src/riscv_idu.sv
 sv  riscv ../src/riscv_decode.sv
 sv  riscv ../src/riscv_exu.sv
 sv  riscv ../src/riscv_exu_alu.sv
+sv  riscv ../src/riscv_exu_muldiv.sv
 sv  riscv ../src/riscv_exu_ctl.sv
 sv  riscv ../src/riscv_exu_lsu.sv
 sv  riscv ../src/riscv_wishbone_driver.sv

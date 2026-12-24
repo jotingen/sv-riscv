@@ -1,11 +1,11 @@
-// Minimal CSR state and reset handling; CSR instruction support is incomplete.
+// Minimal CSR state; CSR instruction support is incomplete.
 import riscv_pkg::*;
 
 module riscv_csr (
-    input logic clock,
-    input logic reset,
+   input logic clock,
+   input logic reset,
 
-    output riscv_pkg::csr_t csr
+   output riscv_pkg::csr_t csr
 );
 
    always_ff @(posedge clock) begin

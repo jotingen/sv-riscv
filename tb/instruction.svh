@@ -9,7 +9,7 @@ class instruction;
 
    function void pre_randomize();
       std::randomize(
-          instr_op_ndx
+         instr_op_ndx
       ) with {
          instr_op_ndx dist {
             48 := 100,  //SLLI
@@ -64,7 +64,7 @@ class instruction;
          };
       };
       std::randomize(
-          instr_cop_ndx
+         instr_cop_ndx
       ) with {
          instr_cop_ndx dist {
             26 := 100,  //C_SLLI
@@ -295,103 +295,103 @@ class instruction;
          end
 
       end while (!(((instr_op_ndx == 48) & riscv_decode_slli(
-          data
-      ))|((instr_op_ndx == 47) & riscv_decode_srai(
-          data
-      ))|((instr_op_ndx == 46) & riscv_decode_srli(
-          data
-      ))|((instr_op_ndx == 45) & riscv_decode_add(
-          data
+         data
+      )) | ((instr_op_ndx == 47) & riscv_decode_srai(
+         data
+      )) | ((instr_op_ndx == 46) & riscv_decode_srli(
+         data
+      )) | ((instr_op_ndx == 45) & riscv_decode_add(
+         data
       )) | ((instr_op_ndx == 44) & riscv_decode_addi(
-          data
+         data
       )) | ((instr_op_ndx == 43) & riscv_decode_and(
-          data
+         data
       )) | ((instr_op_ndx == 42) & riscv_decode_andi(
-          data
+         data
       )) | ((instr_op_ndx == 41) & riscv_decode_auipc(
-          data
+         data
       )) | ((instr_op_ndx == 40) & riscv_decode_beq(
-          data
+         data
       )) | ((instr_op_ndx == 39) & riscv_decode_bge(
-          data
+         data
       )) | ((instr_op_ndx == 38) & riscv_decode_bgeu(
-          data
+         data
       )) | ((instr_op_ndx == 37) & riscv_decode_blt(
-          data
+         data
       )) | ((instr_op_ndx == 36) & riscv_decode_bltu(
-          data
+         data
       )) | ((instr_op_ndx == 35) & riscv_decode_bne(
-          data
+         data
       )) | ((instr_op_ndx == 34) & riscv_decode_div(
-          data
+         data
       )) | ((instr_op_ndx == 33) & riscv_decode_divu(
-          data
+         data
       )) | ((instr_op_ndx == 32) & riscv_decode_ebreak(
-          data
+         data
       )) | ((instr_op_ndx == 31) & riscv_decode_ecall(
-          data
+         data
       )) | ((instr_op_ndx == 30) & riscv_decode_fence(
-          data
+         data
       )) | ((instr_op_ndx == 29) & riscv_decode_jal(
-          data
+         data
       )) | ((instr_op_ndx == 28) & riscv_decode_jalr(
-          data
+         data
       )) | ((instr_op_ndx == 27) & riscv_decode_lb(
-          data
+         data
       )) | ((instr_op_ndx == 26) & riscv_decode_lbu(
-          data
+         data
       )) | ((instr_op_ndx == 25) & riscv_decode_lh(
-          data
+         data
       )) | ((instr_op_ndx == 24) & riscv_decode_lhu(
-          data
+         data
       )) | ((instr_op_ndx == 23) & riscv_decode_lui(
-          data
+         data
       )) | ((instr_op_ndx == 22) & riscv_decode_lw(
-          data
+         data
       )) | ((instr_op_ndx == 21) & riscv_decode_mul(
-          data
+         data
       )) | ((instr_op_ndx == 20) & riscv_decode_mulh(
-          data
+         data
       )) | ((instr_op_ndx == 19) & riscv_decode_mulhsu(
-          data
+         data
       )) | ((instr_op_ndx == 18) & riscv_decode_mulhu(
-          data
+         data
       )) | ((instr_op_ndx == 17) & riscv_decode_or(
-          data
+         data
       )) | ((instr_op_ndx == 16) & riscv_decode_ori(
-          data
+         data
       )) | ((instr_op_ndx == 15) & riscv_decode_rem(
-          data
+         data
       )) | ((instr_op_ndx == 14) & riscv_decode_remu(
-          data
+         data
       )) | ((instr_op_ndx == 13) & riscv_decode_sb(
-          data
+         data
       )) | ((instr_op_ndx == 12) & riscv_decode_sh(
-          data
+         data
       )) | ((instr_op_ndx == 11) & riscv_decode_sll(
-          data
+         data
       )) | ((instr_op_ndx == 10) & riscv_decode_slt(
-          data
+         data
       )) | ((instr_op_ndx == 9) & riscv_decode_slti(
-          data
+         data
       )) | ((instr_op_ndx == 8) & riscv_decode_sltiu(
-          data
+         data
       )) | ((instr_op_ndx == 7) & riscv_decode_sltu(
-          data
+         data
       )) | ((instr_op_ndx == 6) & riscv_decode_sra(
-          data
+         data
       )) | ((instr_op_ndx == 5) & riscv_decode_srl(
-          data
+         data
       )) | ((instr_op_ndx == 4) & riscv_decode_sub(
-          data
+         data
       )) | ((instr_op_ndx == 3) & riscv_decode_sw(
-          data
+         data
       )) | ((instr_op_ndx == 2) & riscv_decode_xor(
-          data
+         data
       )) | ((instr_op_ndx == 1) & riscv_decode_xori(
-          data
+         data
       )) | ((instr_op_ndx == 0) & !riscv_decode_defined(
-          data
+         data
       ))));
       return data;
    endfunction
@@ -510,59 +510,59 @@ class instruction;
          end
 
       end while (!(((instr_cop_ndx == 26) & riscv_decode_c_slli(
-          data
-      ))|((instr_cop_ndx == 25) & riscv_decode_c_srai(
-          data
-      ))|((instr_cop_ndx == 24) & riscv_decode_c_srli(
-          data
-      ))|((instr_cop_ndx == 23) & riscv_decode_c_add(
-          data
+         data
+      )) | ((instr_cop_ndx == 25) & riscv_decode_c_srai(
+         data
+      )) | ((instr_cop_ndx == 24) & riscv_decode_c_srli(
+         data
+      )) | ((instr_cop_ndx == 23) & riscv_decode_c_add(
+         data
       )) | ((instr_cop_ndx == 22) & riscv_decode_c_addi(
-          data
+         data
       )) | ((instr_cop_ndx == 21) & riscv_decode_c_addi16sp(
-          data
+         data
       )) | ((instr_cop_ndx == 20) & riscv_decode_c_addi4spn(
-          data
+         data
       )) | ((instr_cop_ndx == 19) & riscv_decode_c_and(
-          data
+         data
       )) | ((instr_cop_ndx == 18) & riscv_decode_c_andi(
-          data
+         data
       )) | ((instr_cop_ndx == 17) & riscv_decode_c_beqz(
-          data
+         data
       )) | ((instr_cop_ndx == 16) & riscv_decode_c_bnez(
-          data
+         data
       )) | ((instr_cop_ndx == 15) & riscv_decode_c_ebreak(
-          data
+         data
       )) | ((instr_cop_ndx == 14) & riscv_decode_c_j(
-          data
+         data
       )) | ((instr_cop_ndx == 13) & riscv_decode_c_jal(
-          data
+         data
       )) | ((instr_cop_ndx == 12) & riscv_decode_c_jalr(
-          data
+         data
       )) | ((instr_cop_ndx == 11) & riscv_decode_c_jr(
-          data
+         data
       )) | ((instr_cop_ndx == 10) & riscv_decode_c_li(
-          data
+         data
       )) | ((instr_cop_ndx == 9) & riscv_decode_c_lui(
-          data
+         data
       )) | ((instr_cop_ndx == 8) & riscv_decode_c_lw(
-          data
+         data
       )) | ((instr_cop_ndx == 7) & riscv_decode_c_lwsp(
-          data
+         data
       )) | ((instr_cop_ndx == 6) & riscv_decode_c_mv(
-          data
+         data
       )) | ((instr_cop_ndx == 5) & riscv_decode_c_nop(
-          data
+         data
       )) | ((instr_cop_ndx == 4) & riscv_decode_c_or(
-          data
+         data
       )) | ((instr_cop_ndx == 3) & riscv_decode_c_sub(
-          data
+         data
       )) | ((instr_cop_ndx == 2) & riscv_decode_c_sw(
-          data
+         data
       )) | ((instr_cop_ndx == 1) & riscv_decode_c_swsp(
-          data
+         data
       )) | ((instr_cop_ndx == 0) & riscv_decode_c_xor(
-          data
+         data
       ))));
       return data[15:0];
    endfunction

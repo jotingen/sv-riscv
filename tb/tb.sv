@@ -2,11 +2,12 @@
 import wishbone_pkg::*;
 
 module tb ();
-   logic                                                                             clock;
-   logic                                                                             reset;
+   logic clock;
+   logic reset;
    wishbone_pkg::bus_req_t bus_inst_req, bus_data_req;
    wishbone_pkg::bus_rsp_t bus_inst_rsp, bus_data_rsp;
    logic bus_inst_fault, bus_data_fault;
+   logic unsupported_instruction;
    wishbone_pkg::bus_req_t [1:0] bus_req;
    wishbone_pkg::bus_rsp_t [1:0] bus_rsp;
    wishbone_pkg::bus_req_t [1:0] pending_req;
@@ -40,6 +41,7 @@ module tb ();
          retired <= 0;
       end else begin
          if (bus_inst_fault || bus_data_fault) $fatal(1, "Wishbone fault");
+         if (unsupported_instruction) $fatal(1, "Unsupported instruction");
          for (int i = 0; i < riscv_pkg::REGISTER_PORTS; i++) begin
             if (rvfi_valid[i]) retired <= retired + 1;
          end
@@ -77,30 +79,30 @@ module tb ();
    bind DUT.riscv_idu riscv_idu_assert riscv_idu_assert_inst (.*);
 
    riscv_rvfimon rvfimon (
-       .clock,
-       .reset,
-       .rvfi_valid     ({rvfi_valid[2:0]}),
-       .rvfi_order     ({rvfi[2].order, rvfi[1].order, rvfi[0].order}),
-       .rvfi_insn      ({rvfi[2].insn, rvfi[1].insn, rvfi[0].insn}),
-       .rvfi_trap      ({rvfi[2].trap, rvfi[1].trap, rvfi[0].trap}),
-       .rvfi_halt      ({rvfi[2].halt, rvfi[1].halt, rvfi[0].halt}),
-       .rvfi_intr      ({rvfi[2].intr, rvfi[1].intr, rvfi[0].intr}),
-       .rvfi_mode      ({rvfi[2].mode, rvfi[1].mode, rvfi[0].mode}),
-       .rvfi_rs1_addr  ({rvfi[2].rs1_addr, rvfi[1].rs1_addr, rvfi[0].rs1_addr}),
-       .rvfi_rs2_addr  ({rvfi[2].rs2_addr, rvfi[1].rs2_addr, rvfi[0].rs2_addr}),
-       .rvfi_rs1_rdata ({rvfi[2].rs1_rdata, rvfi[1].rs1_rdata, rvfi[0].rs1_rdata}),
-       .rvfi_rs2_rdata ({rvfi[2].rs2_rdata, rvfi[1].rs2_rdata, rvfi[0].rs2_rdata}),
-       .rvfi_rd_addr   ({rvfi[2].rd_addr, rvfi[1].rd_addr, rvfi[0].rd_addr}),
-       .rvfi_rd_wdata  ({rvfi[2].rd_wdata, rvfi[1].rd_wdata, rvfi[0].rd_wdata}),
-       .rvfi_pc_rdata  ({rvfi[2].pc_rdata, rvfi[1].pc_rdata, rvfi[0].pc_rdata}),
-       .rvfi_pc_wdata  ({rvfi[2].pc_wdata, rvfi[1].pc_wdata, rvfi[0].pc_wdata}),
-       .rvfi_mem_addr  ({rvfi[2].mem_addr, rvfi[1].mem_addr, rvfi[0].mem_addr}),
-       .rvfi_mem_rmask ({rvfi[2].mem_rmask, rvfi[1].mem_rmask, rvfi[0].mem_rmask}),
-       .rvfi_mem_wmask ({rvfi[2].mem_wmask, rvfi[1].mem_wmask, rvfi[0].mem_wmask}),
-       .rvfi_mem_rdata ({rvfi[2].mem_rdata, rvfi[1].mem_rdata, rvfi[0].mem_rdata}),
-       .rvfi_mem_wdata ({rvfi[2].mem_wdata, rvfi[1].mem_wdata, rvfi[0].mem_wdata}),
-       .rvfi_mem_extamo({rvfi[2].mem_extamo, rvfi[1].mem_extamo, rvfi[0].mem_extamo}),
-       .errcode        (rvfi_errcode)
+      .clock,
+      .reset,
+      .rvfi_valid     ({rvfi_valid[2:0]}),
+      .rvfi_order     ({rvfi[2].order, rvfi[1].order, rvfi[0].order}),
+      .rvfi_insn      ({rvfi[2].insn, rvfi[1].insn, rvfi[0].insn}),
+      .rvfi_trap      ({rvfi[2].trap, rvfi[1].trap, rvfi[0].trap}),
+      .rvfi_halt      ({rvfi[2].halt, rvfi[1].halt, rvfi[0].halt}),
+      .rvfi_intr      ({rvfi[2].intr, rvfi[1].intr, rvfi[0].intr}),
+      .rvfi_mode      ({rvfi[2].mode, rvfi[1].mode, rvfi[0].mode}),
+      .rvfi_rs1_addr  ({rvfi[2].rs1_addr, rvfi[1].rs1_addr, rvfi[0].rs1_addr}),
+      .rvfi_rs2_addr  ({rvfi[2].rs2_addr, rvfi[1].rs2_addr, rvfi[0].rs2_addr}),
+      .rvfi_rs1_rdata ({rvfi[2].rs1_rdata, rvfi[1].rs1_rdata, rvfi[0].rs1_rdata}),
+      .rvfi_rs2_rdata ({rvfi[2].rs2_rdata, rvfi[1].rs2_rdata, rvfi[0].rs2_rdata}),
+      .rvfi_rd_addr   ({rvfi[2].rd_addr, rvfi[1].rd_addr, rvfi[0].rd_addr}),
+      .rvfi_rd_wdata  ({rvfi[2].rd_wdata, rvfi[1].rd_wdata, rvfi[0].rd_wdata}),
+      .rvfi_pc_rdata  ({rvfi[2].pc_rdata, rvfi[1].pc_rdata, rvfi[0].pc_rdata}),
+      .rvfi_pc_wdata  ({rvfi[2].pc_wdata, rvfi[1].pc_wdata, rvfi[0].pc_wdata}),
+      .rvfi_mem_addr  ({rvfi[2].mem_addr, rvfi[1].mem_addr, rvfi[0].mem_addr}),
+      .rvfi_mem_rmask ({rvfi[2].mem_rmask, rvfi[1].mem_rmask, rvfi[0].mem_rmask}),
+      .rvfi_mem_wmask ({rvfi[2].mem_wmask, rvfi[1].mem_wmask, rvfi[0].mem_wmask}),
+      .rvfi_mem_rdata ({rvfi[2].mem_rdata, rvfi[1].mem_rdata, rvfi[0].mem_rdata}),
+      .rvfi_mem_wdata ({rvfi[2].mem_wdata, rvfi[1].mem_wdata, rvfi[0].mem_wdata}),
+      .rvfi_mem_extamo({rvfi[2].mem_extamo, rvfi[1].mem_extamo, rvfi[0].mem_extamo}),
+      .errcode        (rvfi_errcode)
    );
 
    bind rvfimon riscv_rvfimon_assert riscv_rvfimon_assert_inst (.*);

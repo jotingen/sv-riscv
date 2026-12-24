@@ -90,9 +90,9 @@
          <obj_property name="ElementShortName">rsp_data[31:0]</obj_property>
          <obj_property name="ObjectShortName">rsp_data[31:0]</obj_property>
       </wvobject>
-      <wvobject fp_name="/tb/DUT/riscv_ifu/buffer_vld" type="array">
-         <obj_property name="ElementShortName">buffer_vld[2:0]</obj_property>
-         <obj_property name="ObjectShortName">buffer_vld[2:0]</obj_property>
+      <wvobject fp_name="/tb/DUT/riscv_ifu/count" type="array">
+         <obj_property name="ElementShortName">count[1:0]</obj_property>
+         <obj_property name="ObjectShortName">count[1:0]</obj_property>
       </wvobject>
       <wvobject fp_name="/tb/DUT/riscv_ifu/buffer_addr" type="array">
          <obj_property name="ElementShortName">buffer_addr[2:0][31:0]</obj_property>
@@ -145,52 +145,52 @@
          <obj_property name="ObjectShortName">idu</obj_property>
          <obj_property name="isExpanded"></obj_property>
       </wvobject>
-      <wvobject fp_name="/tb/DUT/riscv_exu/register_locked" type="array">
-         <obj_property name="ElementShortName">register_locked[31:0]</obj_property>
-         <obj_property name="ObjectShortName">register_locked[31:0]</obj_property>
+      <wvobject fp_name="/tb/DUT/riscv_exu/state" type="array">
+         <obj_property name="ElementShortName">state</obj_property>
+         <obj_property name="ObjectShortName">state</obj_property>
       </wvobject>
-      <wvobject fp_name="/tb/DUT/riscv_exu/register" type="array">
-         <obj_property name="ElementShortName">register[31:0][31:0]</obj_property>
-         <obj_property name="ObjectShortName">register[31:0][31:0]</obj_property>
+      <wvobject fp_name="/tb/DUT/riscv_exu/idu_ready" type="logic">
+         <obj_property name="ElementShortName">idu_ready</obj_property>
+         <obj_property name="ObjectShortName">idu_ready</obj_property>
       </wvobject>
-      <wvobject fp_name="/tb/DUT/riscv_exu/hold" type="logic">
-         <obj_property name="ElementShortName">hold</obj_property>
-         <obj_property name="ObjectShortName">hold</obj_property>
+      <wvobject fp_name="/tb/DUT/riscv_exu/unsupported_instruction" type="logic">
+         <obj_property name="ElementShortName">unsupported_instruction</obj_property>
+         <obj_property name="ObjectShortName">unsupported_instruction</obj_property>
       </wvobject>
       <wvobject fp_name="group41" type="group">
          <obj_property name="label">alu</obj_property>
          <obj_property name="DisplayName">label</obj_property>
          <obj_property name="isExpanded"></obj_property>
-         <wvobject fp_name="/tb/DUT/riscv_exu/riscv_exu_alu/vld" type="logic">
+         <wvobject fp_name="/tb/DUT/riscv_exu/alu/vld" type="logic">
             <obj_property name="ElementShortName">vld</obj_property>
             <obj_property name="ObjectShortName">vld</obj_property>
          </wvobject>
-         <wvobject fp_name="/tb/DUT/riscv_exu/riscv_exu_alu/idu" type="array">
+         <wvobject fp_name="/tb/DUT/riscv_exu/alu/idu" type="array">
             <obj_property name="ElementShortName">idu</obj_property>
             <obj_property name="ObjectShortName">idu</obj_property>
             <obj_property name="isExpanded"></obj_property>
          </wvobject>
-         <wvobject fp_name="/tb/DUT/riscv_exu/riscv_exu_alu/rs1_data" type="array">
+         <wvobject fp_name="/tb/DUT/riscv_exu/alu/rs1_data" type="array">
             <obj_property name="ElementShortName">rs1_data[31:0]</obj_property>
             <obj_property name="ObjectShortName">rs1_data[31:0]</obj_property>
          </wvobject>
-         <wvobject fp_name="/tb/DUT/riscv_exu/riscv_exu_alu/rs2_data" type="array">
+         <wvobject fp_name="/tb/DUT/riscv_exu/alu/rs2_data" type="array">
             <obj_property name="ElementShortName">rs2_data[31:0]</obj_property>
             <obj_property name="ObjectShortName">rs2_data[31:0]</obj_property>
          </wvobject>
-         <wvobject fp_name="/tb/DUT/riscv_exu/riscv_exu_alu/done" type="logic">
+         <wvobject fp_name="/tb/DUT/riscv_exu/alu/done" type="logic">
             <obj_property name="ElementShortName">done</obj_property>
             <obj_property name="ObjectShortName">done</obj_property>
          </wvobject>
-         <wvobject fp_name="/tb/DUT/riscv_exu/riscv_exu_alu/register_write_en" type="logic">
+         <wvobject fp_name="/tb/DUT/riscv_exu/alu/register_write_en" type="logic">
             <obj_property name="ElementShortName">register_write_en</obj_property>
             <obj_property name="ObjectShortName">register_write_en</obj_property>
          </wvobject>
-         <wvobject fp_name="/tb/DUT/riscv_exu/riscv_exu_alu/register_write" type="array">
+         <wvobject fp_name="/tb/DUT/riscv_exu/alu/register_write" type="array">
             <obj_property name="ElementShortName">register_write[4:0]</obj_property>
             <obj_property name="ObjectShortName">register_write[4:0]</obj_property>
          </wvobject>
-         <wvobject fp_name="/tb/DUT/riscv_exu/riscv_exu_alu/register_write_data" type="array">
+         <wvobject fp_name="/tb/DUT/riscv_exu/alu/register_write_data" type="array">
             <obj_property name="ElementShortName">register_write_data[31:0]</obj_property>
             <obj_property name="ObjectShortName">register_write_data[31:0]</obj_property>
          </wvobject>
@@ -199,48 +199,48 @@
          <obj_property name="label">ctl</obj_property>
          <obj_property name="DisplayName">label</obj_property>
          <obj_property name="isExpanded"></obj_property>
-         <wvobject fp_name="/tb/DUT/riscv_exu/riscv_exu_ctl/vld" type="logic">
+         <wvobject fp_name="/tb/DUT/riscv_exu/ctl/vld" type="logic">
             <obj_property name="ElementShortName">vld</obj_property>
             <obj_property name="ObjectShortName">vld</obj_property>
          </wvobject>
-         <wvobject fp_name="/tb/DUT/riscv_exu/riscv_exu_ctl/idu" type="array">
+         <wvobject fp_name="/tb/DUT/riscv_exu/ctl/idu" type="array">
             <obj_property name="ElementShortName">idu</obj_property>
             <obj_property name="ObjectShortName">idu</obj_property>
             <obj_property name="isExpanded"></obj_property>
          </wvobject>
-         <wvobject fp_name="/tb/DUT/riscv_exu/riscv_exu_ctl/rs1_data" type="array">
+         <wvobject fp_name="/tb/DUT/riscv_exu/ctl/rs1_data" type="array">
             <obj_property name="ElementShortName">rs1_data[31:0]</obj_property>
             <obj_property name="ObjectShortName">rs1_data[31:0]</obj_property>
          </wvobject>
-         <wvobject fp_name="/tb/DUT/riscv_exu/riscv_exu_ctl/rs2_data" type="array">
+         <wvobject fp_name="/tb/DUT/riscv_exu/ctl/rs2_data" type="array">
             <obj_property name="ElementShortName">rs2_data[31:0]</obj_property>
             <obj_property name="ObjectShortName">rs2_data[31:0]</obj_property>
          </wvobject>
-         <wvobject fp_name="/tb/DUT/riscv_exu/riscv_exu_ctl/register_write_en" type="logic">
+         <wvobject fp_name="/tb/DUT/riscv_exu/ctl/register_write_en" type="logic">
             <obj_property name="ElementShortName">register_write_en</obj_property>
             <obj_property name="ObjectShortName">register_write_en</obj_property>
          </wvobject>
-         <wvobject fp_name="/tb/DUT/riscv_exu/riscv_exu_ctl/register_write" type="array">
+         <wvobject fp_name="/tb/DUT/riscv_exu/ctl/register_write" type="array">
             <obj_property name="ElementShortName">register_write[4:0]</obj_property>
             <obj_property name="ObjectShortName">register_write[4:0]</obj_property>
          </wvobject>
-         <wvobject fp_name="/tb/DUT/riscv_exu/riscv_exu_ctl/register_write_data" type="array">
+         <wvobject fp_name="/tb/DUT/riscv_exu/ctl/register_write_data" type="array">
             <obj_property name="ElementShortName">register_write_data[31:0]</obj_property>
             <obj_property name="ObjectShortName">register_write_data[31:0]</obj_property>
          </wvobject>
-         <wvobject fp_name="/tb/DUT/riscv_exu/riscv_exu_ctl/done" type="logic">
+         <wvobject fp_name="/tb/DUT/riscv_exu/ctl/done" type="logic">
             <obj_property name="ElementShortName">done</obj_property>
             <obj_property name="ObjectShortName">done</obj_property>
          </wvobject>
-         <wvobject fp_name="/tb/DUT/riscv_exu/riscv_exu_ctl/flush" type="logic">
+         <wvobject fp_name="/tb/DUT/riscv_exu/ctl/flush" type="logic">
             <obj_property name="ElementShortName">flush</obj_property>
             <obj_property name="ObjectShortName">flush</obj_property>
          </wvobject>
-         <wvobject fp_name="/tb/DUT/riscv_exu/riscv_exu_ctl/flush_addr" type="array">
+         <wvobject fp_name="/tb/DUT/riscv_exu/ctl/flush_addr" type="array">
             <obj_property name="ElementShortName">flush_addr[31:0]</obj_property>
             <obj_property name="ObjectShortName">flush_addr[31:0]</obj_property>
          </wvobject>
-         <wvobject fp_name="/tb/DUT/riscv_exu/riscv_exu_ctl/flush_seq" type="array">
+         <wvobject fp_name="/tb/DUT/riscv_exu/ctl/flush_seq" type="array">
             <obj_property name="ElementShortName">flush_seq[63:0]</obj_property>
             <obj_property name="ObjectShortName">flush_seq[63:0]</obj_property>
          </wvobject>
@@ -286,17 +286,17 @@
             <obj_property name="ObjectShortName">done</obj_property>
          </wvobject>
       </wvobject>
-      <wvobject fp_name="/tb/DUT/riscv_exu/register_write_en" type="array">
-         <obj_property name="ElementShortName">register_write_en[2:0]</obj_property>
-         <obj_property name="ObjectShortName">register_write_en[2:0]</obj_property>
+      <wvobject fp_name="/tb/DUT/riscv_exu/register_write_en" type="logic">
+         <obj_property name="ElementShortName">register_write_en</obj_property>
+         <obj_property name="ObjectShortName">register_write_en</obj_property>
       </wvobject>
       <wvobject fp_name="/tb/DUT/riscv_exu/register_write" type="array">
-         <obj_property name="ElementShortName">register_write[2:0][4:0]</obj_property>
-         <obj_property name="ObjectShortName">register_write[2:0][4:0]</obj_property>
+         <obj_property name="ElementShortName">register_write[4:0]</obj_property>
+         <obj_property name="ObjectShortName">register_write[4:0]</obj_property>
       </wvobject>
       <wvobject fp_name="/tb/DUT/riscv_exu/register_write_data" type="array">
-         <obj_property name="ElementShortName">register_write_data[2:0][31:0]</obj_property>
-         <obj_property name="ObjectShortName">register_write_data[2:0][31:0]</obj_property>
+         <obj_property name="ElementShortName">register_write_data[31:0]</obj_property>
+         <obj_property name="ObjectShortName">register_write_data[31:0]</obj_property>
       </wvobject>
       <wvobject fp_name="/tb/DUT/riscv_exu/riscv_exu_lsu/busy" type="logic">
          <obj_property name="ElementShortName">busy</obj_property>
@@ -310,25 +310,21 @@
    <wvobject fp_name="group83" type="group">
       <obj_property name="label">reg</obj_property>
       <obj_property name="DisplayName">label</obj_property>
-      <wvobject fp_name="/tb/DUT/riscv_reg/register_write_en" type="array">
-         <obj_property name="ElementShortName">register_write_en[2:0]</obj_property>
-         <obj_property name="ObjectShortName">register_write_en[2:0]</obj_property>
+      <wvobject fp_name="/tb/DUT/riscv_reg/write_en" type="logic">
+         <obj_property name="ElementShortName">write_en</obj_property>
+         <obj_property name="ObjectShortName">write_en</obj_property>
       </wvobject>
-      <wvobject fp_name="/tb/DUT/riscv_reg/register_write" type="array">
-         <obj_property name="ElementShortName">register_write[2:0][4:0]</obj_property>
-         <obj_property name="ObjectShortName">register_write[2:0][4:0]</obj_property>
+      <wvobject fp_name="/tb/DUT/riscv_reg/write_addr" type="array">
+         <obj_property name="ElementShortName">write_addr[4:0]</obj_property>
+         <obj_property name="ObjectShortName">write_addr[4:0]</obj_property>
       </wvobject>
-      <wvobject fp_name="/tb/DUT/riscv_reg/register_write_data" type="array">
-         <obj_property name="ElementShortName">register_write_data[2:0][31:0]</obj_property>
-         <obj_property name="ObjectShortName">register_write_data[2:0][31:0]</obj_property>
+      <wvobject fp_name="/tb/DUT/riscv_reg/write_data" type="array">
+         <obj_property name="ElementShortName">write_data[31:0]</obj_property>
+         <obj_property name="ObjectShortName">write_data[31:0]</obj_property>
       </wvobject>
-      <wvobject fp_name="/tb/DUT/riscv_reg/register_locked" type="array">
-         <obj_property name="ElementShortName">register_locked[31:0]</obj_property>
-         <obj_property name="ObjectShortName">register_locked[31:0]</obj_property>
-      </wvobject>
-      <wvobject fp_name="/tb/DUT/riscv_reg/register" type="array">
-         <obj_property name="ElementShortName">register[31:0][31:0]</obj_property>
-         <obj_property name="ObjectShortName">register[31:0][31:0]</obj_property>
+      <wvobject fp_name="/tb/DUT/riscv_reg/registers" type="array">
+         <obj_property name="ElementShortName">registers[31:0][31:0]</obj_property>
+         <obj_property name="ObjectShortName">registers[31:0][31:0]</obj_property>
       </wvobject>
    </wvobject>
    <wvobject fp_name="/tb/rvfi_valid" type="array">

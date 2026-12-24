@@ -1,47 +1,25 @@
-// Integer register file with write ports and register lock tracking.
-import riscv_pkg::*;
-
+// Integer register file with explicit read and retirement write ports.
 module riscv_reg (
-    input logic clock,
-    input logic reset,
-
-    input logic [riscv_pkg::REGISTER_PORTS-1:0]       register_lock_en,
-    input logic [riscv_pkg::REGISTER_PORTS-1:0][4:0] register_lock,
-
-    input logic [riscv_pkg::REGISTER_PORTS-1:0]       register_write_en,
-    input logic [riscv_pkg::REGISTER_PORTS-1:0][ 4:0] register_write,
-    input logic [riscv_pkg::REGISTER_PORTS-1:0][31:0] register_write_data,
-
-    output logic [31:0][31:0] register,
-    output logic [31:0] register_locked
+   input logic clock,
+   input logic reset,
+   input logic [4:0] rs1_addr,
+   input logic [4:0] rs2_addr,
+   output logic [31:0] rs1_data,
+   output logic [31:0] rs2_data,
+   input logic write_en,
+   input logic [4:0] write_addr,
+   input logic [31:0] write_data
 );
+   logic [31:0] registers[31:0];
 
+   assign rs1_data = rs1_addr == 0 ? 32'b0 : registers[rs1_addr];
+   assign rs2_data = rs2_addr == 0 ? 32'b0 : registers[rs2_addr];
 
    always_ff @(posedge clock) begin
-      register_locked[31:0] <= register_locked[31:0];
-      register[31:0] <= register[31:0];
-
-      for (int n = 0; n < riscv_pkg::REGISTER_PORTS; n++) begin
-         if (register_write_en[n]) begin
-            register_locked[register_write[n][4:0]] <= '0;
-            register[register_write[n][4:0]][31:0]  <= register_write_data[n][31:0];
-         end
-      end
-
-      for (int n = 0; n < riscv_pkg::REGISTER_PORTS; n++) begin
-         if (register_lock_en[n]) begin
-            register_locked[register_lock[n][4:0]] <= '1;
-         end
-      end
-
-      //x0 is always 0, don't lock, don't write
-      register_locked[0] <= '0;
-      register[0][31:0] <= '0;
-
       if (reset) begin
-         register[31:0] <= '0;
-         register_locked[31:0] <= '0;
+         for (int i = 0; i < 32; i++) registers[i] <= '0;
+      end else if (write_en && write_addr != 0) begin
+         registers[write_addr] <= write_data;
       end
    end
-
-endmodule : riscv_reg
+endmodule

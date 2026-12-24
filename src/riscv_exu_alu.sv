@@ -1,32 +1,40 @@
-// Arithmetic, logical, shift, multiply, and divide execution with RVFI results.
+// Combinational arithmetic and logical execution with RVFI results.
 import riscv_pkg::*;
 
 module riscv_exu_alu (
-    input logic clock,
-    input logic reset,
+   input logic clock,
+   input logic reset,
 
-    input logic            vld,
-    input riscv_pkg::idu_t idu,
+   input logic            vld,
+   input riscv_pkg::idu_t idu,
 
-    input logic [31:0] rs1_data,
-    input logic [31:0] rs2_data,
+   input logic [31:0] rs1_data,
+   input logic [31:0] rs2_data,
 
-    output logic        register_write_en,
-    output logic [ 4:0] register_write,
-    output logic [31:0] register_write_data,
+   output logic        register_write_en,
+   output logic [ 4:0] register_write,
+   output logic [31:0] register_write_data,
 
-    output logic done,
+   output logic done,
 
-    output logic rvfi_valid,
-    output riscv_pkg::rvfi_t rvfi
+   output logic rvfi_valid,
+   output riscv_pkg::rvfi_t rvfi
 );
 
-   always_ff @(posedge clock) begin
+   logic [31:0] muldiv_result;
+   riscv_exu_muldiv muldiv (
+      .op(idu.op),
+      .rs1_data(rs1_data),
+      .rs2_data(rs2_data),
+      .result(muldiv_result)
+   );
+
+   always_comb begin
       done = '0;
 
       register_write_en = '0;
-      register_write[4:0] = register_write[4:0];
-      register_write_data[31:0] = register_write_data[31:0];
+      register_write[4:0] = '0;
+      register_write_data[31:0] = '0;
 
       rvfi_valid = '0;
       rvfi = '0;
@@ -61,18 +69,12 @@ module riscv_exu_alu (
          if (idu.op.DIV) begin
             done = '1;
             register_write_en = '1;
-            register_write_data[31:0] = rs2_data[31:0] == 32'b0 
-                                        ? {32{1'b1}} 
-                                        : rs1_data[31:0] == {1'b1, {31{1'b0}}} && rs2_data[31:0] == {32{1'b1}} 
-                                          ? {1'b1, {31{1'b0}}} 
-                                          : $signed(rs1_data[31:0]) / $signed(rs2_data[31:0]);
+            register_write_data[31:0] = muldiv_result;
          end
          if (idu.op.DIVU) begin
             done = '1;
             register_write_en = '1;
-            register_write_data[31:0] = rs2_data[31:0] == 32'b0 
-                                        ? {32{1'b1}} 
-                                        : rs1_data[31:0] / rs2_data[31:0];
+            register_write_data[31:0] = muldiv_result;
          end
          if (idu.op.LUI) begin
             done = '1;
@@ -82,22 +84,22 @@ module riscv_exu_alu (
          if (idu.op.MUL) begin
             done = '1;
             register_write_en = '1;
-            register_write_data[31:0] = rs1_data[31:0] * rs2_data[31:0];
+            register_write_data[31:0] = muldiv_result;
          end
          if (idu.op.MULH) begin
             done = '1;
             register_write_en = '1;
-            register_write_data[31:0] = ({{32{rs1_data[31]}}, rs1_data[31:0]} *	{{32{rs2_data[32-1]}}, rs2_data[31:0]}) >> 32;
+            register_write_data[31:0] = muldiv_result;
          end
          if (idu.op.MULHSU) begin
             done = '1;
             register_write_en = '1;
-            register_write_data[31:0] = ({{32{rs1_data[31]}}, rs1_data[31:0]} * {32'b0, rs2_data[31:0]}) >> 32;
+            register_write_data[31:0] = muldiv_result;
          end
          if (idu.op.MULHU) begin
             done = '1;
             register_write_en = '1;
-            register_write_data[31:0] = ({32'b0, rs1_data[31:0]} * {32'b0, rs2_data[31:0]}) >> 32;
+            register_write_data[31:0] = muldiv_result;
          end
          if (idu.op.OR) begin
             done = '1;
@@ -112,18 +114,12 @@ module riscv_exu_alu (
          if (idu.op.REM) begin
             done = '1;
             register_write_en = '1;
-            register_write_data[31:0] = rs2_data[31:0] == 32'b0 
-                                        ? rs1_data[31:0] 
-                                        : rs1_data[31:0] == {1'b1, {31{1'b0}}} && rs2_data[31:0] == {32{1'b1}} 
-                                          ? {32{1'b0}} 
-                                          : $signed(rs1_data[31:0]) % $signed(rs2_data[31:0]);
+            register_write_data[31:0] = muldiv_result;
          end
          if (idu.op.REMU) begin
             done = '1;
             register_write_en = '1;
-            register_write_data[31:0] = rs2_data[31:0] == 32'b0 
-                                        ? rs1_data[31:0] 
-                                        : rs1_data[31:0] % rs2_data[31:0];
+            register_write_data[31:0] = muldiv_result;
          end
          if (idu.op.SLL) begin
             done = '1;
@@ -216,6 +212,7 @@ module riscv_exu_alu (
       if (reset) begin
          done = '0;
          register_write_en = '0;
+         rvfi_valid = '0;
       end
    end
 

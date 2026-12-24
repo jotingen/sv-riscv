@@ -1,10 +1,10 @@
 // Directed test for fetch backpressure and a halfword-aligned redirect.
-`timescale 1ns/1ps
+`timescale 1ns / 1ps
 
 module riscv_ifu_wishbone_tb;
    logic clock = 0;
    logic reset = 1;
-   logic hold = 0;
+   logic ifu_ready = 1;
    logic flush = 0;
    logic [31:0] flush_addr = 0;
    wishbone_pkg::bus_rsp_t bus_rsp;
@@ -48,15 +48,14 @@ module riscv_ifu_wishbone_tb;
       bus_rsp = '0;
       repeat (2) @(negedge clock);
       reset = 0;
-      hold = 1;
+      ifu_ready = 0;
       flush = 1;
       flush_addr = 32'h202;
       @(negedge clock);
       flush = 0;
       repeat (10) @(negedge clock);
-      if (ifu_vld || requests != 1)
-         $fatal(1, "fetch did not hold its buffered response");
-      hold = 0;
+      if (ifu_vld || requests != 1) $fatal(1, "fetch did not hold its buffered response");
+      ifu_ready = 1;
       while (!ifu_vld) begin
          @(negedge clock);
          if (bus_fault) $fatal(1, "fetch fault");
@@ -65,6 +64,16 @@ module riscv_ifu_wishbone_tb;
          $fatal(1, "incorrect unaligned instruction: %h at %h", ifu.data, ifu.addr);
       if (requests < 2 || first_addr !== 32'h200 || second_addr !== 32'h204)
          $fatal(1, "fetch did not use aligned Wishbone requests");
+      ifu_ready = 0;
+      repeat (3) begin
+         @(negedge clock);
+         if (!ifu_vld || ifu.addr !== 32'h202 || ifu.data !== 32'h00500293)
+            $fatal(1, "fetch output changed while stalled");
+      end
+      ifu_ready = 1;
+      @(negedge clock);
+      if (!ifu_vld || ifu.addr !== 32'h206 || ifu.data !== 32'h00000001)
+         $fatal(1, "incorrect instruction after cross-word fetch");
       $display("riscv_ifu_wishbone_tb passed");
       $finish;
    end

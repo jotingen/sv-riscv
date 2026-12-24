@@ -15,12 +15,51 @@ the core does not yet raise an architectural access-fault exception or retry.
 Misaligned word loads similarly latch `bus_data_fault` rather than producing
 an architectural misalignment exception.
 
+The frontend uses a halfword fetch buffer and ready/valid decode interface.
+Execution is serialized: one instruction completes and retires before the
+next issues. Register writeback, redirects, and RVFI are emitted at retirement
+on channel 0; the other RVFI channels remain inactive.
+An unsupported instruction stops at the decode/execute boundary and asserts
+`unsupported_instruction` until reset; it is not silently discarded or
+reported as an architectural exception. Incomplete jump, system, fence,
+non-word-load, and store instructions follow this policy.
+
+The RTL is under `src`. `bin\isa_decode.py` generates `src\riscv_decode.sv`
+and `tb\riscv_decode_fn.svh` from `config\instr_dict.yaml`; edit the input or
+generator rather than the generated files.
+
+On Windows, run `.\bin\isa_decode.cmd` from PowerShell or Command Prompt to
+regenerate them. The launcher uses the local `.venv-decode` environment if
+present, otherwise it uses `python` on `PATH` with PyYAML and PyEDA installed.
+The generator resolves its paths relative to its own location.
+
+To recreate the local environment, install
+[micromamba](https://mamba.readthedocs.io/en/latest/installation/micromamba-installation.html)
+and run:
+
+```powershell
+micromamba create -p .\.venv-decode -f .\config\decode-environment.yml
+```
+
+## Multiplier and divider
+
+The default RV32M implementation uses portable SystemVerilog arithmetic.
+Define `RISCV_QUARTUS_LPM` to use Quartus `lpm_mult` and `lpm_divide`
+primitives instead. Simulations using that option need Intel's `220model.v`
+simulation library. Both implementations are combinational; their area and
+timing should be checked for the target FPGA. Quartus synthesis has not yet
+been verified.
+
 ## Verification
 
 `config\riscv.prj` is the Vivado simulator project for the randomized
 testbench. It includes a three-channel RV32IMC RVFI monitor. The directed
 testbenches in `tb` exercise the Wishbone adapter, fetch redirect and
-backpressure, word-load interface, and register shifts.
+backpressure, word-load interface, register shifts, multiply/divide edge cases,
+and in-order retirement with an RVFI monitor.
+The randomized testbench compiles in Questa, but its `randomize()` calls need
+a license with the `svverification` feature; the available Starter license
+does not provide it. Formal proofs have not been set up for this core.
 
 For example, from the repository root with Vivado tools on `PATH`:
 
@@ -38,7 +77,7 @@ firmware and toolchain; they are not standalone CPU tests for this core.
 - The load/store unit implements only aligned `LW`. Other loads, stores,
   misalignment traps and access-fault traps remain to be implemented.
 - `JAL`, `JALR`, exceptions, CSRs, interrupts and fences are incomplete.
-- Register dependencies, branch flushes, precise retirement and general
-  pipeline hazard handling need further work and verification.
+- Register dependencies and branch flushes have directed tests, but precise
+  retirement and general pipeline behavior need further verification.
 - Full RV32IMC compliance, directed instruction coverage, formal proofs and
   successful end-to-end software execution have not been established.

@@ -1,23 +1,28 @@
 // Single-outstanding Wishbone adapter with flush handling and sticky faults.
 module riscv_wishbone_driver (
-    input logic clock,
-    input logic reset,
-    input logic flush,
-    input logic req_vld,
-    input logic req_rnw,
-    input logic [31:0] req_addr,
-    input logic [31:0] req_data,
-    input logic [3:0] req_sel,
-    output logic req_ack,
-    output logic rsp_vld,
-    output logic [31:0] rsp_addr,
-    output logic [31:0] rsp_data,
-    input logic rsp_ack,
-    output logic fault,
-    output wishbone_pkg::bus_req_t bus_req,
-    input wishbone_pkg::bus_rsp_t bus_rsp
+   input logic clock,
+   input logic reset,
+   input logic flush,
+   input logic req_vld,
+   input logic req_rnw,
+   input logic [31:0] req_addr,
+   input logic [31:0] req_data,
+   input logic [3:0] req_sel,
+   output logic req_ack,
+   output logic rsp_vld,
+   output logic [31:0] rsp_addr,
+   output logic [31:0] rsp_data,
+   input logic rsp_ack,
+   output logic fault,
+   output wishbone_pkg::bus_req_t bus_req,
+   input wishbone_pkg::bus_rsp_t bus_rsp
 );
-   typedef enum logic [1:0] {IDLE, BUS, RESPONSE, FAULT} state_t;
+   typedef enum logic [1:0] {
+      IDLE,
+      BUS,
+      RESPONSE,
+      FAULT
+   } state_t;
    state_t state;
    logic accepted;
    logic discarded;
@@ -55,7 +60,8 @@ module riscv_wishbone_driver (
          response_data <= '0;
       end else begin
          case (state)
-            IDLE: if (req_ack) begin
+            IDLE:
+            if (req_ack) begin
                address <= req_addr;
                data <= req_data;
                select_bytes <= req_sel;
@@ -67,8 +73,9 @@ module riscv_wishbone_driver (
             BUS: begin
                if (flush) discarded <= 1'b1;
                if (bus_req.Stb && !bus_rsp.Stall) accepted <= 1'b1;
-               if ((accepted || (bus_req.Stb && !bus_rsp.Stall)) &&
-                   (bus_rsp.Ack || bus_rsp.Err || bus_rsp.Rty)) begin
+               if (  (accepted || (bus_req.Stb && !bus_rsp.Stall))
+                  && (bus_rsp.Ack || bus_rsp.Err || bus_rsp.Rty)
+               ) begin
                   if (bus_rsp.Err || bus_rsp.Rty) begin
                      state <= FAULT;
                   end else if (discarded || flush) begin

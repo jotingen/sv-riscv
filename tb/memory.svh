@@ -27,12 +27,12 @@ class memory;
    function automatic logic [31:0] memory_read(logic [31:0] addr);
       //For now only generate valid instructions
       if (!memory.exists(
-              addr[31:1] + 'd2
-          ) && !memory.exists(
-              addr[31:1] + 'd1
-          ) && !memory.exists(
-              addr[31:1]
-          )) begin
+            addr[31:1] + 'd2
+         ) && !memory.exists(
+            addr[31:1] + 'd1
+         ) && !memory.exists(
+            addr[31:1]
+         )) begin
          if (compressed_0) begin
             while (!inst.randomize());
             memory[addr[31:1]][15:0] = inst.cdata();
@@ -94,8 +94,8 @@ class memory;
    function automatic void memory_write(logic [31:0] addr, logic [31:0] data);
       memory[addr[31:1]+'d1][15:0] = data[31:16];
       memory[addr[31:1]][15:0] = data[15:0];
-      $display("%0t [MEM] Write - Addr:%08x Data:%08x", $time, addr + 'd2,
-               {memory[addr[31:1]+'d1][15:0], memory[addr[31:1]][15:0]});
+      $display("%0t [MEM] Write - Addr:%08x Data:%08x", $time, addr + 'd2, {
+               memory[addr[31:1]+'d1][15:0], memory[addr[31:1]][15:0]});
    endfunction
 
 endclass

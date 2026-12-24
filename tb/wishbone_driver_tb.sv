@@ -1,5 +1,5 @@
 // Directed tests for Wishbone handshakes, flushing, responses, and faults.
-`timescale 1ns/1ps
+`timescale 1ns / 1ps
 module wishbone_driver_tb;
    logic clock = 0;
    logic reset, flush;
@@ -24,10 +24,8 @@ module wishbone_driver_tb;
       #1;
    endtask
 
-   task automatic start_request(
-      input logic rnw, input logic [31:0] addr,
-      input logic [31:0] data, input logic [3:0] sel
-   );
+   task automatic start_request(input logic rnw, input logic [31:0] addr, input logic [31:0] data,
+                                input logic [3:0] sel);
       req_vld = 1;
       req_rnw = rnw;
       req_addr = addr;
@@ -39,8 +37,8 @@ module wishbone_driver_tb;
       req_vld = 0;
       #1;
       check(bus_req.Cyc && bus_req.Stb, "bus request not started");
-      check(bus_req.We == !rnw && bus_req.Adr == addr &&
-            bus_req.Data == data && bus_req.Sel == sel, "incorrect bus request");
+      check(bus_req.We == !rnw && bus_req.Adr == addr && bus_req.Data == data && bus_req.Sel == sel,
+            "incorrect bus request");
    endtask
 
    task automatic reset_driver();
@@ -83,31 +81,33 @@ module wishbone_driver_tb;
       req_sel = 4'b1111;
       repeat (3) begin
          step();
-         check(bus_req === held_req && !req_ack && !rsp_vld,
-               "stalled bus request changed");
+         check(bus_req === held_req && !req_ack && !rsp_vld, "stalled bus request changed");
       end
       req_vld = 0;
       bus_rsp.Stall = 0;
       step();
-      check(bus_req.Cyc && !bus_req.Stb && bus_req.Adr == held_req.Adr &&
-            bus_req.Data == held_req.Data && bus_req.Sel == held_req.Sel &&
-            bus_req.We == held_req.We, "accepted read not held while waiting");
+      check(
+           bus_req.Cyc
+         && !bus_req.Stb
+         && bus_req.Adr == held_req.Adr
+         && bus_req.Data == held_req.Data
+         && bus_req.Sel == held_req.Sel
+         && bus_req.We == held_req.We,
+         "accepted read not held while waiting");
       repeat (2) begin
          step();
-         check(bus_req.Cyc && !bus_req.Stb && !rsp_vld,
-               "delayed read completed early");
+         check(bus_req.Cyc && !bus_req.Stb && !rsp_vld, "delayed read completed early");
       end
       bus_rsp.Data = 32'hcafe1234;
       bus_rsp.Ack = 1;
       step();
       bus_rsp.Ack = 0;
-      check(!bus_req.Cyc && rsp_vld && rsp_addr == 32'h00001234 &&
-            rsp_data == 32'hcafe1234, "incorrect read response");
+      check(!bus_req.Cyc && rsp_vld && rsp_addr == 32'h00001234 && rsp_data == 32'hcafe1234,
+            "incorrect read response");
       bus_rsp.Data = 32'hffffffff;
       repeat (3) begin
          step();
-         check(rsp_vld && rsp_addr == 32'h00001234 &&
-               rsp_data == 32'hcafe1234 && !req_ack,
+         check(rsp_vld && rsp_addr == 32'h00001234 && rsp_data == 32'hcafe1234 && !req_ack,
                "response changed under backpressure");
       end
       rsp_ack = 1;
@@ -121,8 +121,8 @@ module wishbone_driver_tb;
       bus_rsp.Ack = 1;
       step();
       bus_rsp.Ack = 0;
-      check(!bus_req.Cyc && rsp_vld && rsp_addr == 32'h00005678 &&
-            rsp_data == 32'h5678abcd, "zero-latency write ACK lost");
+      check(!bus_req.Cyc && rsp_vld && rsp_addr == 32'h00005678 && rsp_data == 32'h5678abcd,
+            "zero-latency write ACK lost");
       rsp_ack = 1;
       step();
       rsp_ack = 0;
@@ -183,8 +183,7 @@ module wishbone_driver_tb;
       flush = 1;
       repeat (3) begin
          step();
-         check(fault && !req_ack && !rsp_vld && !bus_req.Cyc,
-               "ERR fault was not sticky");
+         check(fault && !req_ack && !rsp_vld && !bus_req.Cyc, "ERR fault was not sticky");
       end
       reset_driver();
 
@@ -202,8 +201,7 @@ module wishbone_driver_tb;
       req_vld = 1;
       repeat (2) begin
          step();
-         check(fault && !req_ack && !rsp_vld && !bus_req.Cyc,
-               "RTY fault was not sticky");
+         check(fault && !req_ack && !rsp_vld && !bus_req.Cyc, "RTY fault was not sticky");
       end
       reset_driver();
       start_request(1, 32'h00000600, 0, 4'b1111);
