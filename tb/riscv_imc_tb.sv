@@ -10,6 +10,7 @@ module riscv_imc_tb;
    riscv_pkg::idu_t idu;
    riscv_pkg::csr_t csr;
    riscv_pkg::trap_t trap;
+   logic mret;
    riscv_pkg::op seen = '0;
    logic [31:0] rs1_data, rs2_data, register_write_data;
    logic register_write_en;
@@ -27,6 +28,7 @@ module riscv_imc_tb;
    logic expect_intr = 0;
    logic allow_bus_fault = 0;
    logic [1:0] response_error = 0;
+   logic mret_seen = 0;
 
    riscv_idu decode (.*);
    riscv_exu execute (.*);
@@ -84,6 +86,11 @@ module riscv_imc_tb;
          end
          if (unsupported_instruction || (bus_fault && !allow_bus_fault))
             $fatal(1, "unexpected execution fault");
+         if (mret) begin
+            if (!rvfi_valid[0] || rvfi[0].insn != 32'h30200073 || trap.valid)
+               $fatal(1, "MRET retirement pulse");
+            mret_seen <= 1;
+         end
          if (monitor_enable && rvfi_errcode !== 0)
             $fatal(1, "RVFI error %h after instruction %0d", rvfi_errcode, retired);
       end
@@ -285,6 +292,9 @@ module riscv_imc_tb;
       run_insn('h0006, 0, 0, pc+2);                  // C.SLLI x0,1
       run_insn('h0005, 0, 0, pc+2);                  // C.ADDI x0,1
       run_insn('h00000073, 0, 0, 0, 11, 0);
+      run_insn('h30200073, 0, 0, csr.mepc);          // MRET to the ECALL
+      if (!mret_seen || !csr.mstatus.MPIE || csr.mstatus.MIE || csr.mstatus.MPP != 3)
+         $fatal(1, "MRET mstatus update");
       run_insn('h00100073, 0, 0, 0, 3, pc);
       run_insn('h9002, 0, 0, 0, 3, pc);             // C.EBREAK
       run_insn('h0000, 0, 0, 0, 2, 0);              // reserved C.ADDI4SPN
@@ -308,7 +318,7 @@ module riscv_imc_tb;
       if (!bus_fault) $fatal(1, "access-fault diagnostic was not sticky");
       run_insn(i(0, 0, 0, 0), 0, 0, pc+4);
       if (&seen !== 1'b1) $fatal(1, "missing RV32IMC operation coverage: %h", ~seen);
-      $display("riscv_imc_tb passed (%0d instructions, all 48 I/M operations plus illegal)", retired);
+      $display("riscv_imc_tb passed (%0d instructions, all 48 I/M operations plus MRET and illegal)", retired);
       $finish;
    end
    initial begin

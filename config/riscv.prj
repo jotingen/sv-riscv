@@ -1,4 +1,5 @@
 sv  riscv ../include/wishbone_pkg.svh
+sv  riscv ../include/riscv_csr_pkg.svh
 sv  riscv ../include/riscv_pkg.svh
 
 sv  riscv ../src/riscv_top.sv

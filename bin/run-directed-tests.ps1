@@ -9,6 +9,7 @@ param(
       'riscv_pipeline_tb',
       'riscv_imc_tb',
       'riscv_idu_tb',
+      'riscv_csr_tb',
       'randomized',
       'randomized_compile'
    )]
@@ -28,7 +29,8 @@ $tests = @(
    'riscv_exu_muldiv_tb',
    'riscv_pipeline_tb',
    'riscv_imc_tb',
-   'riscv_idu_tb'
+   'riscv_idu_tb',
+   'riscv_csr_tb'
 )
 
 if ($QuartusLpm -and $Test -ne 'riscv_exu_muldiv_tb') {

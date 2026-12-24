@@ -7,6 +7,7 @@ module riscv_exu (
    output logic bus_fault,
    input riscv_pkg::csr_t csr,
    output riscv_pkg::trap_t trap,
+   output logic mret,
    input logic idu_vld,
    output logic idu_ready,
    output logic unsupported_instruction,
@@ -45,6 +46,7 @@ module riscv_exu (
    logic [63:0] commit_flush_seq;
    riscv_pkg::rvfi_t commit_rvfi;
    riscv_pkg::trap_t ctl_trap, lsu_trap, commit_trap;
+   logic ctl_mret, commit_mret;
    logic handler_pending;
 
    always_comb begin
@@ -90,6 +92,7 @@ module riscv_exu (
          | idu.op.ECALL
          | idu.op.EBREAK
          | idu.op.FENCE
+         | idu.op.MRET
          | idu.op.ILLEGAL;
       lsu_supported =
            idu.op.LB | idu.op.LBU | idu.op.LH | idu.op.LHU | idu.op.LW
@@ -122,6 +125,7 @@ module riscv_exu (
       rvfi[0].intr = handler_pending;
       trap = commit_trap;
       trap.valid = state == RETIRE && commit_trap.valid;
+      mret = state == RETIRE && commit_mret;
    end
 
    riscv_exu_alu alu (
@@ -155,7 +159,8 @@ module riscv_exu (
       .flush_seq(ctl_flush_seq),
       .rvfi_valid(ctl_rvfi_valid),
       .rvfi(ctl_rvfi),
-      .trap(ctl_trap)
+      .trap(ctl_trap),
+      .mret(ctl_mret)
    );
    riscv_exu_lsu riscv_exu_lsu (
       .clock(clock),
@@ -188,6 +193,7 @@ module riscv_exu (
          commit_flush_seq <= '0;
          commit_rvfi <= '0;
          commit_trap <= '0;
+         commit_mret <= 1'b0;
          handler_pending <= 1'b0;
       end else begin
          case (state)
@@ -195,6 +201,7 @@ module riscv_exu (
             if (idu_vld && idu_ready) begin
                commit_flush <= 1'b0;
                commit_trap <= '0;
+               commit_mret <= 1'b0;
                if (alu_vld && alu_done && alu_rvfi_valid) begin
                   commit_write_en <= alu_write_en;
                   commit_write <= alu_write;
@@ -207,6 +214,7 @@ module riscv_exu (
                   commit_data <= ctl_data;
                   commit_rvfi <= ctl_rvfi;
                   commit_trap <= ctl_trap;
+                  commit_mret <= ctl_mret;
                   commit_flush <= ctl_flush;
                   commit_flush_addr <= ctl_flush_addr;
                   commit_flush_seq <= ctl_flush_seq;
@@ -223,9 +231,9 @@ module riscv_exu (
                commit_rvfi <= lsu_rvfi;
                commit_trap <= lsu_trap;
                commit_flush <= lsu_trap.valid;
-               commit_flush_addr <= {csr.mtvec.base, 2'b00};
+               commit_flush_addr <= {csr.mtvec.BASE, 2'b00};
                commit_flush_seq <= lsu_rvfi.order + 1'b1;
-               if (lsu_trap.valid) commit_rvfi.pc_wdata <= {csr.mtvec.base, 2'b00};
+               if (lsu_trap.valid) commit_rvfi.pc_wdata <= {csr.mtvec.BASE, 2'b00};
                state <= RETIRE;
             end
             RETIRE: begin

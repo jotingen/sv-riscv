@@ -1,7 +1,11 @@
-# External RISC-V opcode definitions and formal verification framework.
+# External RISC-V opcode definitions, CSR database, and formal verification framework.
 [submodule "submodules/riscv-opcodes"]
 	path = submodules/riscv-opcodes
 	url = https://github.com/riscv/riscv-opcodes.git
 [submodule "submodules/riscv-formal"]
 	path = submodules/riscv-formal
 	url = https://github.com/SymbioticEDA/riscv-formal.git
+[submodule "submodules/riscv-unified-db"]
+	path = submodules/riscv-unified-db
+	url = https://github.com/riscv/riscv-unified-db.git
+	shallow = true

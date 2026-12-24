@@ -3,16 +3,7 @@ package riscv_pkg;
 
    parameter REGISTER_PORTS = 3;
 
-   typedef struct packed {
-      logic [31:2] base;
-      logic [1:0]  mode;
-   } csr_mtvec_t;
-   typedef struct packed {
-      csr_mtvec_t mtvec;
-      logic [31:0] mepc;
-      logic [31:0] mcause;
-      logic [31:0] mtval;
-   } csr_t;
+   typedef riscv_csr_pkg::csr_regs_t csr_t;
 
    typedef struct packed {
       logic valid;
@@ -46,6 +37,7 @@ package riscv_pkg;
       logic LHU;
       logic LUI;
       logic LW;
+      logic MRET;
       logic MUL;
       logic MULH;
       logic MULHSU;

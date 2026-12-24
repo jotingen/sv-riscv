@@ -1,0 +1,67 @@
+# CSRs implemented by the core, consumed by bin\generate_csr.py.
+#
+# Standard CSR addresses come from submodules\riscv-opcodes and field layouts come
+# from submodules\riscv-unified-db. This file only states implementation choices:
+#
+#   access: ro | rw   Software writability (default ro). Read-only fields keep their
+#                     reset value unless hand-written RTL updates them.
+#   reset:  value     Reset value (default 0).
+#   mask:   value     Writable bits within a rw field, right-aligned (default all).
+#   legal:  [values]  WARL legal values; illegal writes retain the old field value.
+#
+# Fields omitted from an implemented CSR are read-only zero.
+#
+# Custom CSRs must use an address in a custom range reserved by the privileged
+# specification and must give each field a location, for example:
+#
+# custom:
+#    mdiag:
+#       address: 0xFC0
+#       long_name: Machine Bus Diagnostic
+#       fields:
+#          FETCH_ERR: {location: 0}
+#          DATA_ERR: {location: 1}
+
+csrs:
+   mvendorid: {}
+   marchid: {}
+   mimpid: {}
+   mhartid: {}
+   mconfigptr: {}
+
+   misa:
+      fields:
+         MXL: {reset: 1}
+         C: {reset: 1}
+         I: {reset: 1}
+         M: {reset: 1}
+
+   mstatus:
+      fields:
+         MPP: {reset: 3}
+         MPIE: {access: rw}
+         MIE: {access: rw}
+   mstatush: {}
+
+   mtvec:
+      fields:
+         BASE: {access: rw}
+         MODE: {access: rw, legal: [0, 1]}
+   mie: {}
+   mip: {}
+
+   mscratch:
+      fields:
+         SCRATCH: {access: rw}
+   mepc:
+      fields:
+         PC: {access: rw, mask: 0xFFFFFFFE}
+   mcause:
+      fields:
+         INT: {access: rw}
+         CODE: {access: rw}
+   mtval:
+      fields:
+         VALUE: {access: rw}
+
+custom: {}

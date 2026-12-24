@@ -35,10 +35,13 @@ and reserved compressed/RV64 shift encodings are rejected.
 Illegal instructions, `ECALL`, `EBREAK`/`C.EBREAK`, misaligned data accesses,
 and data access faults retire as synchronous traps, suppressing register
 writeback and redirecting to the base of `mtvec`. Trap retirement records
-`mepc`, `mcause`, and `mtval`. Execution is machine-mode only; `mtvec` resets
-to zero and is not yet software-writable. This is a limited execution
-environment, not a complete privileged trap implementation: CSR instructions,
-`mstatus` trap entry, and `MRET` are not implemented.
+`mepc`, `mcause`, and `mtval`, and stacks `mstatus.MIE` into `MPIE`. Execution
+is machine-mode only (`mstatus.MPP` is fixed at M); `mtvec` resets to zero and
+is not yet software-writable. `MRET` returns to `mepc`, restoring `MIE` from
+`MPIE` and setting `MPIE`. This is a limited execution environment, not a
+complete privileged trap implementation: without CSR instructions, a handler
+cannot read the trap cause or advance `mepc`, so `MRET` re-executes the
+trapping instruction.
 Unknown extensions decode as illegal instructions rather than stalling.
 `unsupported_instruction` remains an internal-consistency diagnostic for a
 decoded operation without an execution path.
@@ -60,6 +63,36 @@ and run:
 micromamba create -p .\.venv-decode -f .\config\decode-environment.yml
 ```
 
+## CSR generation
+
+`bin\generate_csr.py` generates `include\riscv_csr_pkg.svh` (run
+`.\bin\generate_csr.cmd`, which uses the same Python selection as the decoder
+launcher; only PyYAML is required). Its inputs are:
+
+- `submodules\riscv-opcodes` `csrs.csv` and `csrs32.csv`: a `CSR_ADDR_*`
+  constant for every RV32 CSR.
+- `submodules\riscv-unified-db` (shallow, pinned): the RV32 field layout of
+  each implemented CSR, cross-checked against the riscv-opcodes address.
+- `config\csr.yaml`: which CSRs this core implements and, per field, its
+  software access (`ro`/`rw`), reset value, writable-bit mask, and WARL legal
+  values. Unlisted fields are read-only zero.
+
+The package provides a packed struct per implemented CSR, reset and write
+masks, `csr_regs_t`/`CSR_RESET` for the CSR state, `csr_access_legal` for
+implemented/privilege/read-only checks, and `csr_read`/`csr_write` for software
+accesses. Hardware updates such as trap entry remain hand-written in
+`src\riscv_csr.sv`; UDB's behavioral IDL is not translated. Pass `--check` to
+verify the generated file is current.
+
+Non-standard CSRs go in the `custom` section of `config\csr.yaml` with explicit
+field locations. The generator rejects addresses outside the privileged
+specification's custom ranges (for example `0x7C0`-`0x7FF` machine read/write
+and `0xFC0`-`0xFFF` machine read-only), standard names/addresses, and writable
+fields at read-only addresses.
+
+Initialize the submodules after cloning with
+`git submodule update --init --depth 1`.
+
 ## Multiplier and divider
 
 The default RV32M implementation uses portable SystemVerilog arithmetic.
@@ -71,15 +104,16 @@ been verified.
 
 ## Verification
 
-`.\bin\run-directed-tests.ps1 -Test all` runs eight directed Questa testbenches.
+`.\bin\run-directed-tests.ps1 -Test all` runs nine directed Questa testbenches.
 The instruction coverage is split across these suites:
 
 | Testbench | What it checks |
 | --- | --- |
-| `riscv_imc_tb` | All 40 RV32I and 8 RV32M instructions and all 27 integer RV32C forms through decode, execution, and retirement, including divide-by-zero and signed division overflow. Uses the RVFI ISA monitor where supported, with explicit checks for HINTs, fences, and traps. |
+| `riscv_imc_tb` | All 40 RV32I and 8 RV32M instructions and all 27 integer RV32C forms through decode, execution, and retirement, including divide-by-zero and signed division overflow. Uses the RVFI ISA monitor where supported, with explicit checks for HINTs, fences, traps, and `MRET`. |
 | `riscv_idu_tb` | All 49,152 encodings with a compressed instruction prefix, compared against an independent RV32I expansion for legality, register operands, and immediates. |
 | `riscv_pipeline_tb` | Actual Wishbone fetch, mixed-width calls/returns, in-order retirement, `FENCE` after a delayed store, and fetch from the trap vector. |
 | `riscv_exu_lsu_tb` | Load/store widths and byte lanes, sign extension, backpressure, and data traps and recovery. |
+| `riscv_csr_tb` | Generated CSR reset values, access checks, write masks and WARL retention, and `mstatus` updates on trap entry and `MRET`. |
 
 Separate tests cover the Wishbone adapter, fetch backpressure/redirects,
 register shifts, and portable or Intel LPM multiply/divide arithmetic. This
@@ -96,7 +130,8 @@ and forward branches to known instruction boundaries. The seed defaults to
 `1`; pass `-Seed` to vary or replay a run. These simulations are not formal
 proofs.
 
-In VS Code, **Run Task** offers decoder and RVFI monitor generation, all or
+In VS Code, **Run Task** offers decoder, CSR package, and RVFI monitor
+generation, all or
 individual directed tests, the Intel LPM mul/div test, and a separate task
 to run the randomized testbench.
 
@@ -121,9 +156,9 @@ firmware and toolchain; they are not standalone CPU tests for this core.
 
 ## Known gaps
 
-- Zicsr, Zifencei (`FENCE.I`), atomics (A), interrupts, full privileged CSR/trap
-  state, trap returns, privilege transitions, and address translation are absent.
-  These are not part of the current unprivileged RV32IMC target.
+- Zicsr, Zifencei (`FENCE.I`), atomics (A), interrupts, `WFI`, supervisor/user
+  modes and their trap returns, privilege transitions, and address translation
+  are absent. Machine-mode `MRET` is implemented.
 - Instruction fetch bus faults are sticky, not precise architectural exceptions.
 - Full architectural compliance, formal proofs, FPGA synthesis/timing, and
   compiled-software/Linux boot have not been established.

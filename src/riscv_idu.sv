@@ -65,6 +65,7 @@ module riscv_idu (
    logic        dcd_LHU;
    logic        dcd_LUI;
    logic        dcd_LW;
+   logic        dcd_MRET;
    logic        dcd_MUL;
    logic        dcd_MULH;
    logic        dcd_MULHSU;
@@ -189,6 +190,7 @@ module riscv_idu (
       .LHU        (dcd_LHU),
       .LUI        (dcd_LUI),
       .LW         (dcd_LW),
+      .MRET       (dcd_MRET),
       .MUL        (dcd_MUL),
       .MULH       (dcd_MULH),
       .MULHSU     (dcd_MULHSU),
@@ -293,6 +295,7 @@ module riscv_idu (
       idu_next.op.LHU = dcd_LHU;
       idu_next.op.LUI = dcd_LUI | dcd_C_LUI;
       idu_next.op.LW = dcd_LW | dcd_C_LW | dcd_C_LWSP;
+      idu_next.op.MRET = dcd_MRET;
       idu_next.op.MUL = dcd_MUL;
       idu_next.op.MULH = dcd_MULH;
       idu_next.op.MULHSU = dcd_MULHSU;
@@ -606,7 +609,8 @@ module riscv_idu (
          !(  idu_next.op.BEQ | idu_next.op.BNE | idu_next.op.BLT | idu_next.op.BLTU
            | idu_next.op.BGE | idu_next.op.BGEU
            | idu_next.op.SB | idu_next.op.SH | idu_next.op.SW
-           | idu_next.op.ECALL | idu_next.op.EBREAK | idu_next.op.FENCE | idu_next.op.ILLEGAL
+           | idu_next.op.ECALL | idu_next.op.EBREAK | idu_next.op.FENCE | idu_next.op.MRET
+           | idu_next.op.ILLEGAL
           );
       if (!idu_next.rs1_used) idu_next.rs1 = '0;
       if (!idu_next.rs2_used) idu_next.rs2 = '0;

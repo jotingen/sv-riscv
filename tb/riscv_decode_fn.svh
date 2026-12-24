@@ -542,6 +542,16 @@ default: LW = '0;
 endcase
 return LW;
 endfunction
+function automatic logic riscv_decode_mret(
+input logic [31:0] data
+);
+logic MRET;
+casez (data[31:0])
+32'b00110000001000000000000001110011: MRET = '1;
+default: MRET = '0;
+endcase
+return MRET;
+endfunction
 function automatic logic riscv_decode_mul(
 input logic [31:0] data
 );
@@ -986,6 +996,10 @@ function automatic logic [31:0] riscv_decode_lw_mask(
 );
 return 32'h707f;
 endfunction
+function automatic logic [31:0] riscv_decode_mret_mask(
+);
+return 32'hffffffff;
+endfunction
 function automatic logic [31:0] riscv_decode_mul_mask(
 );
 return 32'hfe00707f;
@@ -1286,6 +1300,10 @@ function automatic logic [31:0] riscv_decode_lw_match(
 );
 return 32'h2003;
 endfunction
+function automatic logic [31:0] riscv_decode_mret_match(
+);
+return 32'h30200073;
+endfunction
 function automatic logic [31:0] riscv_decode_mul_match(
 );
 return 32'h2000033;
@@ -1470,6 +1488,7 @@ casez (data[31:0])
 32'b?????????????????101?????0000011: defined = '1;
 32'b?????????????????????????0110111: defined = '1;
 32'b?????????????????010?????0000011: defined = '1;
+32'b00110000001000000000000001110011: defined = '1;
 32'b0000001??????????000?????0110011: defined = '1;
 32'b0000001??????????001?????0110011: defined = '1;
 32'b0000001??????????010?????0110011: defined = '1;

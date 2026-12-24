@@ -20,6 +20,23 @@
          "problemMatcher": []
       },
       {
+         "label": "Generate CSR package",
+         "type": "process",
+         "command": "powershell.exe",
+         "args": [
+            "-NoProfile",
+            "-Command",
+            "& $env:RISCV_CSR_GENERATOR; exit $LASTEXITCODE"
+         ],
+         "options": {
+            "cwd": "${workspaceFolder}",
+            "env": {
+               "RISCV_CSR_GENERATOR": "${workspaceFolder}\\bin\\generate_csr.cmd"
+            }
+         },
+         "problemMatcher": []
+      },
+      {
          "label": "Generate RVFI monitor",
          "type": "process",
          "command": "python",
@@ -115,7 +132,8 @@
             "riscv_exu_muldiv_tb",
             "riscv_pipeline_tb",
             "riscv_imc_tb",
-            "riscv_idu_tb"
+            "riscv_idu_tb",
+            "riscv_csr_tb"
          ]
       }
    ]

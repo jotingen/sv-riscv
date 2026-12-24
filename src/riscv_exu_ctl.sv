@@ -1,4 +1,4 @@
-// Branches, jumps, serialized fences, and synchronous instruction exceptions.
+// Branches, jumps, serialized fences, trap return, and synchronous instruction exceptions.
 module riscv_exu_ctl (
    input logic clock,
    input logic reset,
@@ -16,7 +16,8 @@ module riscv_exu_ctl (
    output logic [63:0] flush_seq,
    output logic rvfi_valid,
    output riscv_pkg::rvfi_t rvfi,
-   output riscv_pkg::trap_t trap
+   output riscv_pkg::trap_t trap,
+   output logic mret
 );
    logic branch_taken;
    logic [31:0] target;
@@ -40,6 +41,12 @@ module riscv_exu_ctl (
       flush = done && (branch_taken || idu.op.JAL || idu.op.JALR);
       flush_addr = target;
       flush_seq = idu.seq + 1'b1;
+      // Machine mode is the only privilege level, so MRET is always legal.
+      mret = done && idu.op.MRET;
+      if (mret) begin
+         flush = 1'b1;
+         flush_addr = csr.mepc;
+      end
       trap = '0;
       if (done && (idu.op.ECALL || idu.op.EBREAK || idu.op.ILLEGAL)) begin
          trap.valid = 1'b1;
@@ -55,7 +62,7 @@ module riscv_exu_ctl (
          end
          flush = 1'b1;
          // All synchronous exceptions use BASE, including when mtvec is vectored.
-         flush_addr = {csr.mtvec.base, 2'b00};
+         flush_addr = {csr.mtvec.BASE, 2'b00};
       end
 
       rvfi = '0;
