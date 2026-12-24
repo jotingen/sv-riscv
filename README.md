@@ -26,7 +26,7 @@ non-word-load, and store instructions follow this policy.
 
 The RTL is under `src`. `bin\isa_decode.py` generates `src\riscv_decode.sv`
 and `tb\riscv_decode_fn.svh` from `config\instr_dict.yaml`; edit the input or
-generator rather than the generated files.
+generator rather than the generated files. Its PLA helper is in `lib\PLA.py`.
 
 On Windows, run `.\bin\isa_decode.cmd` from PowerShell or Command Prompt to
 regenerate them. The launcher uses the local `.venv-decode` environment if
@@ -61,12 +61,25 @@ The randomized testbench compiles in Questa, but its `randomize()` calls need
 a license with the `svverification` feature; the available Starter license
 does not provide it. Formal proofs have not been set up for this core.
 
-For example, from the repository root with Vivado tools on `PATH`:
+In VS Code, **Run Task** offers decoder and RVFI monitor generation, all or
+individual directed tests, the Intel LPM mul/div test, and compilation of the
+randomized testbench. The randomized task compiles only; it does not run the
+test or perform a formal proof.
+
+The simulation tasks require Questa on Windows. The runner uses `vlog.exe` on
+`PATH`, or searches `C:\altera`; set `QUESTA_HOME` to select an installation
+explicitly. It reads `SALT_LICENSE_SERVER` from the process or user environment.
+For the Intel LPM test, `220model.v` is found under the Questa installation;
+set `INTEL_LPM_MODEL` to its full path if it is elsewhere. Simulation output
+and logs are saved in an ignored `sim\questa-*` directory for each run.
+
+From PowerShell at the repository root, the equivalent commands include:
 
 ```powershell
-xvlog --sv --work riscv include\wishbone_pkg.svh src\riscv_wishbone_driver.sv tb\wishbone_driver_tb.sv
-xelab riscv.wishbone_driver_tb -snapshot wishbone_driver_tb
-xsim wishbone_driver_tb -runall
+.\bin\run-directed-tests.ps1 -Test all
+.\bin\run-directed-tests.ps1 -Test riscv_exu_muldiv_tb -QuartusLpm
+.\bin\run-directed-tests.ps1 -Test randomized_compile
+python .\bin\generate_rvfi_monitor.py
 ```
 
 The DE10-Nano regressions depend on its complete board system, peripherals,

@@ -3,15 +3,17 @@
 import ast
 import copy
 import re
+import sys
 from pathlib import Path
 
 import yaml as yaml
 
 from pyeda.inter import *
 
+root = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(root / "lib"))
 import PLA
 
-root = Path(__file__).resolve().parent.parent
 with (root / "config" / "instr_dict.yaml").open(encoding="utf-8") as isa_file:
     isa = yaml.safe_load(isa_file)
 

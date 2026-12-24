@@ -1,84 +1,119 @@
-// Vivado tasks for generating the RVFI monitor, building, and simulating the core.
+// Decoder generation and Questa verification tasks.
 {
-	"version": "2.0.0",
-	"tasks": [
-		{
-			"label": "Setup",
-			"type": "process",
-			"options": {
-				"cwd": "${workspaceFolder}"
-			},
-			"command": "C:\\Xilinx\\Vivado\\2022.2\\settings64.bat",
-			"presentation": {
-				"reveal": "never",
-			}
-		},
-		{
-			"label": "Rvfi Monitor",
-			"type": "shell",
-			"options": {
-				"cwd": "${workspaceFolder}\\submodules\\riscv-formal\\monitor"
-			},
-			"command": "python generate.py -i rv32imc -c 3 -a -p riscv_rvfimon > ..\\..\\..\\tb\\riscv_rvfimon.v",
-			"group": "build",
-			"presentation": {
-				"reveal": "always",
-			}
-		},
-		{
-			"label": "Compile",
-			"type": "shell",
-			"dependsOn": "Setup",
-			"options": {
-				"cwd": "${workspaceFolder}\\sim"
-			},
-			"command": "C:\\Xilinx\\Vivado\\2022.2\\bin\\xvlog.bat",
-			"args": [
-				"--prj",
-				"../config/riscv.prj"
-			],
-			"presentation": {
-				"reveal": "always",
-			}
-		},
-		{
-			"label": "Build",
-			"type": "shell",
-			"dependsOn": ["Rvfi Monitor", "Compile"],
-			"options": {
-				"cwd": "${workspaceFolder}\\sim"
-			},
-			"command": "C:\\Xilinx\\Vivado\\2022.2\\bin\\xelab.bat -debug typical -snapshot riscv riscv.tb",
-			"group": "build",
-			"presentation": {
-				"reveal": "always",
-			}
-		},
-		{
-			"label": "Sim Only",
-			"type": "shell",
-			"dependsOn": "Build",
-			"options": {
-				"cwd": "${workspaceFolder}\\sim"
-			},
-			"command": "C:\\Xilinx\\Vivado\\2022.2\\bin\\xsim.bat riscv --tclbatch xsim_cfg.tcl",
-			"group": "test",
-			"presentation": {
-				"reveal": "always",
-			}
-		},
-		{
-			"label": "Sim With Wave",
-			"type": "shell",
-			"dependsOn": "Sim Only",
-			"options": {
-				"cwd": "${workspaceFolder}\\sim"
-			},
-			"command": "C:\\Xilinx\\Vivado\\2022.2\\bin\\xsim.bat --nolog --gui riscv.wdb",
-			"group": "test",
-			"presentation": {
-				"reveal": "never",
-			}
-		},
-	]
+   "version": "2.0.0",
+   "tasks": [
+      {
+         "label": "Generate instruction decoder",
+         "type": "process",
+         "command": "powershell.exe",
+         "args": [
+            "-NoProfile",
+            "-Command",
+            "& $env:RISCV_DECODER; exit $LASTEXITCODE"
+         ],
+         "options": {
+            "cwd": "${workspaceFolder}",
+            "env": {
+               "RISCV_DECODER": "${workspaceFolder}\\bin\\isa_decode.cmd"
+            }
+         },
+         "problemMatcher": []
+      },
+      {
+         "label": "Generate RVFI monitor",
+         "type": "process",
+         "command": "python",
+         "args": ["${workspaceFolder}\\bin\\generate_rvfi_monitor.py"],
+         "options": {
+            "cwd": "${workspaceFolder}"
+         },
+         "problemMatcher": []
+      },
+      {
+         "label": "Run all directed tests",
+         "type": "process",
+         "command": "powershell.exe",
+         "args": [
+            "-NoProfile",
+            "-File",
+            "${workspaceFolder}\\bin\\run-directed-tests.ps1",
+            "-Test",
+            "all"
+         ],
+         "options": {
+            "cwd": "${workspaceFolder}"
+         },
+         "group": {
+            "kind": "test",
+            "isDefault": true
+         },
+         "problemMatcher": []
+      },
+      {
+         "label": "Run selected directed test",
+         "type": "process",
+         "command": "powershell.exe",
+         "args": [
+            "-NoProfile",
+            "-File",
+            "${workspaceFolder}\\bin\\run-directed-tests.ps1",
+            "-Test",
+            "${input:directedTest}"
+         ],
+         "options": {
+            "cwd": "${workspaceFolder}"
+         },
+         "group": "test",
+         "problemMatcher": []
+      },
+      {
+         "label": "Run Intel LPM mul/div test",
+         "type": "process",
+         "command": "powershell.exe",
+         "args": [
+            "-NoProfile",
+            "-File",
+            "${workspaceFolder}\\bin\\run-directed-tests.ps1",
+            "-Test",
+            "riscv_exu_muldiv_tb",
+            "-QuartusLpm"
+         ],
+         "options": {
+            "cwd": "${workspaceFolder}"
+         },
+         "group": "test",
+         "problemMatcher": []
+      },
+      {
+         "label": "Compile randomized testbench",
+         "type": "process",
+         "command": "powershell.exe",
+         "args": [
+            "-NoProfile",
+            "-File",
+            "${workspaceFolder}\\bin\\run-directed-tests.ps1",
+            "-Test",
+            "randomized_compile"
+         ],
+         "options": {
+            "cwd": "${workspaceFolder}"
+         },
+         "problemMatcher": []
+      }
+   ],
+   "inputs": [
+      {
+         "id": "directedTest",
+         "type": "pickString",
+         "description": "Choose a directed testbench",
+         "options": [
+            "wishbone_driver_tb",
+            "riscv_alu_shift_tb",
+            "riscv_exu_lsu_tb",
+            "riscv_ifu_wishbone_tb",
+            "riscv_exu_muldiv_tb",
+            "riscv_pipeline_tb"
+         ]
+      }
+   ]
 }
