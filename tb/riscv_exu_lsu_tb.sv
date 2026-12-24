@@ -1,7 +1,7 @@
 // Directed tests for Wishbone word loads, retirement data, and faults.
 `timescale 1ns/1ps
 
-module riscv_wishbone_lsu_tb;
+module riscv_exu_lsu_tb;
    logic clock = 0;
    logic reset = 1;
    wishbone_pkg::bus_rsp_t bus_rsp;
@@ -15,7 +15,7 @@ module riscv_wishbone_lsu_tb;
    logic busy, done, rvfi_valid;
    riscv_pkg::rvfi_t rvfi;
 
-   riscv_wishbone_lsu dut (.*);
+   riscv_exu_lsu dut (.*);
    always #5 clock = ~clock;
 
    task automatic step();
@@ -107,7 +107,7 @@ module riscv_wishbone_lsu_tb;
       bus_rsp.Err = 0;
       check(bus_fault && busy && !rvfi_valid && !register_write_en,
             "bus error was not reported");
-      $display("riscv_wishbone_lsu_tb passed");
+      $display("riscv_exu_lsu_tb passed");
       $finish;
    end
 endmodule

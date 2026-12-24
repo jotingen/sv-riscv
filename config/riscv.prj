@@ -10,7 +10,7 @@ sv  riscv ../src/riscv_decode.sv
 sv  riscv ../src/riscv_exu.sv
 sv  riscv ../src/riscv_exu_alu.sv
 sv  riscv ../src/riscv_exu_ctl.sv
-sv  riscv ../src/riscv_wishbone_lsu.sv
+sv  riscv ../src/riscv_exu_lsu.sv
 sv  riscv ../src/riscv_wishbone_driver.sv
 
 sv  riscv ../asserts/riscv_idu_assert.sv

@@ -174,7 +174,7 @@ module riscv_exu (
        .rvfi      (rvfi[1])
    );
 
-   riscv_wishbone_lsu riscv_exu_lsu (
+   riscv_exu_lsu riscv_exu_lsu (
        .clock(clock),
        .reset(reset),
 

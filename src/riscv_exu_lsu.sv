@@ -1,5 +1,5 @@
 // Wishbone load/store unit; currently implements aligned word loads only.
-module riscv_wishbone_lsu (
+module riscv_exu_lsu (
     input logic clock,
     input logic reset,
     input wishbone_pkg::bus_rsp_t bus_rsp,
