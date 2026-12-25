@@ -106,7 +106,7 @@ module riscv_wishbone_driver #(
       event_next = riscv_pkg::ras_merge(dropped, spurious);
       // An illegal FSM state may have lost an in-flight transaction: critical and
       // not containable. The driver recovers to IDLE.
-      if (!(state inside {IDLE, BUS, RESPONSE})) begin
+      if (!(state == IDLE || state == BUS || state == RESPONSE)) begin
          event_next = '0;
          event_next.valid = 1'b1;
          event_next.lost = spurious.valid || dropped.valid;

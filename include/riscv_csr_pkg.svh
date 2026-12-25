@@ -873,7 +873,7 @@ package riscv_csr_pkg;
          CSR_ADDR_MTVEC: begin
             next.mtvec = (regs.mtvec & ~CSR_MTVEC_WMASK)
                | (value & CSR_MTVEC_WMASK);
-            if (!(next.mtvec.MODE inside {0, 1}))
+            if (!(next.mtvec.MODE == 0 || next.mtvec.MODE == 1))
                next.mtvec.MODE = regs.mtvec.MODE;
          end
          CSR_ADDR_MIE: begin
