@@ -1,7 +1,7 @@
-# CSRs implemented by the core, consumed by bin\generate_csr.py.
+# CSRs implemented by the core, consumed by util\generate_csr.py.
 #
-# Standard CSR addresses come from submodules\riscv-opcodes and field layouts come
-# from submodules\riscv-unified-db. This file only states implementation choices:
+# Standard CSR addresses come from vendor\riscv-opcodes and field layouts come
+# from vendor\riscv-unified-db. This file only states implementation choices:
 #
 #   access: ro | rw   Software writability (default ro). Read-only fields keep their
 #                     reset value unless hand-written RTL updates them.

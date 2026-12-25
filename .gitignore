@@ -1,6 +1,7 @@
 # Ignore generated simulation results and Python bytecode.
-sim/*
-!sim/xsim_cfg.tcl
-!sim/riscv.wcfg
+dv/sim/*
+!dv/sim/riscv.prj
+!dv/sim/xsim_cfg.tcl
+!dv/sim/riscv.wcfg
 __pycache__
 .venv-decode/

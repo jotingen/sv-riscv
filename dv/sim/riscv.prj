@@ -1,0 +1,24 @@
+sv  riscv ../../rtl/wishbone_pkg.svh
+sv  riscv ../../rtl/riscv_csr_pkg.svh
+sv  riscv ../../rtl/riscv_pkg.svh
+
+sv  riscv ../../rtl/riscv_top.sv
+sv  riscv ../../rtl/riscv_csr.sv
+sv  riscv ../../rtl/riscv_reg.sv
+sv  riscv ../../rtl/riscv_ifu.sv
+sv  riscv ../../rtl/riscv_idu.sv
+sv  riscv ../../rtl/riscv_decode.sv
+sv  riscv ../../rtl/riscv_exu.sv
+sv  riscv ../../rtl/riscv_exu_alu.sv
+sv  riscv ../../rtl/riscv_exu_muldiv.sv
+sv  riscv ../../rtl/riscv_exu_ctl.sv
+sv  riscv ../../rtl/riscv_exu_lsu.sv
+sv  riscv ../../rtl/riscv_wishbone_driver.sv
+sv  riscv ../../rtl/riscv_clint.sv
+sv  riscv ../../rtl/riscv_reri.sv
+
+sv  riscv ../asserts/riscv_assert.sv
+sv  riscv ../tb/riscv_rvfimon.v
+sv  riscv ../asserts/riscv_rvfimon_assert.sv
+sv  riscv ../tb/riscv_event_checker.sv
+sv  riscv ../tb/tb.sv

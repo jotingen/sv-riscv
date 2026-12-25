@@ -5,11 +5,11 @@ param(
 )
 
 # Builds riscv-tests p-environment programs with a bare-metal RISC-V GCC, linked at the
-# core reset vector, and runs each in Questa with tb\riscv_tests_tb.sv.
+# core reset vector, and runs each in Questa with dv\tb\riscv_tests_tb.sv.
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$testsRoot = Join-Path $root 'submodules\riscv-tests'
+$testsRoot = Join-Path $root 'vendor\riscv-tests'
 
 # Tests that need features this machine-mode-only core does not implement.
 $skip = @{
@@ -21,7 +21,7 @@ $skip = @{
 }
 
 if (-not (Test-Path (Join-Path $testsRoot 'env\p\riscv_test.h'))) {
-   throw 'riscv-tests is missing; run: git submodule update --init --depth 1 --recursive submodules/riscv-tests'
+   throw 'riscv-tests is missing; run: git submodule update --init --depth 1 --recursive vendor/riscv-tests'
 }
 if (-not $Gcc) {
    foreach ($name in @('riscv-none-elf-gcc', 'riscv64-unknown-elf-gcc', 'riscv32-unknown-elf-gcc')) {
@@ -66,7 +66,7 @@ if (-not $env:SALT_LICENSE_SERVER) {
    $env:SALT_LICENSE_SERVER = [Environment]::GetEnvironmentVariable('SALT_LICENSE_SERVER', 'User')
 }
 
-$workDir = Join-Path $root 'sim\riscv-tests'
+$workDir = Join-Path $root 'dv\sim\riscv-tests'
 $buildDir = Join-Path $workDir 'build'
 New-Item -ItemType Directory -Force -Path $buildDir | Out-Null
 
@@ -132,16 +132,16 @@ if ($programs.Count -eq 0) {
 }
 
 $sources = @()
-foreach ($line in Get-Content (Join-Path $root 'config\riscv.prj')) {
+foreach ($line in Get-Content (Join-Path $root 'dv\sim\riscv.prj')) {
    if ($line -match '^\s*sv\s+\S+\s+(\S+)\s*$') {
       $relative = $Matches[1] -replace '/', '\'
-      if ($relative -match '^\.\.\\(include|src|asserts)\\') {
-         $sources += [System.IO.Path]::GetFullPath((Join-Path (Join-Path $root 'config') $relative))
+      if ($relative -match '^\.\.\\\.\.\\rtl\\' -or $relative -eq '..\asserts\riscv_assert.sv') {
+         $sources += [System.IO.Path]::GetFullPath((Join-Path (Join-Path $root 'dv\sim') $relative))
       }
    }
 }
-$sources += Join-Path $root 'tb\riscv_event_checker.sv'
-$sources += Join-Path $root 'tb\riscv_tests_tb.sv'
+$sources += Join-Path $root 'dv\tb\riscv_event_checker.sv'
+$sources += Join-Path $root 'dv\tb\riscv_tests_tb.sv'
 
 Push-Location $workDir
 try {

@@ -6,8 +6,31 @@ Zifencei, plus `MRET` and `WFI`, machine interrupts, and a CLINT. Supervisor/use
 modes, the Sv32 MMU, and system integration remain unfinished.
 The active design has separate
 instruction and data Wishbone ports in `riscv_top`, using `bus_req_t` and
-`bus_rsp_t` from `include\wishbone_pkg.svh`. Their field widths and ordering
+`bus_rsp_t` from `rtl\wishbone_pkg.svh`. Their field widths and ordering
 match the DE10-Nano project's 32-bit Wishbone package.
+
+## Repository layout
+
+The repository follows the lowRISC Ibex layout for an IP core:
+
+- `rtl\`: synthesizable RTL and its packages (`riscv_pkg.svh`,
+  `riscv_csr_pkg.svh`, `wishbone_pkg.svh`), including the generated
+  `riscv_decode.sv` and `riscv_csr_pkg.svh`.
+- `dv\`: verification. `dv\tb\` holds the testbenches, their `.svh` helpers,
+  and the generated RVFI monitor; `dv\asserts\` holds bound assertion modules;
+  `dv\sim\` holds the simulator project (`riscv.prj`), XSim configuration, and
+  ignored simulation output.
+- `data\`: specification inputs for the generators (`csr.yaml`,
+  `instr_dict.yaml`).
+- `util\`: generators, their launchers and Python environment, and test runners.
+- `vendor\`: git submodules (`riscv-opcodes`, `riscv-unified-db`,
+  `riscv-formal`, `riscv-tests`).
+
+The VS Code SystemVerilog formatter settings expect
+[Verible](https://github.com/chipsalliance/verible/releases); install a release
+and put `verible-verilog-format` on `PATH`.
+
+## Wishbone interface
 
 The adapters allow one outstanding request per port. Addresses are byte
 addresses; bus beats are word-aligned, with little-endian byte selects and
@@ -68,7 +91,7 @@ external > software > timer; vectored `mtvec` jumps to `base + 4*cause`.
 regardless of `mstatus.MIE`. There is no PLIC: `irq_external` is a raw
 level-sensitive input.
 
-`src\riscv_clint.sv` is a Wishbone CLINT with the SiFive/OpenSBI layout:
+`rtl\riscv_clint.sv` is a Wishbone CLINT with the SiFive/OpenSBI layout:
 `msip` at offset `0x0000`, `mtimecmp` at `0x4000`, and `mtime` at `0xBFF8`
 (64-bit registers as two words). `mtime` advances on its `tick` input. It
 drives `mtime`, `irq_software`, and `irq_timer` for the core; unmapped
@@ -78,7 +101,7 @@ Unknown extensions decode as illegal instructions rather than stalling.
 ## Hardware error reporting (RERI)
 
 Every detected hardware error is reported on the `ras_error` output of
-`riscv_top` (at most one event per cycle) for `src\riscv_reri.sv`, a RISC-V
+`riscv_top` (at most one event per cycle) for `rtl\riscv_reri.sv`, a RISC-V
 [RERI v1.0](https://github.com/riscv-non-isa/riscv-ras-eri) error bank with
 one error record on a 4 KiB Wishbone page. Errors that an instruction consumes
 also raise a precise trap, so software sees both the exception and a record
@@ -159,11 +182,11 @@ first. Recommended conventions, used by the DE10-Nano SoC:
 See the DE10-Nano [README](https://github.com/jotingen/RISCV-DE10-Nano#error-handling-and-interrupts)
 for a complete example with a CLINT, PLIC, and hart and SoC banks.
 
-The RTL is under `src`. `bin\isa_decode.py` generates `src\riscv_decode.sv`
-and `tb\riscv_decode_fn.svh` from `config\instr_dict.yaml`; edit the input or
-generator rather than the generated files. Its PLA helper is in `lib\PLA.py`.
+The RTL is under `rtl`. `util\isa_decode.py` generates `rtl\riscv_decode.sv`
+and `dv\tb\riscv_decode_fn.svh` from `data\instr_dict.yaml`; edit the input or
+generator rather than the generated files. Its PLA helper is `util\PLA.py`.
 
-On Windows, run `.\bin\isa_decode.cmd` from PowerShell or Command Prompt to
+On Windows, run `.\util\isa_decode.cmd` from PowerShell or Command Prompt to
 regenerate them. The launcher uses the local `.venv-decode` environment if
 present, otherwise it uses `python` on `PATH` with PyYAML and PyEDA installed.
 The generator resolves its paths relative to its own location.
@@ -173,20 +196,20 @@ To recreate the local environment, install
 and run:
 
 ```powershell
-micromamba create -p .\.venv-decode -f .\config\decode-environment.yml
+micromamba create -p .\.venv-decode -f .\util\decode-environment.yml
 ```
 
 ## CSR generation
 
-`bin\generate_csr.py` generates `include\riscv_csr_pkg.svh` (run
-`.\bin\generate_csr.cmd`, which uses the same Python selection as the decoder
+`util\generate_csr.py` generates `rtl\riscv_csr_pkg.svh` (run
+`.\util\generate_csr.cmd`, which uses the same Python selection as the decoder
 launcher; only PyYAML is required). Its inputs are:
 
-- `submodules\riscv-opcodes` `csrs.csv` and `csrs32.csv`: a `CSR_ADDR_*`
+- `vendor\riscv-opcodes` `csrs.csv` and `csrs32.csv`: a `CSR_ADDR_*`
   constant for every RV32 CSR.
-- `submodules\riscv-unified-db` (shallow, pinned): the RV32 field layout of
+- `vendor\riscv-unified-db` (shallow, pinned): the RV32 field layout of
   each implemented CSR, cross-checked against the riscv-opcodes address.
-- `config\csr.yaml`: which CSRs this core implements and, per field, its
+- `data\csr.yaml`: which CSRs this core implements and, per field, its
   software access (`ro`/`rw`), reset value, writable-bit mask, and WARL legal
   values. Unlisted fields are read-only zero.
 
@@ -194,10 +217,10 @@ The package provides a packed struct per implemented CSR, reset and write
 masks, `csr_regs_t`/`CSR_RESET` for the CSR state, `csr_access_legal` for
 implemented/privilege/read-only checks, and `csr_read`/`csr_write` for software
 accesses. Hardware updates such as trap entry remain hand-written in
-`src\riscv_csr.sv`; UDB's behavioral IDL is not translated. Pass `--check` to
+`rtl\riscv_csr.sv`; UDB's behavioral IDL is not translated. Pass `--check` to
 verify the generated file is current.
 
-Non-standard CSRs go in the `custom` section of `config\csr.yaml` with explicit
+Non-standard CSRs go in the `custom` section of `data\csr.yaml` with explicit
 field locations. The generator rejects addresses outside the privileged
 specification's custom ranges (for example `0x7C0`-`0x7FF` machine read/write
 and `0xFC0`-`0xFFF` machine read-only), standard names/addresses, and writable
@@ -208,7 +231,7 @@ Initialize the submodules after cloning with
 
 ## Multiplier and divider
 
-`src\riscv_exu_muldiv.sv` is a multi-cycle unit with a `start`/`busy`/`done`
+`rtl\riscv_exu_muldiv.sv` is a multi-cycle unit with a `start`/`busy`/`done`
 handshake, written in portable SystemVerilog. The EXU starts it on issue, waits
 in its `WAIT` state (shared with the LSU) until `done`, and retires the
 instruction once. A multiply registers its sign-extended 33-bit operands, then
@@ -224,7 +247,7 @@ never cancelled except by reset.
 
 ## Verification
 
-`.\bin\run-directed-tests.ps1 -Test all` runs eleven directed Questa testbenches.
+`.\util\run-directed-tests.ps1 -Test all` runs eleven directed Questa testbenches.
 The instruction coverage is split across these suites:
 
 | Testbench | What it checks |
@@ -242,7 +265,7 @@ Separate tests cover the Wishbone adapter (including timeout, multiple terminati
 is simulation coverage, not ISA certification.
 The RVFI generator isolates signed DIV/REM expressions from unsigned ternary
 context in the pinned upstream model so simulation uses signed arithmetic.
-`config\riscv.prj` is the Vivado simulator project for the randomized
+`dv\sim\riscv.prj` is the Vivado simulator project for the randomized
 testbench, which includes a three-channel RV32IMC RVFI monitor. The
 randomized testbench uses `$urandom_range` for weighted instruction choices
 and Wishbone timing, and `$urandom` for operand bits and load data. It runs
@@ -262,18 +285,18 @@ The simulation tasks require Questa on Windows. The runner uses `vlog.exe` on
 `PATH`, or searches `C:\altera`; set `QUESTA_HOME` to select an installation
 explicitly. It reads `SALT_LICENSE_SERVER` from the process or user environment.
 Simulation output
-and logs are saved in an ignored `sim\questa-*` directory for each run.
+and logs are saved in an ignored `dv\sim\questa-*` directory for each run.
 
 Assertions catch only coding errors and protocol violations that are assumed
-never to happen. `asserts\riscv_assert.sv` is bound into `riscv_top` by
+never to happen. `dv\asserts\riscv_assert.sv` is bound into `riscv_top` by
 `tb`, `riscv_pipeline_tb` and `riscv_tests_tb`. It checks for unknown
-clock, reset, fetch data and decode output. `tb\asserts\riscv_rvfimon_assert.sv`
+clock, reset, fetch data and decode output. `dv\asserts\riscv_rvfimon_assert.sv`
 is bound in `riscv_imc_tb` and flags RVFI ISA mismatches on retirements that
 did not trap. Conditions the core handles with a trap or a RERI record never
 stop simulation; these include bus errors, timeouts, bad terminations and
 hardware-error traps.
 
-Instead, `tb\riscv_event_checker.sv` scoreboards those events. Each test
+Instead, `dv\tb\riscv_event_checker.sv` scoreboards those events. Each test
 registers the traps, interrupts and RERI records it expects. At the end of the
 test, `check` fails if an event was unexpected, did not match (cause, `mepc`,
 `mtval`, RERI type and address), or never occurred. A watchdog reports a hang
@@ -283,27 +306,27 @@ riscv-tests programs trap on purpose.
 From PowerShell at the repository root, the equivalent commands include:
 
 ```powershell
-.\bin\run-directed-tests.ps1 -Test all
-.\bin\run-directed-tests.ps1 -Test riscv_exu_muldiv_tb
-.\bin\run-directed-tests.ps1 -Test randomized -Seed 1
-python .\bin\generate_rvfi_monitor.py
+.\util\run-directed-tests.ps1 -Test all
+.\util\run-directed-tests.ps1 -Test riscv_exu_muldiv_tb
+.\util\run-directed-tests.ps1 -Test randomized -Seed 1
+python .\util\generate_rvfi_monitor.py
 ```
 
 ### riscv-tests
 
-`.\bin\run-riscv-tests.ps1` builds the official
+`.\util\run-riscv-tests.ps1` builds the official
 [riscv-tests](https://github.com/riscv-software-src/riscv-tests) `p`-environment
-programs from `submodules\riscv-tests` and runs each one on `riscv_top` in
-`tb\riscv_tests_tb.sv`, which provides a shared 256 KiB memory and ends on a
+programs from `vendor\riscv-tests` and runs each one on `riscv_top` in
+`dv\tb\riscv_tests_tb.sv`, which provides a shared 256 KiB memory and ends on a
 `tohost` write. It needs a RISC-V GCC (`riscv-none-elf-gcc` or
 `riscv64-unknown-elf-gcc`) on `PATH`, in `RISCV_GCC`, or passed with `-Gcc`.
 Programs are linked at `RESET_PC`; a test whose entry is further aligned is
 reached through a `JAL` the harness places at `RESET_PC`. Build output and logs
-are in `sim\riscv-tests`.
+are in `dv\sim\riscv-tests`.
 
 `powershell
-.\bin\run-riscv-tests.ps1 -Gcc C:\path\to\riscv-none-elf-gcc.exe
-.\bin\run-riscv-tests.ps1 -Suite rv32ua -Test lrsc
+.\util\run-riscv-tests.ps1 -Gcc C:\path\to\riscv-none-elf-gcc.exe
+.\util\run-riscv-tests.ps1 -Suite rv32ua -Test lrsc
 `
 
 The default suites are `rv32ui`, `rv32um`, `rv32ua`, `rv32uc`, and `rv32mi`.

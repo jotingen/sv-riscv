@@ -79,16 +79,16 @@ if (-not $env:SALT_LICENSE_SERVER) {
 
 $randomized = $Test -in @('randomized', 'randomized_compile')
 $sources = @()
-foreach ($line in Get-Content (Join-Path $root 'config\riscv.prj')) {
+foreach ($line in Get-Content (Join-Path $root 'dv\sim\riscv.prj')) {
    if ($line -match '^\s*sv\s+\S+\s+(\S+)\s*$') {
       $relative = $Matches[1] -replace '/', '\'
-      if ($randomized -or $relative -match '^\.\.\\(include|src|asserts|tb\\asserts)\\') {
-         $sources += [System.IO.Path]::GetFullPath((Join-Path (Join-Path $root 'config') $relative))
+      if ($randomized -or $relative -match '^\.\.\\(\.\.\\rtl|asserts)\\') {
+         $sources += [System.IO.Path]::GetFullPath((Join-Path (Join-Path $root 'dv\sim') $relative))
       }
    }
 }
 if ($sources.Count -eq 0) {
-   throw 'No source files found in config\riscv.prj.'
+   throw 'No source files found in dv\sim\riscv.prj.'
 }
 
 if ($randomized) {
@@ -97,16 +97,16 @@ if ($randomized) {
    if ($Test -ne 'all') {
       $tests = @($Test)
    }
-   $sources += Join-Path $root 'tb\riscv_rvfimon.v'
-   $sources += Join-Path $root 'tb\riscv_event_checker.sv'
+   $sources += Join-Path $root 'dv\tb\riscv_rvfimon.v'
+   $sources += Join-Path $root 'dv\tb\riscv_event_checker.sv'
    foreach ($name in $tests) {
-      $sources += Join-Path $root "tb\$name.sv"
+      $sources += Join-Path $root "dv\tb\$name.sv"
    }
 }
 
-$compileArgs = @('-sv', '-work', 'work', "+incdir+$(Join-Path $root 'tb')")
+$compileArgs = @('-sv', '-work', 'work', "+incdir+$(Join-Path $root 'dv\tb')")
 
-$workDir = Join-Path $root "sim\questa-$([Guid]::NewGuid().ToString('N'))"
+$workDir = Join-Path $root "dv\sim\questa-$([Guid]::NewGuid().ToString('N'))"
 New-Item -ItemType Directory -Path $workDir | Out-Null
 Write-Host "Questa output: $workDir"
 Push-Location $workDir

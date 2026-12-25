@@ -7,7 +7,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parent.parent
-MONITOR = ROOT / "submodules" / "riscv-formal" / "monitor"
+MONITOR = ROOT / "vendor" / "riscv-formal" / "monitor"
 
 
 def generate(output):
@@ -40,4 +40,4 @@ def generate(output):
 
 
 if __name__ == "__main__":
-    generate(ROOT / "tb" / "riscv_rvfimon.v")
+    generate(ROOT / "dv" / "tb" / "riscv_rvfimon.v")

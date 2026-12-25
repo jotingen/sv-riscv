@@ -14,7 +14,7 @@
          "options": {
             "cwd": "${workspaceFolder}",
             "env": {
-               "RISCV_DECODER": "${workspaceFolder}\\bin\\isa_decode.cmd"
+               "RISCV_DECODER": "${workspaceFolder}\\util\\isa_decode.cmd"
             }
          },
          "problemMatcher": []
@@ -31,7 +31,7 @@
          "options": {
             "cwd": "${workspaceFolder}",
             "env": {
-               "RISCV_CSR_GENERATOR": "${workspaceFolder}\\bin\\generate_csr.cmd"
+               "RISCV_CSR_GENERATOR": "${workspaceFolder}\\util\\generate_csr.cmd"
             }
          },
          "problemMatcher": []
@@ -40,7 +40,7 @@
          "label": "Generate RVFI monitor",
          "type": "process",
          "command": "python",
-         "args": ["${workspaceFolder}\\bin\\generate_rvfi_monitor.py"],
+         "args": ["${workspaceFolder}\\util\\generate_rvfi_monitor.py"],
          "options": {
             "cwd": "${workspaceFolder}"
          },
@@ -53,7 +53,7 @@
          "args": [
             "-NoProfile",
             "-File",
-            "${workspaceFolder}\\bin\\run-directed-tests.ps1",
+            "${workspaceFolder}\\util\\run-directed-tests.ps1",
             "-Test",
             "all"
          ],
@@ -73,7 +73,7 @@
          "args": [
             "-NoProfile",
             "-File",
-            "${workspaceFolder}\\bin\\run-directed-tests.ps1",
+            "${workspaceFolder}\\util\\run-directed-tests.ps1",
             "-Test",
             "${input:directedTest}"
          ],
@@ -90,7 +90,7 @@
          "args": [
             "-NoProfile",
             "-File",
-            "${workspaceFolder}\\bin\\run-directed-tests.ps1",
+            "${workspaceFolder}\\util\\run-directed-tests.ps1",
             "-Test",
             "randomized"
          ],
