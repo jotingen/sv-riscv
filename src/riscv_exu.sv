@@ -32,18 +32,24 @@ module riscv_exu #(
    output riscv_pkg::rvfi_t [riscv_pkg::REGISTER_PORTS-1:0] rvfi
 );
    // IDLE issues one instruction (or takes an interrupt); single-cycle ALU/CTL
-   // results go straight to RETIRE, while LSU operations wait in WAIT_LSU. RETIRE
-   // and INTERRUPT each last one cycle and present the latched commit_* results.
+   // results go straight to RETIRE, while LSU and mul/div operations wait in WAIT
+   // (wait_md selects the unit). Interrupts are only taken in IDLE, so an operation
+   // in flight always completes. RETIRE and INTERRUPT each last one cycle and
+   // present the latched commit_* results.
    typedef enum logic [1:0] {
       IDLE,
-      WAIT_LSU,
+      WAIT,
       RETIRE,
       INTERRUPT
    } state_t;
    state_t state;
-   logic alu_vld, ctl_vld, lsu_vld;
-   logic alu_supported, ctl_supported, lsu_supported;
-   logic alu_done, ctl_done, lsu_done, lsu_busy;
+   logic alu_vld, ctl_vld, lsu_vld, md_vld;
+   logic alu_supported, ctl_supported, lsu_supported, md_supported;
+   logic alu_done, ctl_done, lsu_done, lsu_busy, md_done, md_busy;
+   logic [31:0] md_result;
+   logic wait_md, wait_lost;
+   riscv_pkg::rvfi_t issue_rvfi;
+   riscv_pkg::ras_error_t lost_ras;
    logic alu_write_en, ctl_write_en, lsu_write_en;
    logic [4:0] alu_write, ctl_write, lsu_write;
    logic [31:0] alu_data, ctl_data, lsu_data;
@@ -85,17 +91,9 @@ module riscv_exu #(
          | idu.op.AND
          | idu.op.ANDI
          | idu.op.AUIPC
-         | idu.op.DIV
-         | idu.op.DIVU
          | idu.op.LUI
-         | idu.op.MUL
-         | idu.op.MULH
-         | idu.op.MULHSU
-         | idu.op.MULHU
          | idu.op.OR
          | idu.op.ORI
-         | idu.op.REM
-         | idu.op.REMU
          | idu.op.SLL
          | idu.op.SLLI
          | idu.op.SLT
@@ -139,6 +137,9 @@ module riscv_exu #(
          | idu.op.AMOADD_W | idu.op.AMOAND_W | idu.op.AMOMAX_W | idu.op.AMOMAXU_W
          | idu.op.AMOMIN_W | idu.op.AMOMINU_W | idu.op.AMOOR_W | idu.op.AMOSWAP_W
          | idu.op.AMOXOR_W;
+      md_supported =
+           idu.op.MUL | idu.op.MULH | idu.op.MULHSU | idu.op.MULHU
+         | idu.op.DIV | idu.op.DIVU | idu.op.REM | idu.op.REMU;
 
       // Priority is MEI, MSI, then MTI. Interrupts are taken between instructions.
       irq_pending =
@@ -164,7 +165,7 @@ module riscv_exu #(
 
       op_bits = idu.op;
       op_onehot = op_bits != 0 && (op_bits & (op_bits - 1'b1)) == 0;
-      op_supported = alu_supported || ctl_supported || lsu_supported;
+      op_supported = alu_supported || ctl_supported || lsu_supported || md_supported;
       // A fetch fault carries no operation; otherwise exactly one supported op.
       decode_bad = idu.fault ? op_bits != 0 : !(op_onehot && op_supported);
       hw_ras = '0;
@@ -201,16 +202,46 @@ module riscv_exu #(
          && !irq_take
          && !hw_error
          && !wfi_wait
-         && (alu_supported || ctl_supported || lsu_supported);
+         && op_supported;
       unsupported_instruction =
            state == IDLE
          && !reset
          && !irq_take
          && idu_vld
-         && !(alu_supported || ctl_supported || lsu_supported);
+         && !op_supported;
       alu_vld = idu_vld && idu_ready && alu_supported;
       ctl_vld = idu_vld && idu_ready && ctl_supported;
       lsu_vld = idu_vld && idu_ready && lsu_supported;
+      md_vld = idu_vld && idu_ready && md_supported;
+
+      // Retirement record for a multi-cycle operation, captured at issue; the LSU
+      // replaces it on completion and mul/div fills in rd_wdata.
+      issue_rvfi = '0;
+      issue_rvfi.order = idu.seq;
+      issue_rvfi.insn = idu.data;
+      issue_rvfi.rs1_addr = idu.rs1;
+      issue_rvfi.rs2_addr = idu.rs2;
+      issue_rvfi.rs1_rdata = rs1_data;
+      issue_rvfi.rs2_rdata = rs2_data;
+      issue_rvfi.rd_addr = idu.rd;
+      issue_rvfi.pc_rdata = idu.addr;
+      issue_rvfi.pc_wdata = idu.addr_next;
+
+      // Both units stay busy until they report done, so a wait with neither busy
+      // nor done would never end: a Hardware Error trap at the waiting instruction.
+      wait_lost = state == WAIT && !lsu_busy && !lsu_done && !md_busy;
+      lost_ras = '0;
+      lost_ras.valid = wait_lost;
+      lost_ras.sev = riscv_pkg::RAS_UEC;
+      lost_ras.c = 1'b1;
+      lost_ras.pri = 2'd2;
+      lost_ras.ec = riscv_pkg::RAS_EC_INTERNAL;
+      lost_ras.pc = commit_rvfi.pc_rdata;
+      lost_ras.insn = commit_rvfi.insn;
+      lost_ras.seq = commit_rvfi.order[31:0];
+      lost_ras.unit = riscv_pkg::RAS_UNIT_EXU;
+      lost_ras.site = riscv_pkg::RAS_SITE_EXU_LOST;
+      lost_ras.detail = {15'b0, wait_md};
 
       // Architectural side effects are only visible in RETIRE (or INTERRUPT for
       // the trap and flush), so every result commits at a single point.
@@ -301,6 +332,17 @@ module riscv_exu #(
       .ras_error(lsu_ras),
       .bus_ras_error(lsu_bus_ras)
    );
+   riscv_exu_muldiv muldiv (
+      .clock(clock),
+      .reset(reset),
+      .start(md_vld),
+      .op(idu.op),
+      .rs1_data(rs1_data),
+      .rs2_data(rs2_data),
+      .busy(md_busy),
+      .done(md_done),
+      .result(md_result)
+   );
 
    always_ff @(posedge clock) begin
       if (reset) begin
@@ -319,6 +361,7 @@ module riscv_exu #(
          commit_csr_write_addr <= '0;
          commit_csr_write_data <= '0;
          handler_pending <= 1'b0;
+         wait_md <= 1'b0;
          next_pc <= riscv_pkg::RESET_PC;
          next_seq <= '0;
       end else begin
@@ -381,13 +424,21 @@ module riscv_exu #(
                   commit_csr_write_data <= ctl_csr_write_data;
                   state <= RETIRE;
                end else if (lsu_vld) begin
-                  state <= WAIT_LSU;
+                  commit_rvfi <= issue_rvfi;
+                  wait_md <= 1'b0;
+                  state <= WAIT;
+               end else if (md_vld) begin
+                  commit_write_en <= 1'b1;
+                  commit_write <= idu.rd;
+                  commit_rvfi <= issue_rvfi;
+                  wait_md <= 1'b1;
+                  state <= WAIT;
                end
             end
-            WAIT_LSU:
+            WAIT:
             // The LSU reports traps without a redirect, so a data trap builds
             // the flush to the mtvec base here.
-            if (lsu_done && lsu_rvfi_valid) begin
+            if (!wait_md && lsu_done && lsu_rvfi_valid) begin
                commit_write_en <= lsu_write_en;
                commit_write <= lsu_write;
                commit_data <= lsu_data;
@@ -398,6 +449,26 @@ module riscv_exu #(
                commit_flush_addr <= {csr.mtvec.BASE, 2'b00};
                commit_flush_seq <= lsu_rvfi.order + 1'b1;
                if (lsu_trap.valid) commit_rvfi.pc_wdata <= {csr.mtvec.BASE, 2'b00};
+               state <= RETIRE;
+            end else if (wait_md && md_done) begin
+               commit_data <= md_result;
+               commit_rvfi.rd_wdata <= commit_write != 0 ? md_result : 32'b0;
+               state <= RETIRE;
+            end else if (wait_lost) begin
+               // Like an LSU lost response: a Hardware Error trap at the waiting
+               // instruction (mtval = 0) that writes no register.
+               commit_write_en <= 1'b0;
+               commit_trap.valid <= 1'b1;
+               commit_trap.pc <= commit_rvfi.pc_rdata;
+               commit_trap.cause <= riscv_pkg::CAUSE_HARDWARE_ERROR;
+               commit_trap.value <= '0;
+               commit_ras <= lost_ras;
+               commit_flush <= 1'b1;
+               commit_flush_addr <= {csr.mtvec.BASE, 2'b00};
+               commit_flush_seq <= commit_rvfi.order + 1'b1;
+               commit_rvfi.trap <= 1'b1;
+               commit_rvfi.rd_addr <= '0;
+               commit_rvfi.pc_wdata <= {csr.mtvec.BASE, 2'b00};
                state <= RETIRE;
             end
             RETIRE: begin

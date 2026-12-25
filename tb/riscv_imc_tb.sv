@@ -125,6 +125,11 @@ module riscv_imc_tb;
    function automatic logic [31:0] r(input logic [6:0] f7, input logic [2:0] f);
       return {f7, 5'd2, 5'd1, f, 5'd5, 7'h33};
    endfunction
+   function automatic logic [31:0] rr(
+      input logic [6:0] f7, input logic [2:0] f, input logic [4:0] rd, rs1, rs2
+   );
+      return {f7, rs2, rs1, f, rd, 7'h33};
+   endfunction
    function automatic logic [31:0] s(
       input logic [2:0] f, input logic [4:0] rs1, rs2, input integer imm
    );
@@ -332,6 +337,17 @@ module riscv_imc_tb;
       run_insn(i(0, 2, 0, -1), 2, -1, pc+4);
       run_insn(r(1, 4), 5, 'h80000000, pc+4);
       run_insn(r(1, 6), 5, 0, pc+4);
+      // Dependent multi-cycle mul/div chain: each result is the next one's operand.
+      run_insn(32'h0012d0b7, 1, 'h12d000, pc+4);              // LUI x1
+      run_insn(i(0, 1, 1, 'h687), 1, 1234567, pc+4);
+      run_insn(i(0, 2, 0, -89), 2, -89, pc+4);
+      run_insn(rr(1, 0, 6, 1, 2), 6, -109876463, pc+4);       // MUL
+      run_insn(rr(1, 4, 7, 6, 2), 7, 1234567, pc+4);          // DIV
+      run_insn(rr(1, 3, 7, 7, 7), 7, 354, pc+4);              // MULHU x7*x7
+      run_insn(rr(1, 6, 6, 6, 7), 6, -173, pc+4);             // REM
+      run_insn(rr(1, 1, 0, 6, 2), 0, 0, pc+4);                // MULH to x0
+      run_insn(rr(1, 5, 5, 2, 7), 5, 12132675, pc+4);         // DIVU
+      run_insn(rr(1, 7, 5, 2, 7), 5, 257, pc+4);              // REMU
       run_insn(i(0, 1, 0, -8), 1, -8, pc+4);
       run_insn(i(0, 2, 0, 3), 2, 3, pc+4);
       run_insn(b(0, 1, 1, -4), 0, 0, pc-4);
@@ -466,6 +482,22 @@ module riscv_imc_tb;
       run_insn(i(0, 5, 10, 0, 3), 5, 0, pc+4);
       if (!bus_fault) $fatal(1, "access-fault diagnostic was not sticky");
       run_insn(i(0, 0, 0, 0), 0, 0, pc+4);
+      // A mul/div unit that goes idle while the EXU still waits for its result is a
+      // Hardware Error trap with mtval 0; the unit then works normally.
+      expect_ras = ras(riscv_pkg::RAS_UNIT_EXU, riscv_pkg::RAS_SITE_EXU_LOST,
+                       riscv_pkg::RAS_EC_INTERNAL, riscv_pkg::RAS_TT_UNSPECIFIED,
+                       riscv_pkg::RAS_AIT_NONE, 0, rr(1, 4, 5, 10, 11));
+      fork
+         run_insn(rr(1, 4, 5, 10, 11), 0, 0, 0, riscv_pkg::CAUSE_HARDWARE_ERROR, 0);
+         begin
+            wait (execute.muldiv.state == 2);
+            #1;
+            force execute.muldiv.state = 2'd0;
+            step();
+            release execute.muldiv.state;
+         end
+      join
+      run_insn(rr(1, 0, 5, 10, 11), 5, -37248, pc+4);        // MUL 0x123 * -128
 
       // Instruction fetch access fault: precise trap with the faulting address in mtval.
       fetch_fault = 1;
@@ -600,6 +632,23 @@ module riscv_imc_tb;
          begin
             run_insn(32'h10500073, 0, 0, pc+4);
             if (!irq_software) $fatal(1, "WFI retired before the software interrupt");
+         end
+      join
+      take_interrupt(32'h8000_0003, 0);
+      irq_software = 0;
+      run_insn('h30200073, 0, 0, csr.mepc);
+      // An interrupt raised mid-divide waits for the divide to retire, then records
+      // the following pc.
+      run_insn(i(0, 6, 0, -100), 6, -100, pc+4);
+      run_insn(i(0, 7, 0, 7), 7, 7, pc+4);
+      fork
+         begin
+            wait (execute.muldiv.state == 2);
+            irq_software <= 1;
+         end
+         begin
+            run_insn(rr(1, 4, 5, 6, 7), 5, -14, pc+4);          // DIV
+            if (!irq_software) $fatal(1, "divide retired before the software interrupt");
          end
       join
       take_interrupt(32'h8000_0003, 0);

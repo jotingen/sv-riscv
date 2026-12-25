@@ -1,4 +1,5 @@
-// Combinational arithmetic and logical execution with RVFI results.
+// Combinational RV32I arithmetic and logical execution with RVFI results. RV32M
+// operations execute in the multi-cycle riscv_exu_muldiv.
 import riscv_pkg::*;
 
 module riscv_exu_alu (
@@ -20,14 +21,6 @@ module riscv_exu_alu (
    output logic rvfi_valid,
    output riscv_pkg::rvfi_t rvfi
 );
-
-   logic [31:0] muldiv_result;
-   riscv_exu_muldiv muldiv (
-      .op(idu.op),
-      .rs1_data(rs1_data),
-      .rs2_data(rs2_data),
-      .result(muldiv_result)
-   );
 
    always_comb begin
       done = '0;
@@ -66,40 +59,10 @@ module riscv_exu_alu (
             register_write_en = '1;
             register_write_data[31:0] = idu.addr[31:0] + idu.immed[31:0];
          end
-         if (idu.op.DIV) begin
-            done = '1;
-            register_write_en = '1;
-            register_write_data[31:0] = muldiv_result;
-         end
-         if (idu.op.DIVU) begin
-            done = '1;
-            register_write_en = '1;
-            register_write_data[31:0] = muldiv_result;
-         end
          if (idu.op.LUI) begin
             done = '1;
             register_write_en = '1;
             register_write_data[31:0] = idu.immed[31:0];
-         end
-         if (idu.op.MUL) begin
-            done = '1;
-            register_write_en = '1;
-            register_write_data[31:0] = muldiv_result;
-         end
-         if (idu.op.MULH) begin
-            done = '1;
-            register_write_en = '1;
-            register_write_data[31:0] = muldiv_result;
-         end
-         if (idu.op.MULHSU) begin
-            done = '1;
-            register_write_en = '1;
-            register_write_data[31:0] = muldiv_result;
-         end
-         if (idu.op.MULHU) begin
-            done = '1;
-            register_write_en = '1;
-            register_write_data[31:0] = muldiv_result;
          end
          if (idu.op.OR) begin
             done = '1;
@@ -110,16 +73,6 @@ module riscv_exu_alu (
             done = '1;
             register_write_en = '1;
             register_write_data[31:0] = rs1_data[31:0] | idu.immed[31:0];
-         end
-         if (idu.op.REM) begin
-            done = '1;
-            register_write_en = '1;
-            register_write_data[31:0] = muldiv_result;
-         end
-         if (idu.op.REMU) begin
-            done = '1;
-            register_write_en = '1;
-            register_write_data[31:0] = muldiv_result;
          end
          if (idu.op.SLL) begin
             done = '1;

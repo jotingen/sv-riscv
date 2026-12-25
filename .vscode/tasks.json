@@ -84,24 +84,6 @@
          "problemMatcher": []
       },
       {
-         "label": "Run Intel LPM mul/div test",
-         "type": "process",
-         "command": "powershell.exe",
-         "args": [
-            "-NoProfile",
-            "-File",
-            "${workspaceFolder}\\bin\\run-directed-tests.ps1",
-            "-Test",
-            "riscv_exu_muldiv_tb",
-            "-QuartusLpm"
-         ],
-         "options": {
-            "cwd": "${workspaceFolder}"
-         },
-         "group": "test",
-         "problemMatcher": []
-      },
-      {
          "label": "Run randomized testbench",
          "type": "process",
          "command": "powershell.exe",

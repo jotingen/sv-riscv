@@ -16,7 +16,6 @@ param(
       'randomized_compile'
    )]
    [string]$Test = 'all',
-   [switch]$QuartusLpm,
    [ValidateRange(1, 2147483647)]
    [int]$Seed = 1
 )
@@ -37,9 +36,6 @@ $tests = @(
    'riscv_reri_tb'
 )
 
-if ($QuartusLpm -and $Test -ne 'riscv_exu_muldiv_tb') {
-   throw 'The Quartus LPM option is only supported for riscv_exu_muldiv_tb.'
-}
 if ($PSBoundParameters.ContainsKey('Seed') -and $Test -ne 'randomized') {
    throw 'The Seed option is only supported for the randomized test.'
 }
@@ -109,17 +105,6 @@ if ($randomized) {
 }
 
 $compileArgs = @('-sv', '-work', 'work', "+incdir+$(Join-Path $root 'tb')")
-if ($QuartusLpm) {
-   $model = $env:INTEL_LPM_MODEL
-   if (-not $model) {
-      $model = Join-Path (Split-Path -Parent $questaBin) 'intel\verilog\src\220model.v'
-   }
-   if (-not (Test-Path $model)) {
-      throw 'Intel 220model.v was not found. Set INTEL_LPM_MODEL to its full path.'
-   }
-   $compileArgs += '+define+RISCV_QUARTUS_LPM'
-   $sources = @($model) + $sources
-}
 
 $workDir = Join-Path $root "sim\questa-$([Guid]::NewGuid().ToString('N'))"
 New-Item -ItemType Directory -Path $workDir | Out-Null

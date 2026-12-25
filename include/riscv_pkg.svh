@@ -56,7 +56,7 @@ package riscv_pkg;
    // Detecting units (info[39:32]) and their detection sites (info[47:40]).
    localparam logic [7:0] RAS_UNIT_IFU_BUS = 8'd1;  // IFU Wishbone driver
    localparam logic [7:0] RAS_UNIT_LSU_BUS = 8'd2;  // LSU Wishbone driver
-   localparam logic [7:0] RAS_UNIT_EXU = 8'd3;  // EXU issue checks
+   localparam logic [7:0] RAS_UNIT_EXU = 8'd3;  // EXU issue and completion checks
    localparam logic [7:0] RAS_UNIT_LSU = 8'd4;  // LSU sequencer
    // Bus driver sites 1-4 equal the BUS_* status of the failed termination.
    localparam logic [7:0] RAS_SITE_BUS_SPURIOUS = 8'd5;  // Termination with no cycle
@@ -64,6 +64,7 @@ package riscv_pkg;
    localparam logic [7:0] RAS_SITE_EXU_DECODE = 8'd1;  // op not one-hot or unsupported
    localparam logic [7:0] RAS_SITE_EXU_PC = 8'd2;  // Issued PC != architectural PC
    localparam logic [7:0] RAS_SITE_EXU_SEQ = 8'd3;  // Issued seq != retirement order
+   localparam logic [7:0] RAS_SITE_EXU_LOST = 8'd4;  // LSU and mul/div idle while EXU waits
    localparam logic [7:0] RAS_SITE_LSU_LOST = 8'd1;  // Driver idle while awaiting data
 
    typedef struct packed {

@@ -94,6 +94,7 @@ saying exactly what failed and where.
 | 3 EXU | 1 | Issued operation not one-hot, not executable, or present on a fetch fault | UEC (c=1), 17 | Hardware error (19) |
 | 3 EXU | 2 | Issued instruction PC differs from the architectural next PC | UEC (c=1), 17 | Hardware error (19) |
 | 3 EXU | 3 | Issued instruction order differs from the retirement order | UEC (c=1), 17 | Hardware error (19) |
+| 3 EXU | 4 | Multiply/divide result lost (unit idle while the EXU waits) | UEC (c=1), 17 | Hardware error (19) |
 | 4 LSU | 1 | Data response lost (adapter idle while the LSU waits) | UEC (c=1), 17 | Hardware error (19) |
 
 Classes follow RERI: errors an instruction consumed are uncorrected critical
@@ -122,7 +123,8 @@ Record contents:
 `detail` is `{cycles waited[11:0], Stall, Rty, Err, Ack}` at termination for bus
 errors, `{Stall, Rty, Err, Ack}` plus the adapter state for a spurious
 termination, the illegal state for site 6, `{fetch fault, one-hot, executable}`
-for EXU site 1, and `{write, AMO}` for an LSU lost response.
+for EXU site 1, `{write, AMO}` for an LSU lost response, and `{mul/div}` (1)
+for EXU site 4.
 
 A valid record is overwritten by a more severe error, or by one of equal
 severity and higher priority; an equal-severity error or a second event dropped
@@ -135,6 +137,27 @@ signal to `irq_external`. `sinv`/`srdp`, the status write rules, and the WARL
 specification; error counters, `cece`, and `eid` are not implemented.
 `unsupported_instruction` remains a diagnostic that pulses alongside an EXU
 site 1 error.
+
+### Platform integration
+
+`riscv_reri` is not tied to the core: a platform can instantiate more banks
+for device errors, each with its own `INST_ID` (reported in `bank_info`) and
+its own 4 KiB page. Devices drive `riscv_pkg::ras_error_t` events (one per
+cycle per source) and `riscv_pkg::ras_merge` combines several sources into
+one bank input, keeping the most severe event and setting `lost` (reported as
+`mo`) when two collide. Events from another clock domain must be synchronized
+first. Recommended conventions, used by the DE10-Nano SoC:
+
+- Terminate accesses to unmapped addresses or offsets with `Err`, so the core
+  raises a precise access fault and logs it in the hart bank.
+- Report errors that no access consumes (receive overruns, device timeouts,
+  protocol violations) as UED events to a platform bank, and keep a
+  write-1-to-clear status bit in the device for its driver.
+- Without an AIA, route each bank's `ras_signal_*` outputs to PLIC sources
+  so handlers can claim them like any other interrupt.
+
+See the DE10-Nano [README](https://github.com/jotingen/RISCV-DE10-Nano#error-handling-and-interrupts)
+for a complete example with a CLINT, PLIC, and hart and SoC banks.
 
 The RTL is under `src`. `bin\isa_decode.py` generates `src\riscv_decode.sv`
 and `tb\riscv_decode_fn.svh` from `config\instr_dict.yaml`; edit the input or
@@ -185,12 +208,19 @@ Initialize the submodules after cloning with
 
 ## Multiplier and divider
 
-The default RV32M implementation uses portable SystemVerilog arithmetic.
-Define `RISCV_QUARTUS_LPM` to use Quartus `lpm_mult` and `lpm_divide`
-primitives instead. Simulations using that option need Intel's `220model.v`
-simulation library. Both implementations are combinational; their area and
-timing should be checked for the target FPGA. Quartus synthesis has not yet
-been verified.
+`src\riscv_exu_muldiv.sv` is a multi-cycle unit with a `start`/`busy`/`done`
+handshake, written in portable SystemVerilog. The EXU starts it on issue, waits
+in its `WAIT` state (shared with the LSU) until `done`, and retires the
+instruction once. A multiply registers its sign-extended 33-bit operands, then
+registers the 66-bit product; neither has a reset, so Quartus packs them into
+the DSP block input and output registers. MUL, MULH, MULHSU and MULHU take 2
+cycles in the unit. Divides run a restoring divider on the operand magnitudes,
+`DIV_BITS` (default 2) quotient bits per cycle, and fix the signs at the end;
+each step is one 33-bit subtract and select. DIV, DIVU, REM and REMU take 17
+cycles. Divide-by-zero and signed overflow results fall out of the algorithm.
+Each instruction occupies the EXU for the unit latency plus one retire cycle.
+Interrupts are taken only between instructions, so an operation in flight is
+never cancelled except by reset.
 
 ## Verification
 
@@ -199,7 +229,7 @@ The instruction coverage is split across these suites:
 
 | Testbench | What it checks |
 | --- | --- |
-| `riscv_imc_tb` | Every RV32IMAC, Zicsr, and Zifencei operation, `MRET`, and `WFI` through decode, execution, and retirement, including divide-by-zero, signed division overflow, illegal CSR accesses, counters, LR/SC and AMOs, fetch faults, data bus errors and timeouts, `WFI` stalls, direct/vectored interrupt priority and masking, and hardware error traps (wrong PC, corrupted decode, lost LSU response) with their RERI events. Uses the RVFI ISA monitor where supported, with explicit checks elsewhere. |
+| `riscv_imc_tb` | Every RV32IMAC, Zicsr, and Zifencei operation, `MRET`, and `WFI` through decode, execution, and retirement, including divide-by-zero, signed division overflow, illegal CSR accesses, counters, LR/SC and AMOs, fetch faults, data bus errors and timeouts, `WFI` stalls, direct/vectored interrupt priority and masking, and dependent back-to-back multiply/divide chains, an interrupt raised during a divide, and hardware error traps (wrong PC, corrupted decode, lost LSU response, lost multiply/divide result) with their RERI events. Uses the RVFI ISA monitor where supported, with explicit checks elsewhere. |
 | `riscv_idu_tb` | All 49,152 encodings with a compressed instruction prefix, compared against an independent RV32I expansion for legality, register operands, and immediates. |
 | `riscv_pipeline_tb` | Actual Wishbone fetch, mixed-width calls/returns, in-order retirement, `FENCE` after a delayed store, and fetch from the trap vector. |
 | `riscv_exu_lsu_tb` | Load/store widths and byte lanes, sign extension, backpressure, data traps and recovery, LR/SC reservations, all AMOs, and atomic misalignment and bus errors. |
@@ -208,7 +238,7 @@ The instruction coverage is split across these suites:
 | `riscv_clint_tb` | CLINT `msip`, byte lanes, `mtime` counting and carry, `mtimecmp` comparison, and `Err` on unmapped offsets. |
 | `riscv_reri_tb` | RERI bank header, record-writing rules across CE/UED/UEC (severity, priority, `mo`, lost events, sticky history), info/supplemental registers, per-class signaling, `sinv`/`srdp`, status write protection, and logging disable. |
 
-Separate tests cover the Wishbone adapter (including timeout, multiple terminations, spurious terminations, discarded errors, and illegal state recovery), register shifts, and portable or Intel LPM multiply/divide arithmetic. This
+Separate tests cover the Wishbone adapter (including timeout, multiple terminations, spurious terminations, discarded errors, and illegal state recovery), register shifts, and the multiply/divide unit (every operation on corner and random operands with exact latency, handshake, and reset checks). This
 is simulation coverage, not ISA certification.
 The RVFI generator isolates signed DIV/REM expressions from unsigned ternary
 context in the pinned upstream model so simulation uses signed arithmetic.
@@ -225,14 +255,13 @@ hardware error event, so the EXU PC, order, and decode checks run continuously.
 
 In VS Code, **Run Task** offers decoder, CSR package, and RVFI monitor
 generation, all or
-individual directed tests, the Intel LPM mul/div test, and a separate task
+individual directed tests, and a separate task
 to run the randomized testbench.
 
 The simulation tasks require Questa on Windows. The runner uses `vlog.exe` on
 `PATH`, or searches `C:\altera`; set `QUESTA_HOME` to select an installation
 explicitly. It reads `SALT_LICENSE_SERVER` from the process or user environment.
-For the Intel LPM test, `220model.v` is found under the Questa installation;
-set `INTEL_LPM_MODEL` to its full path if it is elsewhere. Simulation output
+Simulation output
 and logs are saved in an ignored `sim\questa-*` directory for each run.
 
 Assertions catch only coding errors and protocol violations that are assumed
@@ -255,7 +284,7 @@ From PowerShell at the repository root, the equivalent commands include:
 
 ```powershell
 .\bin\run-directed-tests.ps1 -Test all
-.\bin\run-directed-tests.ps1 -Test riscv_exu_muldiv_tb -QuartusLpm
+.\bin\run-directed-tests.ps1 -Test riscv_exu_muldiv_tb
 .\bin\run-directed-tests.ps1 -Test randomized -Seed 1
 python .\bin\generate_rvfi_monitor.py
 ```
@@ -294,12 +323,13 @@ firmware and toolchain; they are not standalone CPU tests for this core.
 - Misaligned loads and stores trap; firmware (for example OpenSBI) must emulate
   them.
 - AMOs are not bus-locked, and there is no PLIC or debug/trigger support.
-- Hardware error detection covers the bus, the LSU response path, and EXU issue
-  consistency. There is no register-file or CSR parity/ECC, no double-trap
+- Hardware error detection covers the bus, the LSU and multiply/divide response
+  paths, and EXU issue consistency. There is no register-file or CSR parity/ECC, no double-trap
   detection (Smdbltrp), and RERI signals reach the hart only through
   `irq_external` (no AIA).
-- Full architectural certification, formal proofs, FPGA synthesis/timing, and
-  compiled-software/Linux boot have not been established.
+- Full architectural certification, formal proofs, and Linux boot have not
+  been established. The core runs compiled firmware in the DE10-Nano SoC and
+  meets timing there at 50 MHz on a Cyclone V (Quartus 25.1 Lite).
 
 ## Linux requirements
 
