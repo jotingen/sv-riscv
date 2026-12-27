@@ -4,7 +4,6 @@ sv  riscv ../../rtl/riscv_pkg.svh
 
 sv  riscv ../../rtl/riscv_top.sv
 sv  riscv ../../rtl/riscv_csr.sv
-sv  riscv ../../rtl/riscv_reg.sv
 sv  riscv ../../rtl/riscv_ifu.sv
 sv  riscv ../../rtl/riscv_idu.sv
 sv  riscv ../../rtl/riscv_decode.sv

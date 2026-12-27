@@ -43,7 +43,6 @@ module riscv_top #(
    logic ifu_vld, ifu_ready, idu_vld, idu_ready;
    riscv_pkg::ifu_t ifu;
    riscv_pkg::idu_t idu;
-   logic [31:0] rs1_data, rs2_data;
    logic register_write_en;
    logic [4:0] register_write;
    logic [31:0] register_write_data;
@@ -90,18 +89,6 @@ module riscv_top #(
       .priv(priv)
    );
 
-   // The EXU forwards a concurrent retirement to the ALU operands when needed.
-   riscv_reg riscv_reg (
-      .clock(clock),
-      .reset(reset),
-      .rs1_addr(idu.rs1),
-      .rs2_addr(idu.rs2),
-      .rs1_data(rs1_data),
-      .rs2_data(rs2_data),
-      .write_en(register_write_en),
-      .write_addr(register_write),
-      .write_data(register_write_data)
-   );
    riscv_ifu #(
       .BUS_TIMEOUT(BUS_TIMEOUT)
    ) riscv_ifu (
@@ -163,8 +150,6 @@ module riscv_top #(
       .idu_ready(idu_ready),
       .unsupported_instruction(unsupported_instruction),
       .idu(idu),
-      .rs1_data(rs1_data),
-      .rs2_data(rs2_data),
       .register_write_en(register_write_en),
       .register_write(register_write),
       .register_write_data(register_write_data),

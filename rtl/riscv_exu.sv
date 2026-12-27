@@ -1,12 +1,16 @@
-// Reorder-buffer execution. Instructions dispatch in order into a ROB_DEPTH-entry
-// reorder buffer and execute as soon as their operands are ready; the ROB head is
-// the single retirement point for register writes, traps, CSR updates, and RVFI.
-//  - A register status table names the youngest in-flight writer (ROB tag) of each
-//    architectural register. Operands come from the register file or from that
-//    writer's ROB entry once it has completed; dispatch waits otherwise.
+// Reorder-buffer execution with register renaming. Instructions dispatch in order
+// into a ROB_DEPTH-entry reorder buffer and execute as soon as their operands are
+// ready; the ROB head is the single retirement point for traps, CSR updates, and RVFI.
+//  - Every register value lives in a PHYS_REGS-entry physical register file (PRF).
+//    A speculative map renames each architectural destination to a free physical
+//    register at dispatch; a committed map is updated at retirement, which frees
+//    the previous mapping. A flush restores the speculative map from the committed
+//    one and the free list from the committed registers. Physical register 0 is x0.
+//  - Operands are read from the PRF through the speculative map; dispatch waits
+//    until the producing physical register is ready.
 //  - ALU and control results complete at dispatch; mul/div and LSU results complete
-//    in their ROB entry later, so independent instructions keep dispatching behind
-//    them.
+//    in their physical register later, so independent instructions keep
+//    dispatching behind them.
 //  - Only one LSU operation and one mul/div operation are in flight. The LSU waits
 //    for older mul/div results, so every memory access is non-speculative.
 //  - Branches and jumps that redirect, and every other control operation (CSRs,
@@ -16,7 +20,9 @@
 //    architectural PC.
 module riscv_exu #(
    parameter int BUS_TIMEOUT = 1024,
-   parameter int ROB_DEPTH = 16
+   parameter int ROB_DEPTH = 16,
+   // At least 32 + ROB_DEPTH, so a full ROB never waits for a free register.
+   parameter int PHYS_REGS = 48
 ) (
    input logic clock,
    input logic reset,
@@ -44,8 +50,7 @@ module riscv_exu #(
    output logic idu_ready,
    output logic unsupported_instruction,
    input riscv_pkg::idu_t idu,
-   input logic [31:0] rs1_data,
-   input logic [31:0] rs2_data,
+   // Architectural register write at retirement (informational).
    output logic register_write_en,
    output logic [4:0] register_write,
    output logic [31:0] register_write_data,
@@ -56,19 +61,24 @@ module riscv_exu #(
    output riscv_pkg::rvfi_t [riscv_pkg::REGISTER_PORTS-1:0] rvfi
 );
    localparam int TAG_BITS = $clog2(ROB_DEPTH);
+   localparam int PTAG_BITS = $clog2(PHYS_REGS);
    typedef logic [TAG_BITS-1:0] tag_t;
+   typedef logic [PTAG_BITS-1:0] ptag_t;
 
    // ROB entries, head (oldest) to tail (next free). rob_lost marks a mul/div or
    // LSU operation whose unit went idle without a result (rob_md tells which).
+   // rob_alloc marks an entry that renamed rob_rd to rob_pd, replacing rob_old_pd.
    tag_t head, tail;
    logic [TAG_BITS:0] count;
-   logic [ROB_DEPTH-1:0] rob_done, rob_write_en, rob_lost, rob_md;
+   logic [ROB_DEPTH-1:0] rob_done, rob_alloc, rob_lost, rob_md;
    logic [4:0] rob_rd[ROB_DEPTH];
-   logic [31:0] rob_data[ROB_DEPTH];
+   ptag_t rob_pd[ROB_DEPTH], rob_old_pd[ROB_DEPTH];
    riscv_pkg::rvfi_t rob_rvfi[ROB_DEPTH];
-   // Youngest in-flight writer of each architectural register.
-   logic [31:0] rst_valid;
-   tag_t rst_tag[32];
+   // Physical registers, speculative and committed rename maps, the free list, and
+   // the physical registers named by the committed map.
+   logic [31:0] prf[PHYS_REGS];
+   logic [PHYS_REGS-1:0] prf_ready, free, cused;
+   ptag_t map[32], cmap[32];
    // Trap, redirect, and CSR effects of the one ROB entry that may have them (the
    // in-flight LSU operation or a control operation), or of a pending interrupt or
    // Hardware Error trap. spec_block stops dispatch until that entry retires.
@@ -82,9 +92,10 @@ module riscv_exu #(
    logic [31:0] spec_flush_addr, spec_csr_write_data;
    logic [63:0] spec_flush_seq;
    logic [11:0] spec_csr_write_addr;
-   // ROB entries waiting for the mul/div unit and the LSU.
+   // ROB entries waiting for the mul/div unit and the LSU, and their destinations.
    logic md_valid, lsu_valid;
    tag_t md_tag, lsu_tag;
+   ptag_t md_pd, lsu_pd;
 
    logic alu_vld, ctl_vld, lsu_vld, md_vld;
    logic alu_supported, ctl_supported, lsu_supported, md_supported, is_branch, is_system;
@@ -106,12 +117,12 @@ module riscv_exu #(
    logic [31:0] ctl_csr_write_data;
 
    logic rob_empty, rob_full, dispatch, class_ready, irq_block;
-   logic rs1_hit, rs2_hit, rs1_ready, rs2_ready;
-   tag_t rs1_tag, rs2_tag;
+   logic rs1_ready, rs2_ready, alloc_valid;
+   ptag_t rs1_ptag, rs2_ptag, alloc_tag, dispatch_pd;
    logic [31:0] op_rs1, op_rs2;
    // Retirement view of the head entry.
    logic retire_valid, head_special, ret_flush, ret_mret, ret_sret, ret_sfence, ret_csr_write_en;
-   logic ret_write_en;
+   logic commit;
    riscv_pkg::rvfi_t ret_rvfi;
    riscv_pkg::trap_t ret_trap;
    riscv_pkg::ras_error_t ret_ras;
@@ -282,15 +293,24 @@ module riscv_exu #(
          && idu_vld
          && !op_supported;
 
-      // Operands: the register file, or the youngest in-flight writer's result.
-      rs1_hit = idu.rs1 != 0 && rst_valid[idu.rs1];
-      rs2_hit = idu.rs2 != 0 && rst_valid[idu.rs2];
-      rs1_tag = rst_tag[idu.rs1];
-      rs2_tag = rst_tag[idu.rs2];
-      rs1_ready = !rs1_hit || rob_done[rs1_tag];
-      rs2_ready = !rs2_hit || rob_done[rs2_tag];
-      op_rs1 = rs1_hit ? rob_data[rs1_tag] : rs1_data;
-      op_rs2 = rs2_hit ? rob_data[rs2_tag] : rs2_data;
+      // Operands come from the PRF through the speculative map. Physical register 0
+      // is x0: never allocated, always ready, and always zero.
+      rs1_ptag = map[idu.rs1];
+      rs2_ptag = map[idu.rs2];
+      rs1_ready = prf_ready[rs1_ptag];
+      rs2_ready = prf_ready[rs2_ptag];
+      op_rs1 = prf[rs1_ptag];
+      op_rs2 = prf[rs2_ptag];
+      // The lowest free physical register renames a nonzero destination.
+      alloc_valid = 1'b0;
+      alloc_tag = '0;
+      for (int i = PHYS_REGS - 1; i > 0; i--) begin
+         if (free[i]) begin
+            alloc_valid = 1'b1;
+            alloc_tag = ptag_t'(i);
+         end
+      end
+      dispatch_pd = idu.rd != 0 ? alloc_tag : '0;
 
       // Per-unit dispatch rules (see the header).
       class_ready =
@@ -305,6 +325,7 @@ module riscv_exu #(
          && !spec_block
          && !lost_block
          && !rob_full
+         && (idu.rd == 0 || alloc_valid)
          && !hw_ras.valid
          && !irq_block
          && rs1_ready
@@ -343,7 +364,6 @@ module riscv_exu #(
       head_special = spec_valid && spec_tag == head;
       retire_valid = !reset && !int_pending && !rob_empty && rob_done[head];
       ret_rvfi = rob_rvfi[head];
-      ret_write_en = rob_write_en[head];
       ret_trap = '0;
       ret_ras = '0;
       ret_flush = 1'b0;
@@ -387,9 +407,11 @@ module riscv_exu #(
 
       // Architectural side effects are only visible at retirement (or for a pending
       // interrupt or Hardware Error trap), so every result commits at a single point.
-      register_write_en = retire_valid && ret_write_en;
+      // A trapping instruction commits no register.
+      commit = retire_valid && rob_alloc[head] && !ret_trap.valid;
+      register_write_en = commit;
       register_write = rob_rd[head];
-      register_write_data = rob_data[head];
+      register_write_data = prf[rob_pd[head]];
       flush = (retire_valid && ret_flush) || int_pending;
       flush_addr = int_pending ? spec_flush_addr : ret_flush_addr;
       flush_seq = int_pending ? spec_flush_seq : ret_flush_seq;
@@ -497,13 +519,16 @@ module riscv_exu #(
       .result(md_result)
    );
 
-   // Unused unit outputs: results are tracked by ROB tag rather than by these.
+   // Unused unit outputs: results are tracked by ROB tag and physical register.
    logic unused;
    assign unused =
         alu_done
       ^ ctl_done
       ^ ctl_rvfi_valid
       ^ alu_rvfi_valid
+      ^ alu_write_en
+      ^ ctl_write_en
+      ^ lsu_write_en
       ^ (|alu_write)
       ^ (|ctl_write)
       ^ (|lsu_write)
@@ -516,10 +541,19 @@ module riscv_exu #(
          tail <= '0;
          count <= '0;
          rob_done <= '0;
-         rob_write_en <= '0;
+         rob_alloc <= '0;
          rob_lost <= '0;
          rob_md <= '0;
-         rst_valid <= '0;
+         for (int i = 0; i < PHYS_REGS; i++) begin
+            prf[i] <= '0;
+            free[i] <= i >= 32;
+            cused[i] <= i < 32;
+         end
+         prf_ready <= '1;
+         for (int i = 0; i < 32; i++) begin
+            map[i] <= ptag_t'(i);
+            cmap[i] <= ptag_t'(i);
+         end
          spec_valid <= 1'b0;
          spec_block <= 1'b0;
          lost_block <= 1'b0;
@@ -538,8 +572,10 @@ module riscv_exu #(
          int_pending <= 1'b0;
          md_valid <= 1'b0;
          md_tag <= '0;
+         md_pd <= '0;
          lsu_valid <= 1'b0;
          lsu_tag <= '0;
+         lsu_pd <= '0;
          handler_pending <= 1'b0;
          next_pc <= riscv_pkg::RESET_PC;
          next_seq <= '0;
@@ -549,13 +585,15 @@ module riscv_exu #(
          // Mul/div completion; a unit that goes idle without a result is lost.
          if (md_valid && md_done) begin
             rob_done[md_tag] <= 1'b1;
-            rob_data[md_tag] <= md_result;
+            if (md_pd != 0) begin
+               prf[md_pd] <= md_result;
+               prf_ready[md_pd] <= 1'b1;
+            end
             rob_rvfi[md_tag].rd_wdata <= rob_rd[md_tag] != 0 ? md_result : 32'b0;
             md_valid <= 1'b0;
          end else if (md_valid && !md_busy) begin
             rob_done[md_tag] <= 1'b1;
             rob_lost[md_tag] <= 1'b1;
-            rob_write_en[md_tag] <= 1'b0;
             rob_rvfi[md_tag].trap <= 1'b1;
             rob_rvfi[md_tag].rd_addr <= '0;
             rob_rvfi[md_tag].rd_wdata <= '0;
@@ -568,8 +606,10 @@ module riscv_exu #(
          // builds the flush to the trap vector here.
          if (lsu_valid && lsu_done && lsu_rvfi_valid) begin
             rob_done[lsu_tag] <= 1'b1;
-            rob_write_en[lsu_tag] <= lsu_write_en;
-            rob_data[lsu_tag] <= lsu_data;
+            if (lsu_pd != 0) begin
+               prf[lsu_pd] <= lsu_data;
+               prf_ready[lsu_pd] <= 1'b1;
+            end
             rob_rvfi[lsu_tag] <= lsu_rvfi;
             if (lsu_trap.valid) begin
                rob_rvfi[lsu_tag].pc_wdata <= riscv_pkg::trap_vector(csr, priv, lsu_trap.cause);
@@ -584,7 +624,6 @@ module riscv_exu #(
          end else if (lsu_valid && !lsu_busy && !lsu_done) begin
             rob_done[lsu_tag] <= 1'b1;
             rob_lost[lsu_tag] <= 1'b1;
-            rob_write_en[lsu_tag] <= 1'b0;
             rob_rvfi[lsu_tag].trap <= 1'b1;
             rob_rvfi[lsu_tag].rd_addr <= '0;
             rob_rvfi[lsu_tag].pc_wdata <=
@@ -593,12 +632,16 @@ module riscv_exu #(
             lsu_valid <= 1'b0;
          end
 
-         // Retirement frees the head; a younger dispatch to the same register below
-         // takes precedence over clearing its status.
+         // Retirement frees the head and commits its renaming, releasing the physical
+         // register it replaced (never the one dispatch allocates below).
          if (retire_valid) begin
             head <= head + 1'b1;
-            if (rob_rd[head] != 0 && rst_tag[rob_rd[head]] == head)
-               rst_valid[rob_rd[head]] <= 1'b0;
+            if (commit) begin
+               cmap[rob_rd[head]] <= rob_pd[head];
+               cused[rob_pd[head]] <= 1'b1;
+               cused[rob_old_pd[head]] <= 1'b0;
+               free[rob_old_pd[head]] <= 1'b1;
+            end
             if (head_special) begin
                spec_valid <= 1'b0;
                spec_block <= 1'b0;
@@ -616,21 +659,20 @@ module riscv_exu #(
             rob_lost[tail] <= 1'b0;
             rob_md[tail] <= md_vld;
             rob_rd[tail] <= idu.rd;
-            rob_write_en[tail] <= idu.rd != 0;
-            rob_data[tail] <= '0;
+            rob_alloc[tail] <= idu.rd != 0;
+            rob_pd[tail] <= dispatch_pd;
+            rob_old_pd[tail] <= map[idu.rd];
             rob_rvfi[tail] <= issue_rvfi;
             if (idu.rd != 0) begin
-               rst_valid[idu.rd] <= 1'b1;
-               rst_tag[idu.rd] <= tail;
+               map[idu.rd] <= alloc_tag;
+               free[alloc_tag] <= 1'b0;
+               prf_ready[alloc_tag] <= alu_vld || ctl_vld;
+               prf[alloc_tag] <= alu_vld ? alu_data : ctl_data;
             end
             if (alu_vld) begin
-               rob_write_en[tail] <= alu_write_en && idu.rd != 0;
-               rob_data[tail] <= alu_data;
                rob_rvfi[tail] <= alu_rvfi;
             end
             if (ctl_vld) begin
-               rob_write_en[tail] <= ctl_write_en;
-               rob_data[tail] <= ctl_data;
                rob_rvfi[tail] <= ctl_rvfi;
                if (ctl_special) begin
                   spec_valid <= 1'b1;
@@ -661,21 +703,31 @@ module riscv_exu #(
                spec_csr_write_en <= 1'b0;
                lsu_valid <= 1'b1;
                lsu_tag <= tail;
+               lsu_pd <= dispatch_pd;
             end
             if (md_vld) begin
                md_valid <= 1'b1;
                md_tag <= tail;
+               md_pd <= dispatch_pd;
             end
          end
          count <= count + (dispatch ? 1'b1 : 1'b0) - (retire_valid ? 1'b1 : 1'b0);
 
-         // A retiring trap or redirect discards every younger entry. Dispatch is
-         // blocked whenever one is pending, so nothing dispatches this cycle.
+         // A retiring trap or redirect discards every younger entry and their
+         // renamings: the speculative map and free list return to the committed state
+         // (including this retirement's commit). Dispatch is blocked whenever one is
+         // pending, so nothing dispatches this cycle.
          if (retire_valid && ret_flush) begin
             head <= '0;
             tail <= '0;
             count <= '0;
-            rst_valid <= '0;
+            for (int i = 0; i < 32; i++) map[i] <= cmap[i];
+            free <= ~cused;
+            if (commit) begin
+               map[rob_rd[head]] <= rob_pd[head];
+               free[rob_pd[head]] <= 1'b0;
+               free[rob_old_pd[head]] <= 1'b1;
+            end
             spec_valid <= 1'b0;
             spec_block <= 1'b0;
             lost_block <= 1'b0;

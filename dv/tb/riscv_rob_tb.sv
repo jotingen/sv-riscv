@@ -1,6 +1,8 @@
-// Reorder buffer: an independent ALU op completes behind a long divide, a slow load fills
-// the ROB with younger completed ALU ops (backpressure and wraparound), retirement stays
-// in program order, and a faulting load squashes the younger instruction behind it.
+// Reorder buffer and renaming: an independent ALU op completes behind a long divide, a slow
+// load fills the ROB with younger completed ALU ops (backpressure, wraparound, and 16
+// in-flight renamings of x4), retirement stays in program order, and a faulting load
+// squashes the younger divide behind it, whose late result must not reach the physical
+// registers the trap handler reallocates. The free list is checked every cycle.
 `timescale 1ns / 1ps
 module riscv_rob_tb;
    localparam int ADDS = 24;
@@ -24,6 +26,8 @@ module riscv_rob_tb;
    integer data_requests = 0;
    integer max_count = 0;
    logic squashed_seen = 0;
+   logic late_md_seen = 0;
+   integer in_flight;
 
    riscv_top dut (.*);
    bind riscv_top riscv_assert riscv_assert_inst (.*);
@@ -37,6 +41,13 @@ module riscv_rob_tb;
       if (addr >= 'h214 && addr < ADDS_END) return 32'h00120213;  // addi x4,x4,1
       case (addr)
          32'h000: instruction = 32'h00100413;   // trap handler: addi x8,x0,1
+         32'h004: instruction = 32'h00200513;   // addi x10,x0,2
+         32'h008: instruction = 32'h00300593;   // addi x11,x0,3
+         32'h00c: instruction = 32'h00400613;   // addi x12,x0,4
+         32'h010: instruction = 32'h00508013;   // addi x0,x1,5
+         32'h040: instruction = 32'h00a406b3;   // add x13,x8,x10
+         32'h044: instruction = 32'h00b686b3;   // add x13,x13,x11
+         32'h048: instruction = 32'h00c686b3;   // add x13,x13,x12
          32'h200: instruction = 32'h06400093;   // addi x1,x0,100
          32'h204: instruction = 32'h00700113;   // addi x2,x0,7
          32'h208: instruction = 32'h0220c1b3;   // div x3,x1,x2
@@ -44,7 +55,7 @@ module riscv_rob_tb;
          32'h210: instruction = 32'h00002303;   // lw x6,0(x0) (slow)
          ADDS_END: instruction = 32'h004302b3;  // add x5,x6,x4
          ADDS_END + 4: instruction = 32'h00402303;  // lw x6,4(x0) (bus error)
-         ADDS_END + 8: instruction = 32'h00100393;  // addi x7,x0,1 (squashed)
+         ADDS_END + 8: instruction = 32'h0220c3b3;  // div x7,x1,x2 (squashed)
          default: instruction = 32'h00000013;
       endcase
    endfunction
@@ -64,6 +75,14 @@ module riscv_rob_tb;
             bus_inst_rsp.Ack <= 1'b1;
          end
          if (dut.riscv_exu.count > max_count) max_count <= dut.riscv_exu.count;
+         if (dut.riscv_exu.md_done && !dut.riscv_exu.md_valid) late_md_seen <= 1;
+         // Every physical register is x0, committed, renamed by a ROB entry, or free.
+         in_flight = 0;
+         for (int k = 0; k < dut.riscv_exu.count; k++)
+            in_flight += 32'(dut.riscv_exu.rob_alloc[4'(dut.riscv_exu.head + k)]);
+         if ($countones(dut.riscv_exu.free) != dut.riscv_exu.PHYS_REGS - 32 - in_flight)
+            $fatal(1, "free list leak: %0d free, %0d renamed", $countones(dut.riscv_exu.free), in_flight);
+         if (dut.riscv_exu.prf[0] != 0 || dut.riscv_exu.free[0]) $fatal(1, "x0 physical register");
          if (bus_data_req.Cyc && bus_data_req.Stb && data_delay == 0) begin
             data_requests <= data_requests + 1;
             data_delay <= 1;
@@ -99,13 +118,20 @@ module riscv_rob_tb;
                if (rvfi[0].pc_rdata != ADDS_END + 4 || !rvfi[0].trap || rvfi[0].rd_addr != 0)
                   $fatal(1, "load access fault");
                if (!squashed_seen) $fatal(1, "nothing dispatched behind the faulting load");
-            end else if (retired == 7 + ADDS) begin
-               if (rvfi[0].pc_rdata != 0 || rvfi[0].rd_addr != 8)
-                  $fatal(1, "younger instruction retired after the fault");
-               if (dut.riscv_reg.registers[7] != 0) $fatal(1, "squashed write reached x7");
-               events.check("riscv_rob_tb");
-               $display("riscv_rob_tb passed");
-               $finish;
+            end else if (retired > 6 + ADDS) begin
+               if (rvfi[0].pc_rdata == ADDS_END + 8) $fatal(1, "squashed divide retired");
+               if (retired == 7 + ADDS && (rvfi[0].pc_rdata != 0 || rvfi[0].rd_addr != 8))
+                  $fatal(1, "trap handler");
+               if (rvfi[0].pc_rdata == 'h48) begin
+                  if (rvfi[0].rd_addr != 13 || rvfi[0].rd_wdata != 10)
+                     $fatal(1, "registers renamed after the flush were corrupted");
+                  if (!late_md_seen) $fatal(1, "the squashed divide did not finish after the flush");
+                  if (dut.riscv_exu.prf[dut.riscv_exu.cmap[7]] != 0)
+                     $fatal(1, "squashed write reached x7");
+                  events.check("riscv_rob_tb");
+                  $display("riscv_rob_tb passed");
+                  $finish;
+               end
             end
             retired <= retired + 1;
          end

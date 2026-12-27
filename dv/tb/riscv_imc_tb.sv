@@ -31,7 +31,7 @@ module riscv_imc_tb;
    riscv_pkg::ras_error_t expect_ras = '0;
    logic [31:0] fetch_fault_addr = '0;
    riscv_pkg::op seen = '0;
-   logic [31:0] rs1_data, rs2_data, register_write_data;
+   logic [31:0] register_write_data;
    logic register_write_en;
    logic [4:0] register_write;
    wishbone_pkg::bus_req_t bus_req;
@@ -55,11 +55,6 @@ module riscv_imc_tb;
    riscv_event_checker events (
       .clock(clock), .reset(reset), .trap(trap), .ras_error(ras_error),
       .retire_valid(rvfi_valid[0]), .retire_pc(rvfi[0].pc_rdata)
-   );   riscv_reg registers (
-      .clock(clock), .reset(reset),
-      .rs1_addr(idu.rs1), .rs2_addr(idu.rs2),
-      .rs1_data(rs1_data), .rs2_data(rs2_data),
-      .write_en(register_write_en), .write_addr(register_write), .write_data(register_write_data)
    );
    riscv_rvfimon monitor (
       .clock(clock), .reset(reset || !monitor_enable),

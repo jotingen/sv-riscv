@@ -15,6 +15,7 @@ match the DE10-Nano project's 32-bit Wishbone package.
 | Serialized baseline (`378a746` RTL, fitted at `2ba5a13eb905`) | Performance: 73.402 (1 iteration), 73.405 (3 iterations). Validation: 73.404 (1 iteration). Both seed sets matched reference CRCs. | 0.734 (preliminary) | 74.06 MHz |
 | In-order ALU overlap with writeback forwarding | Performance: 73.506 (3 iterations). Validation: 73.504 (1 iteration). Both seed sets matched reference CRCs. | 0.735 (preliminary) | 72.56 MHz |
 | 16-entry ROB, in-order dispatch, out-of-order completion | Performance: 77.999 (3 iterations). Validation: 77.976 (1 iteration). Both seed sets matched reference CRCs. | 0.780 (preliminary) | 52.53 MHz |
+| Register renaming (48 physical registers) | Performance: 77.999 (3 iterations). Validation: 77.976 (1 iteration). Both seed sets matched reference CRCs. | 0.780 (preliminary) | 51.80 MHz |
 
 The baseline used Verilator 5.054 and xPack GCC 15.2.0 with
 `-O2 -march=rv32imc_zicsr -mabi=ilp32`. CoreMark/MHz is performance
@@ -74,15 +75,18 @@ Instructions dispatch in program order into a 16-entry reorder buffer (ROB)
 and retire from it in order. ALU and control results complete at dispatch;
 multiply/divide and load/store results complete later, so independent ALU
 instructions keep dispatching behind a divide or an outstanding load.
-A register status table names the youngest in-flight writer of each register,
-and operands come from that ROB entry or the architectural register file.
-A dependent instruction waits until its producer completes. At most one
+Each nonzero destination is renamed at dispatch to a free register in a
+48-entry physical register file; retirement commits the mapping and frees the
+register it replaced. Operands are read from the physical register file, so
+values never move at retirement. A dependent instruction waits until its
+producer completes. At most one
 multiply/divide and one memory access are in flight. A memory access waits for
 older multiplies/divides and taken-branch resolution, so it is never
 speculative. System, CSR, and fence instructions dispatch only into an empty
 ROB. Register writeback, redirects, traps, and RVFI are emitted at retirement
 on channel 0; the other RVFI channels remain inactive. A trap or redirect at
-retirement discards all younger ROB entries.
+retirement discards all younger ROB entries and restores the rename map and
+free list from the committed state.
 All 40 RV32I, eight RV32M, and eleven RV32A operations, the 27 integer RV32C
 forms, the six Zicsr instructions, `FENCE.I`, `MRET`, and `WFI` have
 execution paths. `FENCE` completes without an additional bus operation because
@@ -262,7 +266,7 @@ Initialize the submodules after cloning with
 
 `rtl\riscv_exu_muldiv.sv` is a multi-cycle unit with a `start`/`busy`/`done`
 handshake, written in portable SystemVerilog. The EXU starts it at dispatch,
-records the result in the operation's ROB entry when the unit signals `done`,
+records the result in the operation's physical register when the unit signals `done`,
 and keeps dispatching independent instructions meanwhile. A multiply registers its sign-extended 33-bit operands, then
 registers the 66-bit product; neither has a reset, so Quartus packs them into
 the DSP block input and output registers. MUL, MULH, MULHSU and MULHU take 2
@@ -285,7 +289,7 @@ The instruction coverage is split across these suites:
 | `riscv_imc_tb` | Every RV32IMAC, Zicsr, and Zifencei operation, `MRET`, and `WFI` through decode, execution, and retirement, including divide-by-zero, signed division overflow, illegal CSR accesses, counters, LR/SC and AMOs, fetch faults, data bus errors and timeouts, `WFI` stalls, direct/vectored interrupt priority and masking, and dependent back-to-back multiply/divide chains, an interrupt raised during a divide, and hardware error traps (wrong PC, corrupted decode, lost LSU response, lost multiply/divide result) with their RERI events. Uses the RVFI ISA monitor where supported, with explicit checks elsewhere. |
 | `riscv_idu_tb` | All 49,152 encodings with a compressed instruction prefix, compared against an independent RV32I expansion for legality, register operands, and immediates. |
 | `riscv_pipeline_tb` | Actual Wishbone fetch, mixed-width calls/returns, in-order retirement, `FENCE` after a delayed store, and fetch from the trap vector. |
-| `riscv_rob_tb` | Reorder buffer: an ALU result completing behind a divide, a slow load filling all 16 entries (backpressure and wraparound), in-order retirement and operand forwarding from the ROB, and a faulting load discarding the younger instruction dispatched behind it. |
+| `riscv_rob_tb` | Reorder buffer and renaming: an ALU result completing behind a divide, a slow load filling all 16 entries (backpressure, wraparound, and 16 in-flight renamings of one register), in-order retirement and operand forwarding, a faulting load discarding the younger divide dispatched behind it, its late result being dropped, x0 writes, and free-list accounting every cycle. |
 | `riscv_exu_lsu_tb` | Load/store widths and byte lanes, sign extension, backpressure, data traps and recovery, LR/SC reservations, all AMOs, and atomic misalignment and bus errors. |
 | `riscv_csr_tb` | Generated CSR reset values, access checks, write masks and WARL retention, aliases, `mip`/`mie`, counters and inhibit, the `time` input, and `mstatus` updates on trap entry and `MRET`. |
 | `riscv_ifu_wishbone_tb` | Fetch backpressure and redirects, precise fetch faults including straddling instructions and recovery, and uncorrected deferred (UED) events for discarded fetch errors. |
