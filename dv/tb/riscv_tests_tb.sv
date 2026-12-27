@@ -1,7 +1,7 @@
 // Harness for riscv-tests p-environment programs: loads a byte hex image into a shared
 // memory behind both Wishbone ports and finishes when the program writes tohost.
 // Plusargs: +hex=<file> +tohost=<hex address> [+entry=<hex address>] [+name=<test>]
-// [+timeout=<cycles>] [+trace]. An entry point away from RESET_PC gets a JAL trampoline.
+// [+timeout=<cycles>] [+trace] [+profile]. An entry point away from RESET_PC gets a JAL trampoline.
 // Bare-metal programs can use +console=<hex address> and +strict-traps.
 `timescale 1ns / 1ps
 
@@ -11,6 +11,11 @@ module riscv_tests_tb
 `endif
    ;
    localparam int MEMORY_BYTES = 1 << 18;
+`ifdef FETCH_LINES
+   localparam bit USE_FETCH_LINES = 1;
+`else
+   localparam bit USE_FETCH_LINES = 0;
+`endif
 
 `ifndef EXTERNAL_CLOCK
    logic clock = 0;
@@ -20,6 +25,8 @@ module riscv_tests_tb
    bit reset_edge_seen = 0;
    wishbone_pkg::bus_req_t bus_inst_req, bus_data_req;
    wishbone_pkg::bus_rsp_t bus_inst_rsp, bus_data_rsp;
+   logic bus_inst_line_valid = 0;
+   logic [127:0] bus_inst_line_data;
    wishbone_pkg::bus_req_t bus_req [2];
    wishbone_pkg::bus_rsp_t bus_rsp [2];
    logic bus_inst_fault, bus_data_fault;
@@ -44,8 +51,9 @@ module riscv_tests_tb
    longint unsigned cycles = 0;
    longint unsigned retired = 0;
    logic trace = 0;
+   logic profile = 0;
 
-   riscv_top dut (.*);
+   riscv_top #(.RAM_BYTES(MEMORY_BYTES), .FETCH_LINES(USE_FETCH_LINES)) dut (.*);
    bind riscv_top riscv_assert riscv_assert_inst (.*);
    // The programs check their own traps, so traps are only recorded; RERI events and
    // hangs still fail.
@@ -75,12 +83,14 @@ module riscv_tests_tb
       if (value == 1) begin
          events.check(name);
          $display("riscv_tests_tb %s passed (%0d retirements, %0d cycles)", name, retired, cycles);
+         if (profile) print_profile();
          $finish;
       end else
          $fatal(1, "%s failed: test %0d (tohost=%h)", name, value >> 1, value);
    endtask
 
    always @(posedge clock) begin
+      bus_inst_line_valid <= 1'b0;
       if (reset) begin
          bus_rsp[0] <= '0;
          bus_rsp[1] <= '0;
@@ -97,6 +107,11 @@ module riscv_tests_tb
                   bus_rsp[port].Err <= 1'b1;
                end else begin
                   bus_rsp[port].Ack <= 1'b1;
+                  if (USE_FETCH_LINES && port == 1) begin
+                     bus_inst_line_valid <= 1'b1;
+                     for (int byte_idx = 0; byte_idx < 16; byte_idx++)
+                        bus_inst_line_data[8*byte_idx+:8] <= memory[{base[31:4], 4'b0} + byte_idx];
+                  end
                   for (int lane = 0; lane < 4; lane++) begin
                      bus_rsp[port].Data[8*lane+:8] <= memory[base + lane];
                      if (bus_req[port].We && bus_req[port].Sel[lane])
@@ -123,6 +138,118 @@ module riscv_tests_tb
       end
    end
 
+   // +profile: per-cycle EXU accounting. Each cycle without a dispatch is charged
+   // to the first blocking reason; ALU readiness counts queued operations whose
+   // operands are available, and ordered-lane stalls are charged to their cause.
+   typedef enum int {
+      D_ALU, D_BRANCH, D_SYSTEM, D_LSU, D_MD,
+      S_FRONTEND, S_HW_IRQ, S_ROB_FULL, S_CONTROL, S_SPEC_BLOCK, S_FREE_LIST, S_IQ_FULL,
+      S_ORDERED_SLOT, S_SYSTEM_DRAIN, S_OTHER,
+      O_LANE, O_SPEC, O_UNIT_BUSY, O_MEM_QUEUE, O_OPERANDS,
+      U_LSU_BUSY, U_MD_BUSY, U_ALU_ISSUE,
+      F_FLUSH, F_REFILL, F_STEADY, F_FETCH_REQ, F_FETCH_ACK, F_BRANCH, F_BRANCH_MISS,
+      P_COUNT
+   } profile_t;
+   longint unsigned prof[P_COUNT];
+   longint unsigned ready_hist[4];
+   longint unsigned iq_backlog = 0;
+   logic refilling = 0;
+
+   function automatic logic prof_available(input int src);
+      logic available;
+      available = dut.riscv_exu.prf_ready[src];
+      for (int u = 0; u < dut.riscv_exu.ALU_UNITS; u++)
+         available |= dut.riscv_exu.issue_stage.early_valid[u]
+                   && int'(dut.riscv_exu.issue_stage.early_pd[u]) == src;
+      return available;
+   endfunction
+
+   always @(posedge clock) begin
+      if (profile && !reset) begin
+         int ready;
+         if (dut.riscv_exu.dispatch) begin
+            if (dut.riscv_exu.alu_supported) prof[D_ALU]++;
+            else if (dut.riscv_exu.is_branch) prof[D_BRANCH]++;
+            else if (dut.riscv_exu.ctl_supported) prof[D_SYSTEM]++;
+            else if (dut.riscv_exu.lsu_supported) prof[D_LSU]++;
+            else prof[D_MD]++;
+         end else if (!dut.riscv_exu.idu_vld) prof[S_FRONTEND]++;
+         else if (dut.riscv_exu.int_pending || dut.riscv_exu.hw_ras.valid || dut.riscv_exu.irq_block)
+            prof[S_HW_IRQ]++;
+         else if (dut.riscv_exu.rob_full) prof[S_ROB_FULL]++;
+         else if (dut.riscv_exu.control_pending) prof[S_CONTROL]++;
+         else if (dut.riscv_exu.spec_block || dut.riscv_exu.lost_block) prof[S_SPEC_BLOCK]++;
+         else if (dut.riscv_exu.idu.rd != 0 && !dut.riscv_exu.alloc_valid) prof[S_FREE_LIST]++;
+         else if (dut.riscv_exu.alu_supported) prof[S_IQ_FULL]++;
+         else if (!dut.riscv_exu.ordered_ready) prof[S_ORDERED_SLOT]++;
+         else if (dut.riscv_exu.is_system) prof[S_SYSTEM_DRAIN]++;
+         else prof[S_OTHER]++;
+
+         if (dut.riscv_exu.ordered_pending
+             && !dut.riscv_exu.issue_stage.select_valid[dut.riscv_exu.ORDERED_LANE]) begin
+            if (dut.riscv_exu.read_valid[dut.riscv_exu.ORDERED_LANE]
+                || dut.riscv_exu.exec_valid[dut.riscv_exu.ORDERED_LANE]) begin
+               if (dut.riscv_exu.ordered.unit_sel != 2) prof[O_LANE]++;
+               else if (!dut.riscv_exu.mem_ready) prof[O_MEM_QUEUE]++;
+               else prof[O_OPERANDS]++;
+            end else if (dut.riscv_exu.ordered.unit_sel == 2 && !dut.riscv_exu.mem_ready)
+               prof[O_MEM_QUEUE]++;
+            else if (dut.riscv_exu.ordered.unit_sel == 3 && dut.riscv_exu.md_free == 0)
+               prof[O_UNIT_BUSY]++;
+            else if (dut.riscv_exu.spec_valid || dut.riscv_exu.spec_block || dut.riscv_exu.mem_fault_valid
+                || (dut.riscv_exu.ordered.unit_sel == 1 && dut.riscv_exu.mem_pending)) prof[O_SPEC]++;
+            else prof[O_OPERANDS]++;
+         end
+         if (dut.riscv_exu.mem_pending) prof[U_LSU_BUSY]++;
+         if (dut.riscv_exu.md_busy != 0) prof[U_MD_BUSY]++;
+         if (dut.riscv_exu.alu_vld != 0) prof[U_ALU_ISSUE]++;
+         if (dut.riscv_exu.flush) begin
+            prof[F_FLUSH]++;
+            refilling = 1;
+         end else if (dut.riscv_exu.dispatch) refilling = 0;
+         if (!dut.riscv_exu.dispatch && !dut.riscv_exu.idu_vld && !dut.riscv_exu.flush) begin
+            if (refilling) prof[F_REFILL]++; else prof[F_STEADY]++;
+         end
+         if (bus_inst_req.Cyc && bus_inst_req.Stb) prof[F_FETCH_REQ]++;
+         if (bus_inst_rsp.Ack) prof[F_FETCH_ACK]++;
+         if (dut.riscv_exu.ctl_vld && dut.riscv_exu.ctl_branch) begin
+            prof[F_BRANCH]++;
+            if (dut.riscv_exu.ctl_redirect) prof[F_BRANCH_MISS]++;
+         end
+
+         ready = 0;
+         for (int i = 0; i < dut.riscv_exu.IQ_DEPTH; i++)
+            if (dut.riscv_exu.issue_stage.iq_valid[i]
+                && prof_available(int'(dut.riscv_exu.issue_stage.iq[i].ps1))
+                && prof_available(int'(dut.riscv_exu.issue_stage.iq[i].ps2))) ready++;
+         ready_hist[ready > 3 ? 3 : ready]++;
+         if (ready > dut.riscv_exu.ALU_UNITS) iq_backlog += ready - dut.riscv_exu.ALU_UNITS;
+      end
+   end
+
+   task automatic print_profile();
+      string names[P_COUNT] = '{
+         "dispatch ALU", "dispatch branch/jump", "dispatch system/CSR", "dispatch load/store",
+         "dispatch mul/div", "stall: frontend empty", "stall: interrupt/hw error",
+         "stall: ROB full", "stall: control op in issue/read/execute",
+         "stall: control/LSU effect until retire", "stall: free list", "stall: ALU queue full",
+         "stall: ordered slot occupied", "stall: system op waits for empty ROB", "stall: other",
+         "ordered wait: lane busy", "ordered wait: older memory/control in flight",
+         "ordered wait: unit busy", "ordered wait: memory queue full", "ordered wait: operands",
+         "memory work pending cycles", "mul/div busy cycles", "ALU result cycles",
+         "flushes (redirects/traps at retirement)", "frontend empty: refilling after flush",
+         "frontend empty: steady state", "fetch request cycles (Cyc&Stb)", "fetch beats acknowledged",
+         "branches/jumps resolved", "branch/jump prediction misses"
+      };
+      $display("EXU profile (%0d cycles, ALU_UNITS=%0d MD_UNITS=%0d):", cycles,
+               dut.riscv_exu.ALU_UNITS, dut.riscv_exu.MD_UNITS);
+      for (int p = 0; p < P_COUNT; p++)
+         $display("  %-44s %10d  %5.1f%%", names[p], prof[p], 100.0 * prof[p] / cycles);
+      $display("  ready queued ALU ops per cycle: 0=%0d 1=%0d 2=%0d 3+=%0d",
+               ready_hist[0], ready_hist[1], ready_hist[2], ready_hist[3]);
+      $display("  ready ALU ops left waiting for an ALU lane (op-cycles): %0d", iq_backlog);
+   endtask
+
    initial begin
       events.allow_traps = !$test$plusargs("strict-traps");
       foreach (memory[n]) memory[n] = 0;
@@ -132,6 +259,7 @@ module riscv_tests_tb
       if (!$value$plusargs("name=%s", name)) name = hex;
       void'($value$plusargs("timeout=%d", timeout));
       trace = $test$plusargs("trace");
+      profile = $test$plusargs("profile");
       $readmemh(hex, memory);
       void'($value$plusargs("entry=%h", entry));
       if (entry != riscv_pkg::RESET_PC) begin

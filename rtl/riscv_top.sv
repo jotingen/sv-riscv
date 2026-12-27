@@ -4,11 +4,17 @@
 // Fetch and data accesses are translated by Sv32 TLBs (riscv_mmu_port) that share
 // one page-table walker (riscv_ptw); PTE reads use the data bus.
 module riscv_top #(
-   parameter int BUS_TIMEOUT = 1024
+   parameter int BUS_TIMEOUT = 1024,
+   // Optional side-effect-free physical RAM window with pipelined Wishbone reads.
+   parameter logic [31:0] RAM_BASE = 0, RAM_BYTES = 0,
+   parameter bit PREDICT_BRANCHES = 1,
+   parameter bit FETCH_LINES = 0
 ) (
    input logic clock,
    input logic reset,
    input wishbone_pkg::bus_rsp_t bus_inst_rsp,
+   input logic bus_inst_line_valid,
+   input logic [127:0] bus_inst_line_data,
    output wishbone_pkg::bus_req_t bus_inst_req,
    input wishbone_pkg::bus_rsp_t bus_data_rsp,
    output wishbone_pkg::bus_req_t bus_data_req,
@@ -49,11 +55,19 @@ module riscv_top #(
    logic flush;
    logic [31:0] flush_addr;
    logic [63:0] flush_seq;
+   logic br_invalidate;
+   riscv_pkg::br_update_t br_update;
    riscv_pkg::ras_error_t ifu_ras, exu_ras, ptw_ras;
 
    // One RERI event per cycle; the most severe wins and a dropped one sets lost.
    assign ras_error = riscv_pkg::ras_merge(riscv_pkg::ras_merge(exu_ras, ifu_ras), ptw_ras);
    assign bus_data_fault = lsu_bus_fault || ptw_bus_fault;
+   assign br_invalidate =
+        tlb_flush
+      | (  retire
+         & (rvfi[0].insn[14:12] == 3'b001)
+         & (rvfi[0].insn[6:0] == 7'h0f)
+        );
 
    // Translation contexts. Fetch translates in S and U; data accesses use MPP as
    // their privilege when mstatus.MPRV is set in M-mode. Any satp write flushes the
@@ -90,11 +104,12 @@ module riscv_top #(
    );
 
    riscv_ifu #(
-      .BUS_TIMEOUT(BUS_TIMEOUT)
+      .BUS_TIMEOUT(BUS_TIMEOUT), .PREDICT_BRANCHES(PREDICT_BRANCHES), .FETCH_LINES(FETCH_LINES)
    ) riscv_ifu (
       .clock(clock),
       .reset(reset),
       .bus_rsp(bus_inst_rsp),
+      .bus_line_valid(bus_inst_line_valid), .bus_line_data(bus_inst_line_data),
       .bus_req(bus_inst_req),
       .bus_fault(bus_inst_fault),
       .ras_error(ifu_ras),
@@ -106,10 +121,11 @@ module riscv_top #(
       .ifu_ready(ifu_ready),
       .flush(flush),
       .flush_addr(flush_addr),
+      .br_update(br_update), .br_invalidate(br_invalidate),
       .ifu_vld(ifu_vld),
       .ifu(ifu)
    );
-   riscv_idu riscv_idu (
+   riscv_idu #(.QUEUE_DEPTH(FETCH_LINES ? 4 : 1)) riscv_idu (
       .clock(clock),
       .reset(reset),
       .idu_ready(idu_ready),
@@ -122,7 +138,8 @@ module riscv_top #(
       .idu(idu)
    );
    riscv_exu #(
-      .BUS_TIMEOUT(BUS_TIMEOUT)
+      .BUS_TIMEOUT(BUS_TIMEOUT), .RAM_BASE(RAM_BASE), .RAM_BYTES(RAM_BYTES),
+      .SPECULATE_ALU(FETCH_LINES)
    ) riscv_exu (
       .clock(clock),
       .reset(reset),
@@ -156,6 +173,7 @@ module riscv_top #(
       .flush(flush),
       .flush_addr(flush_addr),
       .flush_seq(flush_seq),
+      .br_update(br_update),
       .rvfi_valid(rvfi_valid),
       .rvfi(rvfi)
    );

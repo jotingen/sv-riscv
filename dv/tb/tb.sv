@@ -86,7 +86,7 @@ module tb ();
       end
    end
 
-   riscv_top DUT (.*);
+   riscv_top DUT (.bus_inst_line_valid(1'b0), .bus_inst_line_data('0), .*);
 
    bind riscv_top riscv_assert riscv_assert_inst (.*);
 

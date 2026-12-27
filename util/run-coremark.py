@@ -16,7 +16,6 @@ MODEL = WORK / "verilator"
 PORT = ROOT / "dv" / "sw" / "coremark"
 TB = "riscv_tests_tb"
 EXE = ".exe" if os.name == "nt" else ""
-SIM = MODEL / (TB + EXE)
 CLOCK_HZ = 100_000_000  # riscv_tests_tb toggles the clock every 5 ns.
 REVISION = "96a71e474305e2ba177bcc5427a46f5429582bc8"
 SOURCES = ("core_list_join", "core_main", "core_matrix", "core_state", "core_util")
@@ -40,10 +39,10 @@ def build_simulator(args):
         or Path(path).name in {"riscv_assert.sv", "riscv_event_checker.sv"})
     sources.append(ROOT / "dv" / "tb" / (TB + ".sv"))
     exe = verilator_build.build(
-        TB, sources, args.mdir or MODEL, timing=False, main_cpp=ROOT / "dv" / "tb" / "riscv_tests_main.cpp",
+        TB, sources, args.mdir, timing=False, main_cpp=ROOT / "dv" / "tb" / "riscv_tests_main.cpp",
         waves=args.waves, verilator=args.verilator, cxx=args.cxx, jobs=args.jobs,
-        defines=["EXTERNAL_CLOCK"])
-    print(exe.relative_to(ROOT))
+        defines=["EXTERNAL_CLOCK", *(["FETCH_LINES"] if args.fetch_lines else [])])
+    print(exe)
 
 
 def source_tree(source):
@@ -64,7 +63,8 @@ def source_tree(source):
 
 
 def benchmark(args):
-    if not SIM.is_file():
+    sim = args.mdir / (TB + EXE)
+    if not sim.is_file():
         raise ValueError("simulator missing; run with --build-simulator first")
     gcc = args.gcc or next((path for prefix in ("riscv-none-elf", "riscv32-unknown-elf",
                "riscv64-unknown-elf") if (path := shutil.which(prefix + "-gcc"))), None)
@@ -72,7 +72,7 @@ def benchmark(args):
     if not gcc:
         raise ValueError("bare-metal RISC-V GCC not found; pass --gcc or set RISCV_GCC")
     source = source_tree(args.source)
-    stem = WORK / f"{args.mode}-{args.iterations}"
+    stem = WORK / f"{args.mode}-{args.iterations}{'-lines' if args.fetch_lines else ''}"
     elf, image, log = (stem.with_suffix(ext) for ext in (".elf", ".hex", ".log"))
     flags = ("-O2", "-march=rv32imc_zicsr", "-mabi=ilp32", "-mcmodel=medany",
              "-ffreestanding", "-msmall-data-limit=0", "-mno-relax")
@@ -89,8 +89,9 @@ def benchmark(args):
     print(f"Running {args.mode}; output: {log.relative_to(ROOT)}", flush=True)
     with log.open("w", encoding="ascii") as report:
         result = subprocess.run([
-            SIM, f"+hex={image}", f"+tohost={symbols['tohost']}", f"+console={symbols['console']}",
+            sim, f"+hex={image}", f"+tohost={symbols['tohost']}", f"+console={symbols['console']}",
             "+name=CoreMark", f"+timeout={args.cycles}", "+strict-traps",
+            *(["+profile"] if args.profile else []),
         ], cwd=WORK, stdout=report, stderr=subprocess.STDOUT)
     text = log.read_text(encoding="ascii", errors="replace")
     print(text, end="")
@@ -126,14 +127,17 @@ def main():
     parser.add_argument("--verilator", default=os.getenv("VERILATOR"))
     parser.add_argument("--cxx", default=os.getenv("CXX"))
     parser.add_argument("--waves", action="store_true", help="build with VCD tracing (+waves=<file>)")
-    parser.add_argument("--mdir", type=Path, help="model directory (default dv/sim/coremark/verilator)")
+    parser.add_argument("--mdir", type=Path, help="override the simulator model directory")
+    parser.add_argument("--fetch-lines", action="store_true", help="use the 128-bit instruction-line model")
     parser.add_argument("-j", "--jobs", type=int, default=min(os.cpu_count() or 1, 8))
     parser.add_argument("--gcc", default=os.getenv("RISCV_GCC"))
     parser.add_argument("--source", type=Path, help="reuse a clean checkout at the pinned revision")
     parser.add_argument("--mode", choices=CRCS, default="performance")
     parser.add_argument("--iterations", type=int, default=1)
     parser.add_argument("--cycles", type=int, default=20_000_000)
+    parser.add_argument("--profile", action="store_true", help="print EXU stall and unit-utilization counts")
     args = parser.parse_args()
+    args.mdir = args.mdir.resolve() if args.mdir else (MODEL.with_name("verilator-lines") if args.fetch_lines else MODEL)
     if args.jobs < 1 or not 0 < args.iterations < 2**31 or not 0 < args.cycles < 2**32:
         parser.error("jobs, iterations and cycles must be positive and fit their counters")
     try:

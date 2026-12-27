@@ -35,7 +35,7 @@ module riscv_rob_tb;
    logic flushed = 0;
    integer in_flight;
 
-   riscv_top dut (.*);
+   riscv_top dut (.bus_inst_line_valid(1'b0), .bus_inst_line_data('0), .*);
    bind riscv_top riscv_assert riscv_assert_inst (.*);
    riscv_event_checker events (
       .clock(clock), .reset(reset), .trap(dut.trap), .ras_error(ras_error),

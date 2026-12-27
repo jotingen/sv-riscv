@@ -5,7 +5,8 @@ param(
    [ValidateSet('Verilator', 'Questa')]
    [string]$Simulator = 'Verilator',
    # Verilator only: dump a VCD of each test next to its log.
-   [switch]$Waves
+   [switch]$Waves,
+   [switch]$FetchLines
 )
 
 # Builds riscv-tests p-environment programs with a bare-metal RISC-V GCC, linked at the
@@ -177,10 +178,14 @@ try {
       if (-not $python) { throw 'Python is required to build the Verilator model.' }
       $modelArgs = @()
       $modelDir = Join-Path $root 'dv\sim\coremark\verilator'
+      if ($FetchLines) {
+         $modelDir += '-lines'
+         $modelArgs += '--fetch-lines'
+      }
       if ($Waves) {
          # A separate traced model keeps the CoreMark model fast.
-         $modelDir = Join-Path $workDir 'verilator-waves'
-         $modelArgs = @('--waves', '--mdir', $modelDir)
+         $modelDir = Join-Path $workDir "$(Split-Path -Leaf $modelDir)-waves"
+         $modelArgs += @('--waves', '--mdir', $modelDir)
       }
       & $python.Source (Join-Path $root 'util\run-coremark.py') --build-simulator @modelArgs | Out-Host
       if ($LASTEXITCODE -ne 0) { throw 'Verilator build failed.' }
@@ -191,7 +196,8 @@ try {
    } else {
       if (Test-Path 'work') { Remove-Item -Recurse -Force 'work' }
       & (Join-Path $questaBin 'vlib.exe') 'work' | Out-Null
-      & (Join-Path $questaBin 'vlog.exe') -sv -work work -quiet @sources
+      $defines = if ($FetchLines) { @('+define+FETCH_LINES') } else { @() }
+      & (Join-Path $questaBin 'vlog.exe') -sv -work work -quiet @defines @sources
       if ($LASTEXITCODE -ne 0) { throw 'Questa compilation failed.' }
       & (Join-Path $questaBin 'vopt.exe') -quiet 'work.riscv_tests_tb' -o 'riscv_tests_opt' | Out-Null
       if ($LASTEXITCODE -ne 0) { throw 'Questa optimization failed.' }

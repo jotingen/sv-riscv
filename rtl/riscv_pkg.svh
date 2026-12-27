@@ -113,6 +113,7 @@ package riscv_pkg;
       logic [15:0] detail;
    } bus_error_t;
 
+
    // Hardware error event for the RISC-V RERI error record (riscv_reri). sev, c,
    // pri, ec, tt, and ait use the RERI encodings. The record's info register holds
    // {detail, site, unit, pc} and its supplemental info {seq, insn}, so unit/site
@@ -281,12 +282,49 @@ package riscv_pkg;
       logic ILLEGAL;
    } op;
 
+   function automatic logic [3:0] mem_byte_select(input logic [1:0] offset, input op ops);
+      if (ops.LB || ops.LBU || ops.SB) return 4'b0001 << offset;
+      if (ops.LH || ops.LHU || ops.SH) return 4'b0011 << offset;
+      return 4'b1111;
+   endfunction
+
+   function automatic logic mem_misaligned(input logic [1:0] offset, input op ops);
+      if (ops.LB || ops.LBU || ops.SB) return 1'b0;
+      if (ops.LH || ops.LHU || ops.SH) return offset[0];
+      return offset != 0;
+   endfunction
+
+   function automatic logic [31:0] mem_load_value(
+      input logic [31:0] word, input logic [1:0] offset, input op ops
+   );
+      logic [31:0] shifted;
+      shifted = word >> (8 * offset);
+      if (ops.LB) return {{24{shifted[7]}}, shifted[7:0]};
+      if (ops.LBU) return {24'b0, shifted[7:0]};
+      if (ops.LH) return {{16{shifted[15]}}, shifted[15:0]};
+      if (ops.LHU) return {16'b0, shifted[15:0]};
+      return shifted;
+   endfunction
+
+   localparam int BR_HISTORY_BITS = 12;
+   typedef struct packed {
+      logic taken;
+      logic [31:0] target;
+      logic [BR_HISTORY_BITS-1:0] history;
+   } br_prediction_t;
+   typedef struct packed {
+      logic conditional, indirect, taken, predicted_taken;
+      logic [31:0] pc, target;
+      logic [BR_HISTORY_BITS-1:0] history;
+   } br_update_t;
+
    // Fetched instruction; fault marks a fetch fault at fault_addr (data is then
    // zero): an instruction page fault if fault_page, otherwise an access fault with
    // fault_error the failed termination.
    typedef struct packed {
       logic [31:0] addr;
       logic [31:0] data;
+      br_prediction_t br;
       logic        fault;
       logic        fault_page;
       bus_error_t  fault_error;
@@ -300,6 +338,7 @@ package riscv_pkg;
       logic [31:0]  addr;
       logic [31:0]  addr_next;
       logic [31:0]  data;
+      br_prediction_t br;
       riscv_pkg::op op;
       logic         rd_used;
       logic [4:0]   rd;

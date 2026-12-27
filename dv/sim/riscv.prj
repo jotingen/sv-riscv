@@ -5,6 +5,7 @@ sv  riscv ../../rtl/riscv_pkg.svh
 sv  riscv ../../rtl/riscv_top.sv
 sv  riscv ../../rtl/riscv_csr.sv
 sv  riscv ../../rtl/riscv_ifu.sv
+sv  riscv ../../rtl/riscv_br_tage.sv
 sv  riscv ../../rtl/riscv_idu.sv
 sv  riscv ../../rtl/riscv_decode.sv
 sv  riscv ../../rtl/riscv_exu.sv
@@ -12,6 +13,7 @@ sv  riscv ../../rtl/riscv_exu_rename.sv
 sv  riscv ../../rtl/riscv_exu_issue.sv
 sv  riscv ../../rtl/riscv_exu_read.sv
 sv  riscv ../../rtl/riscv_exu_execute.sv
+sv  riscv ../../rtl/riscv_ram_reads.sv
 sv  riscv ../../rtl/riscv_exu_alu.sv
 sv  riscv ../../rtl/riscv_exu_muldiv.sv
 sv  riscv ../../rtl/riscv_exu_ctl.sv

@@ -16,4 +16,4 @@ set_instance_assignment -name VIRTUAL_PIN ON -to ras_error*
 set_instance_assignment -name VIRTUAL_PIN ON -to rvfi*
 
 set_global_assignment -name TIMING_ANALYZER_REPORT_WORST_CASE_TIMING_PATHS ON
-set_global_assignment -name TIMING_ANALYZER_REPORT_NUM_WORST_CASE_TIMING_PATHS 5
+set_global_assignment -name TIMING_ANALYZER_REPORT_NUM_WORST_CASE_TIMING_PATHS 20

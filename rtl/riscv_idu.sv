@@ -1,5 +1,7 @@
 // Decode instructions and register them with ready/valid flow control.
-module riscv_idu (
+module riscv_idu #(
+   parameter int QUEUE_DEPTH = 1
+) (
    input logic clock,
    input logic reset,
    input logic idu_ready,
@@ -13,6 +15,12 @@ module riscv_idu (
 );
    logic [63:0] seq;
    riscv_pkg::idu_t idu_next;
+   typedef logic [(QUEUE_DEPTH > 1 ? $clog2(QUEUE_DEPTH) : 1)-1:0] index_t;
+   typedef logic [$clog2(QUEUE_DEPTH+1)-1:0] count_t;
+   riscv_pkg::idu_t queue[QUEUE_DEPTH];
+   index_t head, tail;
+   count_t count;
+   logic push, pop;
 
    logic        dcd_ADD;
    logic        dcd_ADDI;
@@ -317,6 +325,7 @@ module riscv_idu (
       end
 
       idu_next.data = ifu.data;
+      idu_next.br = ifu.br;
 
       // Map each compressed form onto its RV32I equivalent operation.
       idu_next.op.ADD = dcd_ADD | dcd_C_ADD | dcd_C_MV;
@@ -711,21 +720,26 @@ module riscv_idu (
       if (!idu_next.rd_used) idu_next.rd = '0;
 
    end
-   // Single-entry pipeline register: accept a new instruction when empty or when the
-   // EXU takes the current one. seq is the retirement order, resynced on a flush.
-   assign ifu_ready = !idu_vld || idu_ready;
+   // Buffered instructions follow the predicted path; resolution can invalidate
+   // the whole younger queue and restore the architectural instruction order.
+   assign idu = queue[head];
+   assign idu_vld = count != 0;
+   assign ifu_ready = count != count_t'(QUEUE_DEPTH) || pop;
+   assign push = ifu_vld && ifu_ready;
+   assign pop = idu_vld && idu_ready;
 
    always_ff @(posedge clock) begin
-      if (reset) begin
-         idu_vld <= 1'b0;
-         seq <= '0;
-      end else if (flush) begin
-         idu_vld <= 1'b0;
-         seq <= flush_seq;
-      end else if (ifu_ready) begin
-         idu_vld <= ifu_vld;
-         if (ifu_vld) begin
-            idu <= idu_next;
+      if (reset || flush) begin
+         head <= '0;
+         tail <= '0;
+         count <= '0;
+         seq <= reset ? '0 : flush_seq;
+      end else begin
+         count <= count + count_t'(push) - count_t'(pop);
+         if (pop) head <= head == index_t'(QUEUE_DEPTH - 1) ? '0 : head + 1'b1;
+         if (push) begin
+            tail <= tail == index_t'(QUEUE_DEPTH - 1) ? '0 : tail + 1'b1;
+            queue[tail] <= idu_next;
             seq <= seq + 1'b1;
          end
       end

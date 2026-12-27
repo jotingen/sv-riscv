@@ -4,6 +4,8 @@ module riscv_sv32_tb;
    always #5 clock = ~clock;
    wishbone_pkg::bus_req_t bus_inst_req, bus_data_req;
    wishbone_pkg::bus_rsp_t bus_inst_rsp, bus_data_rsp;
+   logic bus_inst_line_valid;
+   logic [127:0] bus_inst_line_data;
    logic bus_inst_fault, bus_data_fault, unsupported_instruction;
    logic irq_software = 0, irq_timer = 0, irq_external = 0, irq_supervisor_external = 0;
    logic [63:0] mtime = '0;
@@ -15,7 +17,7 @@ module riscv_sv32_tb;
    bit entered_handler = 0;
    bit passed = 0;
 
-   riscv_top dut (.*);
+   riscv_top #(.FETCH_LINES(1)) dut (.*);
 
    function automatic logic [31:0] instruction(input logic [31:0] addr);
       case (addr)
@@ -58,10 +60,16 @@ module riscv_sv32_tb;
    always_ff @(posedge clock) begin
       bus_inst_rsp <= '0;
       bus_data_rsp <= '0;
+      bus_inst_line_valid <= 1'b0;
       if (!reset && bus_inst_req.Cyc && bus_inst_req.Stb) begin
          if (bus_inst_req.Adr >= 'h40000000) $fatal(1, "virtual fetch leaked onto bus");
          bus_inst_rsp.Ack <= 1'b1;
          bus_inst_rsp.Data <= instruction(bus_inst_req.Adr);
+         if (bus_inst_req.Adr >= 'h3000) begin
+            bus_inst_line_valid <= 1'b1;
+            for (int w = 0; w < 4; w++)
+               bus_inst_line_data[w*32+:32] <= instruction({bus_inst_req.Adr[31:4], 4'b0} + 32'(4*w));
+         end
       end
       if (!reset && bus_data_req.Cyc && bus_data_req.Stb) begin
          bus_data_rsp.Ack <= 1'b1;

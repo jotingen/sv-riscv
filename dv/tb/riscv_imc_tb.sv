@@ -49,7 +49,7 @@ module riscv_imc_tb;
    logic mret_seen = 0;
 
    riscv_idu decode (.*);
-   riscv_exu execute (.*);
+   riscv_exu execute (.br_update(), .*);
    riscv_csr csrs (.*);
    // Every trap/interrupt entry and RERI event must be one the test registered.
    riscv_event_checker events (
@@ -491,13 +491,13 @@ module riscv_imc_tb;
       fork
          run_insn(i(2, 5, 10, 1, 3), 0, 0, 0, riscv_pkg::CAUSE_HARDWARE_ERROR, 'h124);
          begin
-            wait (execute.exec_stage.g_lsu[0].lsu.state == 2 && execute.exec_stage.g_lsu[0].lsu.mmu_port.bus_driver.state == 1);
+            wait (execute.exec_stage.serial_lsu.state == 2 && execute.exec_stage.serial_lsu.mmu_port.bus_driver.state == 1);
             #1;
             /* verilator lint_off ENUMVALUE */
-            force execute.exec_stage.g_lsu[0].lsu.mmu_port.bus_driver.state = 2'd0;
+            force execute.exec_stage.serial_lsu.mmu_port.bus_driver.state = 2'd0;
             /* verilator lint_on ENUMVALUE */
             step();
-            release execute.exec_stage.g_lsu[0].lsu.mmu_port.bus_driver.state;
+            release execute.exec_stage.serial_lsu.mmu_port.bus_driver.state;
          end
       join
       response_error = 0;

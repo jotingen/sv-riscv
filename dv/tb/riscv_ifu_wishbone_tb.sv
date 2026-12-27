@@ -2,12 +2,27 @@
 `timescale 1ns / 1ps
 
 module riscv_ifu_wishbone_tb;
+   logic word_done, line_done;
+
+   riscv_ifu_wishbone_case #(.FETCH_LINES(0)) word_fetch (.done(word_done));
+   riscv_ifu_wishbone_case #(.FETCH_LINES(1)) line_fetch (.done(line_done));
+
+   initial begin
+      wait (word_done && line_done);
+      $display("riscv_ifu_wishbone_tb passed");
+      $finish;
+   end
+endmodule
+
+module riscv_ifu_wishbone_case #(parameter bit FETCH_LINES = 0) (output bit done);
    logic clock = 0;
    logic reset = 1;
    logic ifu_ready = 1;
    logic flush = 0;
    logic [31:0] flush_addr = 0;
    wishbone_pkg::bus_rsp_t bus_rsp;
+   logic bus_line_valid = 0;
+   logic [127:0] bus_line_data;
    wishbone_pkg::bus_req_t bus_req;
    logic bus_fault, ifu_vld;
    riscv_pkg::ifu_t ifu;
@@ -22,17 +37,28 @@ module riscv_ifu_wishbone_tb;
    int ued_events = 0;
    logic [31:0] first_addr, second_addr;
 
-   riscv_ifu dut (.*);
+   riscv_ifu #(.FETCH_LINES(FETCH_LINES)) dut (.br_update('0), .br_invalidate(1'b0), .*);
    always #5 clock = ~clock;
    always @(posedge clock) begin
-      if (!reset && ras_error.valid) begin
+      if (!reset && !done && ras_error.valid) begin
          if (ras_error.sev != riscv_pkg::RAS_UED || ras_error.c || ras_error.unit != riscv_pkg::RAS_UNIT_IFU_BUS
              || ras_error.ec != riscv_pkg::RAS_EC_PROTOCOL_IO || ras_error.addr[31:8] != 24'h4)
             $fatal(1, "unexpected fetch RERI event %p", ras_error);
          ued_events++;
       end
    end
+
+   function automatic logic [31:0] word_data(input logic [31:0] addr);
+      // 0x202 and 0x3fe start "addi x5,x0,5" split across two words.
+      case (addr)
+         32'h200, 32'h3fc: return 32'h02930001;
+         32'h204: return 32'h00010050;
+         default: return 32'h00010001;
+      endcase
+   endfunction
+
    always @(posedge clock) begin
+      bus_line_valid <= 0;
       if (reset) begin
          bus_rsp <= '0;
          requests <= 0;
@@ -45,14 +71,12 @@ module riscv_ifu_wishbone_tb;
             if (requests == 0) first_addr <= bus_req.Adr;
             if (requests == 1) second_addr <= bus_req.Adr;
             requests <= requests + 1;
-            // 0x202 and 0x3fe start "addi x5,x0,5" (0x00500293) split across two words;
-            // all other halfwords are C.NOP.
-            case (bus_req.Adr)
-               32'h200: bus_rsp.Data <= 32'h02930001;
-               32'h204: bus_rsp.Data <= 32'h00010050;
-               32'h3fc: bus_rsp.Data <= 32'h02930001;
-               default: bus_rsp.Data <= 32'h00010001;
-            endcase
+            bus_rsp.Data <= word_data(bus_req.Adr);
+            if (FETCH_LINES && bus_req.Adr[31:8] != 24'h4) begin
+               bus_line_valid <= 1;
+               for (int w = 0; w < 4; w++)
+                  bus_line_data[w*32+:32] <= word_data({bus_req.Adr[31:4], 4'b0} + 32'(4*w));
+            end
             // The 0x400 page is unmapped and returns a bus error.
             bus_rsp.Ack <= bus_req.Adr[31:8] != 24'h4;
             bus_rsp.Err <= bus_req.Adr[31:8] == 24'h4;
@@ -62,22 +86,23 @@ module riscv_ifu_wishbone_tb;
 
    initial begin
       #5000;
-      $fatal(1, "fetch test timeout");
+      if (!done) $fatal(1, "fetch test timeout (FETCH_LINES=%b)", FETCH_LINES);
    end
 
    initial begin
       bus_rsp = '0;
       repeat (2) @(negedge clock);
       reset = 0;
-      // Redirect to 0x202 with the decoder stalled: one fetch completes and is buffered,
-      // and no further request may issue until the buffer drains.
+      // Redirect with the decoder stalled. Line mode may prefetch one more line;
+      // word mode holds its first response until the decoder is ready.
       ifu_ready = 0;
       flush = 1;
       flush_addr = 32'h202;
       @(negedge clock);
       flush = 0;
       repeat (10) @(negedge clock);
-      if (ifu_vld || requests != 1) $fatal(1, "fetch did not hold its buffered response");
+      if (ifu_vld != FETCH_LINES || requests != (FETCH_LINES ? 2 : 1))
+         $fatal(1, "fetch did not hold its buffered response (FETCH_LINES=%b)", FETCH_LINES);
       ifu_ready = 1;
       while (!ifu_vld) begin
          @(negedge clock);
@@ -85,7 +110,7 @@ module riscv_ifu_wishbone_tb;
       end
       if (ifu.addr !== 32'h202 || ifu.data !== 32'h00500293)
          $fatal(1, "incorrect unaligned instruction: %h at %h", ifu.data, ifu.addr);
-      if (requests < 2 || first_addr !== 32'h200 || second_addr !== 32'h204)
+      if (requests < 2 || first_addr !== 32'h200 || second_addr !== (FETCH_LINES ? 32'h210 : 32'h204))
          $fatal(1, "fetch did not use aligned Wishbone requests");
       ifu_ready = 0;
       repeat (3) begin
@@ -129,7 +154,6 @@ module riscv_ifu_wishbone_tb;
          $fatal(1, "fetch did not recover after a fault: %h at %h", ifu.data, ifu.addr);
       @(negedge clock);
       if (ued_events == 0) $fatal(1, "discarded fetch errors were not logged");
-      $display("riscv_ifu_wishbone_tb passed");
-      $finish;
+      done = 1;
    end
 endmodule

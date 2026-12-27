@@ -49,7 +49,7 @@ module riscv_exu_lsu #(
    logic pending_lr, pending_sc, pending_amo, pending_writes_memory;
    logic reservation_valid;
    logic [31:0] reservation_addr;
-   logic [31:0] access_addr, shifted_data, load_result, amo_result, result;
+   logic [31:0] access_addr, amo_result, result;
    logic req_ack, rsp_vld, rsp_err, rsp_page_fault, driver_idle;
    riscv_pkg::bus_error_t rsp_error;
    logic [31:0] rsp_addr, rsp_data;
@@ -66,15 +66,8 @@ module riscv_exu_lsu #(
       access_addr = rs1_data + idu.immed;
       // SC and AMOs report store/AMO exceptions.
       store_access = idu.op.SB || idu.op.SH || idu.op.SW || is_sc || is_amo;
-      access_sel = 4'b1111;
-      misaligned = access_addr[1:0] != 0;
-      if (idu.op.LB || idu.op.LBU || idu.op.SB) begin
-         access_sel = 4'b0001 << access_addr[1:0];
-         misaligned = 1'b0;
-      end else if (idu.op.LH || idu.op.LHU || idu.op.SH) begin
-         access_sel = 4'b0011 << access_addr[1:0];
-         misaligned = access_addr[0];
-      end
+      access_sel = riscv_pkg::mem_byte_select(access_addr[1:0], idu.op);
+      misaligned = riscv_pkg::mem_misaligned(access_addr[1:0], idu.op);
 
       pending_lr = pending_idu.op.LR_W;
       pending_sc = pending_idu.op.SC_W;
@@ -87,13 +80,8 @@ module riscv_exu_lsu #(
 
       // Loads extract their bytes from the word-aligned beat; SC returns 0 on
       // success and 1 on failure. AMOs return the original word in rd.
-      shifted_data = response_data >> (8 * pending_addr[1:0]);
-      load_result = shifted_data;
-      if (pending_idu.op.LB) load_result = {{24{shifted_data[7]}}, shifted_data[7:0]};
-      if (pending_idu.op.LBU) load_result = {24'b0, shifted_data[7:0]};
-      if (pending_idu.op.LH) load_result = {{16{shifted_data[15]}}, shifted_data[15:0]};
-      if (pending_idu.op.LHU) load_result = {16'b0, shifted_data[15:0]};
-      result = pending_sc ? {31'b0, sc_fail} : load_result;
+      result = pending_sc ? {31'b0, sc_fail}
+         : riscv_pkg::mem_load_value(response_data, pending_addr[1:0], pending_idu.op);
 
       // New memory value for an AMO, computed from the read beat's data.
       amo_result = pending_rs2;

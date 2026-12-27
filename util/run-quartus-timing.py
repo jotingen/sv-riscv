@@ -34,7 +34,7 @@ def quartus():
     raise ValueError("quartus_sh not found; add it to PATH or set QUARTUS_ROOTDIR")
 
 
-def prepare(work, ref, goal_mhz):
+def prepare(work, ref, goal_mhz, ram_bytes, no_branch_prediction, fetch_lines):
     config = ROOT / "fpga" / "timing"
     sources = work / "dv" / "sim" / "riscv.prj"
     if ref:
@@ -52,6 +52,12 @@ def prepare(work, ref, goal_mhz):
     (work / f"{PROJECT}.qpf").write_text(f'PROJECT_REVISION = "{PROJECT}"\n')
     qsf = [config.joinpath("core.qsf").read_text(),
            "set_global_assignment -name SDC_FILE core.sdc"]
+    if ram_bytes:
+        qsf.append(f"set_parameter -name RAM_BYTES {ram_bytes}")
+    if no_branch_prediction:
+        qsf.append("set_parameter -name PREDICT_BRANCHES 0")
+    if fetch_lines:
+        qsf.append("set_parameter -name FETCH_LINES 1")
     for line in sources.read_text().splitlines():
         if len(fields := line.split()) == 3 and fields[0] == "sv" and fields[2].startswith("../../rtl/"):
             path = (sources.parent / fields[2]).resolve().relative_to(work.resolve())
@@ -75,9 +81,16 @@ def main():
     parser.add_argument("--elaborate", action="store_true", help="analysis and elaboration only; no fit or STA")
     parser.add_argument("--ref", help="fit a Git revision instead of the working tree")
     parser.add_argument("--goal-mhz", type=int, default=150, help="target core clock in MHz (default: 150)")
+    parser.add_argument("--ram-bytes", type=lambda value: int(value, 0), default=0,
+                        help="enable the pipelined RAM window of this size at address zero")
+    parser.add_argument("--no-branch-prediction", action="store_true",
+                        help="fit the core with the branch predictor disabled")
+    parser.add_argument("--fetch-lines", action="store_true", help="enable the 128-bit instruction-line frontend")
     args = parser.parse_args()
     if args.goal_mhz <= 0:
         parser.error("--goal-mhz must be positive")
+    if not 0 <= args.ram_bytes < 2**32 or args.ram_bytes % 4:
+        parser.error("--ram-bytes must be a nonnegative multiple of four below 2**32")
     try:
         tool = Path(quartus())
         ref = None
@@ -86,8 +99,14 @@ def main():
                 ["git", "rev-parse", "--verify", "--end-of-options", f"{args.ref}^{{commit}}"],
                 cwd=ROOT, text=True,
             ).strip()
-        results = (WORK / ("elaborate" if args.elaborate else "fit")
-                   / (ref[:12] if ref else "worktree") / f"{args.goal_mhz}mhz")
+        config = f"{args.goal_mhz}mhz"
+        if args.ram_bytes:
+            config += f"-ram{args.ram_bytes}"
+        if args.no_branch_prediction:
+            config += "-no-br"
+        if args.fetch_lines:
+            config += "-lines"
+        results = WORK / ("elaborate" if args.elaborate else "fit") / (ref[:12] if ref else "worktree") / config
         results.mkdir(parents=True, exist_ok=True)
         report = results / f"{PROJECT}.sta.rpt"
         if args.elaborate:
@@ -101,7 +120,7 @@ def main():
         # on a local temp volume rather than under a potentially synced checkout.
         with tempfile.TemporaryDirectory(prefix="sv-riscv-quartus-") as temp:
             work = Path(temp)
-            prepare(work, ref, args.goal_mhz)
+            prepare(work, ref, args.goal_mhz, args.ram_bytes, args.no_branch_prediction, args.fetch_lines)
             print(f"Quartus output: {log.relative_to(ROOT)}", flush=True)
             with log.open("w") as stream:
                 result = subprocess.run(command, cwd=work, stdout=stream, stderr=subprocess.STDOUT)

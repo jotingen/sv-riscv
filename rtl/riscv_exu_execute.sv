@@ -1,11 +1,10 @@
 // Execute stage. ALU lane u drives ALU unit u. The ordered lane drives the
-// control unit or starts the LSU or mul/div instance chosen by lsu_sel/md_sel.
-// Each unit instance reports on its own result port; the EXU tags those
-// results with the ROB entry and physical destination it recorded at start.
+// control unit, the prepared memory queue, or the selected mul/div instance.
 module riscv_exu_execute #(
    parameter int BUS_TIMEOUT = 1024,
+   parameter logic [31:0] RAM_BASE = 0, RAM_BYTES = 0,
+   parameter int TAG_BITS = 4,
    parameter int ALU_UNITS = 1,
-   parameter int LSU_UNITS = 1,
    parameter int MD_UNITS = 1,
    parameter int CTL_UNIT = 1, LSU_UNIT = 2, MD_UNIT = 3
 ) (
@@ -18,7 +17,8 @@ module riscv_exu_execute #(
    input logic [31:0] ordered_rs1, ordered_rs2,
    input logic [1:0] ordered_unit,
    input logic serial_ctl,
-   input logic [(LSU_UNITS > 1 ? $clog2(LSU_UNITS) : 1)-1:0] lsu_sel,
+   input logic [TAG_BITS-1:0] ordered_tag, rob_head,
+   input logic mem_read_inflight, mem_fault_pending,
    input logic [(MD_UNITS > 1 ? $clog2(MD_UNITS) : 1)-1:0] md_sel,
    input riscv_pkg::csr_t csr,
    input logic [1:0] priv,
@@ -46,30 +46,49 @@ module riscv_exu_execute #(
    output logic [63:0] ctl_flush_seq,
    output riscv_pkg::trap_t ctl_trap,
    output riscv_pkg::ras_error_t ctl_ras,
-   // RVFI launch record of the operation started on the ordered lane.
+   // RVFI launch record for mul/div.
    output riscv_pkg::rvfi_t launch_rvfi,
-   // LSU instances.
-   output logic [LSU_UNITS-1:0] lsu_start, lsu_done, lsu_busy, lsu_rvfi_valid,
-   output logic [31:0] lsu_data[LSU_UNITS],
-   output riscv_pkg::rvfi_t lsu_rvfi[LSU_UNITS],
-   output riscv_pkg::trap_t lsu_trap[LSU_UNITS],
-   output riscv_pkg::ras_error_t lsu_ras[LSU_UNITS],
+   output logic mem_ready, mem_pending, mem_valid, mem_lost,
+   output logic [TAG_BITS-1:0] mem_tag,
+   output riscv_pkg::rvfi_t mem_rvfi,
+   output riscv_pkg::trap_t mem_trap,
+   output riscv_pkg::ras_error_t mem_ras,
    output riscv_pkg::ras_error_t lsu_bus_ras,
    // Mul/div instances.
    output logic [MD_UNITS-1:0] md_start, md_done, md_busy,
    output logic [31:0] md_result[MD_UNITS]
 );
-   localparam int LSU_SEL_BITS = LSU_UNITS > 1 ? $clog2(LSU_UNITS) : 1;
    logic ordered_go;
    logic ctl_done, ctl_rvfi_valid, ctl_write_en;
    logic [4:0] ctl_write;
-   // The data bus and page-table walker belong to the LSU started last; the EXU
-   // starts one memory operation at a time.
-   logic [LSU_SEL_BITS-1:0] lsu_owner;
-   wishbone_pkg::bus_req_t lsu_bus_req[LSU_UNITS];
-   riscv_pkg::walk_req_t lsu_unit_walk_req[LSU_UNITS];
-   riscv_pkg::ras_error_t lsu_unit_bus_ras[LSU_UNITS];
-   logic [LSU_UNITS-1:0] lsu_bus_fault;
+   localparam int MEM_DEPTH = 4;
+   typedef logic [$clog2(MEM_DEPTH)-1:0] mem_index_t;
+   typedef logic [$clog2(MEM_DEPTH+1)-1:0] mem_count_t;
+   typedef struct packed {
+      logic [TAG_BITS-1:0] tag;
+      riscv_pkg::idu_t idu;
+      logic [31:0] rs1, rs2, addr;
+      logic [3:0] sel;
+      logic ram_load, ram_store;
+   } memory_t;
+   memory_t mem_queue[MEM_DEPTH], mem_queue_next[MEM_DEPTH];
+   memory_t incoming, serial_entry, ram_result;
+   mem_count_t mem_count, push_index;
+   logic mem_push, mem_pop, serial_waiting, serial_start, serial_active;
+   logic ram_pick, skip_stores, ram_ready, ram_start, ram_busy, ram_valid, ram_fault;
+   mem_index_t ram_index, pop_index;
+   logic [31:0] ram_data;
+   riscv_pkg::bus_error_t ram_error;
+   riscv_pkg::ras_error_t ram_bus_ras;
+   wishbone_pkg::bus_req_t ram_bus_req;
+   wishbone_pkg::bus_rsp_t ram_bus_rsp;
+
+   logic lsu_busy, lsu_done, lsu_rvfi_valid, lsu_bus_fault;
+   wishbone_pkg::bus_req_t lsu_bus_req;
+   wishbone_pkg::bus_rsp_t lsu_bus_rsp;
+   riscv_pkg::ras_error_t lsu_serial_bus_ras, lsu_ras;
+   riscv_pkg::rvfi_t lsu_rvfi;
+   riscv_pkg::trap_t lsu_trap;
 
    assign ordered_go = ordered_valid && !flush;
    assign ctl_vld = ordered_go && int'(ordered_unit) == CTL_UNIT;
@@ -82,19 +101,149 @@ module riscv_exu_execute #(
       | ctl_sfence
       | ctl_csr_write_en;
 
+   function automatic riscv_pkg::rvfi_t launch_record(
+      input riscv_pkg::idu_t idu, input logic [31:0] rs1, rs2
+   );
+      riscv_pkg::rvfi_t record;
+      record = '0;
+      record.order = idu.seq;
+      record.insn = idu.data;
+      record.rs1_addr = idu.rs1;
+      record.rs2_addr = idu.rs2;
+      record.rs1_rdata = rs1;
+      record.rs2_rdata = rs2;
+      record.rd_addr = idu.rd;
+      record.pc_rdata = idu.addr;
+      record.pc_wdata = idu.addr_next;
+      return record;
+   endfunction
+   assign launch_rvfi = launch_record(ordered_idu, ordered_rs1, ordered_rs2);
+
+   // Reserve queue space for operations already in read and execute.
+   assign mem_ready =
+        (  mem_count
+         + mem_count_t'(mem_read_inflight)
+         + mem_count_t'(ordered_valid && int'(ordered_unit) == LSU_UNIT)
+        ) < mem_count_t'(MEM_DEPTH);
+   assign mem_push = ordered_go && int'(ordered_unit) == LSU_UNIT;
+   assign mem_pending = mem_count != 0 || serial_active || ram_busy;
+
    always_comb begin
-      // The LSU replaces this launch record on completion; mul/div adds rd_wdata.
-      launch_rvfi = '0;
-      launch_rvfi.order = ordered_idu.seq;
-      launch_rvfi.insn = ordered_idu.data;
-      launch_rvfi.rs1_addr = ordered_idu.rs1;
-      launch_rvfi.rs2_addr = ordered_idu.rs2;
-      launch_rvfi.rs1_rdata = ordered_rs1;
-      launch_rvfi.rs2_rdata = ordered_rs2;
-      launch_rvfi.rd_addr = ordered_idu.rd;
-      launch_rvfi.pc_rdata = ordered_idu.addr;
-      launch_rvfi.pc_wdata = ordered_idu.addr_next;
+      logic [31:0] word_addr;
+      logic in_ram;
+      incoming.tag = ordered_tag;
+      incoming.idu = ordered_idu;
+      incoming.rs1 = ordered_rs1;
+      incoming.rs2 = ordered_rs2;
+      incoming.addr = ordered_rs1 + ordered_idu.immed;
+      incoming.sel = riscv_pkg::mem_byte_select(incoming.addr[1:0], ordered_idu.op);
+      word_addr = {incoming.addr[31:2], 2'b00};
+      in_ram =
+           (RAM_BYTES >= 4)
+         & ~lsu_mmu.translate
+         & (word_addr >= RAM_BASE)
+         & (word_addr - RAM_BASE <= RAM_BYTES - 4)
+         & ~riscv_pkg::mem_misaligned(incoming.addr[1:0], ordered_idu.op);
+      incoming.ram_load = in_ram && (ordered_idu.op.LB || ordered_idu.op.LBU
+         || ordered_idu.op.LH || ordered_idu.op.LHU || ordered_idu.op.LW);
+      incoming.ram_store = in_ram && (ordered_idu.op.SB || ordered_idu.op.SH || ordered_idu.op.SW);
    end
+
+   always_comb begin
+      ram_pick = 1'b0;
+      ram_index = 0;
+      skip_stores = 1'b1;
+      for (int i = 0; i < MEM_DEPTH; i++) begin
+         logic overlap;
+         overlap = 1'b0;
+         for (int j = 0; j < i; j++) begin
+            overlap |= mem_queue[j].addr[31:2] == mem_queue[i].addr[31:2]
+               && (|(mem_queue[j].sel & mem_queue[i].sel));
+         end
+         if (i < mem_count) begin
+            if (skip_stores && mem_queue[i].ram_load && !overlap) begin
+               ram_pick = 1'b1;
+               ram_index = mem_index_t'(i);
+            end
+            // Only known RAM stores may be passed. Stop at the first load,
+            // even if it conflicts, and at any atomic, translated or MMIO access.
+            skip_stores &= mem_queue[i].ram_store;
+         end
+      end
+   end
+
+   assign serial_waiting = mem_count != 0 && !mem_queue[0].ram_load && mem_queue[0].tag == rob_head;
+   assign serial_start = serial_waiting && !serial_active && !ram_busy && !flush;
+   assign ram_start = ram_pick && !serial_waiting && !serial_active && !mem_fault_pending;
+
+   assign mem_pop = serial_start || (ram_start && ram_ready);
+   assign pop_index = serial_start ? 0 : ram_index;
+   assign push_index = mem_count - mem_count_t'(mem_pop);
+   always_comb begin
+      for (int i = 0; i < MEM_DEPTH; i++) begin
+         mem_queue_next[i] = mem_queue[i];
+         if (i < MEM_DEPTH - 1 && mem_pop && i >= int'(pop_index)) mem_queue_next[i] = mem_queue[i+1];
+         if (mem_push && i == int'(push_index)) mem_queue_next[i] = incoming;
+      end
+   end
+
+   always_comb begin
+      mem_valid = serial_active && lsu_done && lsu_rvfi_valid;
+      mem_lost = serial_active && !lsu_busy && !lsu_done;
+      mem_tag = serial_entry.tag;
+      mem_rvfi = mem_lost ? launch_record(serial_entry.idu, serial_entry.rs1, serial_entry.rs2)
+         : lsu_rvfi;
+      mem_trap = lsu_trap;
+      mem_ras = lsu_ras;
+      if (ram_valid) begin
+         mem_valid = 1'b1;
+         mem_tag = ram_result.tag;
+         mem_rvfi = launch_record(ram_result.idu, ram_result.rs1, ram_result.rs2);
+         mem_trap = '0;
+         mem_ras = '0;
+         mem_rvfi.mem_addr = {ram_result.addr[31:2], 2'b00};
+         if (ram_error.status == riscv_pkg::BUS_OK) begin
+            mem_rvfi.mem_rmask = ram_result.sel;
+            mem_rvfi.mem_rdata = ram_data;
+            if (mem_rvfi.rd_addr != 0)
+               mem_rvfi.rd_wdata = riscv_pkg::mem_load_value(ram_data, ram_result.addr[1:0], ram_result.idu.op);
+         end else begin
+            mem_rvfi.trap = 1'b1;
+            mem_rvfi.rd_addr = '0;
+            mem_trap.valid = 1'b1;
+            mem_trap.pc = ram_result.idu.addr;
+            mem_trap.cause = 32'd5;
+            mem_trap.value = ram_result.addr;
+            mem_ras = riscv_pkg::bus_ras(ram_error, riscv_pkg::RAS_UNIT_LSU_BUS, 1'b1, 1'b0, ram_result.addr);
+            mem_ras.pc = ram_result.idu.addr;
+            mem_ras.insn = ram_result.idu.data;
+            mem_ras.seq = ram_result.idu.seq[31:0];
+         end
+      end
+   end
+
+   generate
+      if (RAM_BYTES >= 4) begin : g_ram
+         riscv_ram_reads #(.TOKEN_BITS($bits(memory_t)), .TIMEOUT(BUS_TIMEOUT)) reads (
+            .clock(clock), .reset(reset), .flush(flush),
+            .req_valid(ram_start), .req_ready(ram_ready),
+            .req_addr({mem_queue[ram_index].addr[31:2], 2'b00}), .req_sel(mem_queue[ram_index].sel),
+            .req_token(mem_queue[ram_index]), .busy(ram_busy),
+            .rsp_valid(ram_valid), .rsp_token(ram_result), .rsp_data(ram_data), .rsp_error(ram_error),
+            .bus_req(ram_bus_req), .bus_rsp(ram_bus_rsp), .bus_fault(ram_fault), .ras_error(ram_bus_ras)
+         );
+      end else begin : g_no_ram
+         assign ram_ready = 1'b0;
+         assign ram_busy = 1'b0;
+         assign ram_valid = 1'b0;
+         assign ram_result = '0;
+         assign ram_data = '0;
+         assign ram_error = '0;
+         assign ram_bus_req = '0;
+         assign ram_fault = 1'b0;
+         assign ram_bus_ras = '0;
+      end
+   endgenerate
 
    genvar u;
    generate
@@ -121,52 +270,6 @@ module riscv_exu_execute #(
          assign unused = done ^ rvfi_valid ^ write_en ^ (|write);
       end
 
-      for (u = 0; u < LSU_UNITS; u = u + 1) begin : g_lsu
-         logic write_en;
-         logic [4:0] write;
-         wishbone_pkg::bus_rsp_t unit_bus_rsp;
-         riscv_pkg::walk_rsp_t unit_walk_rsp;
-         logic owner;
-         assign owner = int'(lsu_owner) == u;
-         assign lsu_start[u] =
-              ordered_go
-            & (int'(ordered_unit) == LSU_UNIT)
-            & (int'(lsu_sel) == u);
-         assign unit_bus_rsp = owner ? bus_rsp : '0;
-         assign unit_walk_rsp = owner ? lsu_walk_rsp : '0;
-         riscv_exu_lsu #(
-            .BUS_TIMEOUT(BUS_TIMEOUT)
-         ) lsu (
-            .clock(clock),
-            .reset(reset),
-            .bus_rsp(unit_bus_rsp),
-            .bus_req(lsu_bus_req[u]),
-            .bus_fault(lsu_bus_fault[u]),
-            .mmu(lsu_mmu),
-            .tlb_flush(tlb_flush),
-            .walk_req(lsu_unit_walk_req[u]),
-            .walk_ready(lsu_walk_ready && owner),
-            .walk_rsp(unit_walk_rsp),
-            .idu_vld(lsu_start[u]),
-            .idu(ordered_idu),
-            .rs1_data(ordered_rs1),
-            .rs2_data(ordered_rs2),
-            .reservation_clear(reservation_clear),
-            .register_write_en(write_en),
-            .register_write(write),
-            .register_write_data(lsu_data[u]),
-            .busy(lsu_busy[u]),
-            .done(lsu_done[u]),
-            .rvfi_valid(lsu_rvfi_valid[u]),
-            .rvfi(lsu_rvfi[u]),
-            .trap(lsu_trap[u]),
-            .ras_error(lsu_ras[u]),
-            .bus_ras_error(lsu_unit_bus_ras[u])
-         );
-         logic unused;
-         assign unused = write_en ^ (|write);
-      end
-
       for (u = 0; u < MD_UNITS; u = u + 1) begin : g_md
          assign md_start[u] =
               ordered_go
@@ -187,28 +290,33 @@ module riscv_exu_execute #(
    endgenerate
 
    always_ff @(posedge clock) begin
-      if (reset) begin
-         lsu_owner <= '0;
-      end else if (|lsu_start) begin
-         lsu_owner <= lsu_sel;
-      end
+      if (reset || flush) mem_count <= '0;
+      else mem_count <= mem_count + mem_count_t'(mem_push) - mem_count_t'(mem_pop);
+      for (int i = 0; i < MEM_DEPTH; i++) mem_queue[i] <= mem_queue_next[i];
+      if (reset) serial_active <= 1'b0;
+      else if (serial_start) begin
+         serial_active <= 1'b1;
+         serial_entry <= mem_queue[0];
+      end else if (mem_valid || mem_lost) serial_active <= 1'b0;
    end
 
-   always_comb begin
-      bus_req = lsu_bus_req[0];
-      lsu_walk_req = lsu_unit_walk_req[0];
-      for (int i = 1; i < LSU_UNITS; i++) begin
-         if (int'(lsu_owner) == i) begin
-            bus_req = lsu_bus_req[i];
-            lsu_walk_req = lsu_unit_walk_req[i];
-         end
-      end
-      bus_fault = |lsu_bus_fault;
-      lsu_bus_ras = lsu_unit_bus_ras[0];
-      for (int i = 1; i < LSU_UNITS; i++) begin
-         lsu_bus_ras = riscv_pkg::ras_merge(lsu_bus_ras, lsu_unit_bus_ras[i]);
-      end
-   end
+   // Atomics must share the same reservation and translated/MMIO accesses stay
+   // on the serial LSU. Only the read pipeline can have concurrent bus requests.
+   assign ram_bus_rsp = ram_busy ? bus_rsp : '0;
+   assign lsu_bus_rsp = ram_busy ? '0 : bus_rsp;
+   assign bus_req = ram_busy ? ram_bus_req : lsu_bus_req;
+   assign bus_fault = ram_fault || lsu_bus_fault;
+   assign lsu_bus_ras = riscv_pkg::ras_merge(lsu_serial_bus_ras, ram_bus_ras);
+   riscv_exu_lsu #(.BUS_TIMEOUT(BUS_TIMEOUT)) serial_lsu (
+      .clock(clock), .reset(reset), .idu_vld(serial_start),
+      .idu(mem_queue[0].idu), .rs1_data(mem_queue[0].rs1), .rs2_data(mem_queue[0].rs2),
+      .mmu(lsu_mmu), .tlb_flush(tlb_flush), .reservation_clear(reservation_clear),
+      .walk_req(lsu_walk_req), .walk_ready(lsu_walk_ready), .walk_rsp(lsu_walk_rsp),
+      .bus_rsp(lsu_bus_rsp), .bus_req(lsu_bus_req), .bus_fault(lsu_bus_fault),
+      .register_write_en(), .register_write(), .register_write_data(),
+      .busy(lsu_busy), .done(lsu_done), .rvfi_valid(lsu_rvfi_valid), .rvfi(lsu_rvfi),
+      .trap(lsu_trap), .ras_error(lsu_ras), .bus_ras_error(lsu_serial_bus_ras)
+   );
 
    riscv_exu_ctl ctl (
       .clock(clock),

@@ -1,0 +1,118 @@
+`timescale 1ns / 1ps
+module riscv_branch_tb;
+   logic clock = 0, reset = 1;
+   logic irq_software = 0, irq_timer = 0, irq_external = 0, irq_supervisor_external = 0;
+   logic [63:0] mtime = 0;
+   logic bus_inst_fault, bus_data_fault, unsupported_instruction;
+   wishbone_pkg::bus_req_t bus_inst_req, bus_data_req;
+   wishbone_pkg::bus_rsp_t bus_inst_rsp, bus_data_rsp = '0;
+   logic bus_inst_line_valid = 0;
+   logic [127:0] bus_inst_line_data;
+   riscv_pkg::ras_error_t ras_error;
+   logic [riscv_pkg::REGISTER_PORTS-1:0] rvfi_valid;
+   riscv_pkg::rvfi_t [riscv_pkg::REGISTER_PORTS-1:0] rvfi;
+   int branches = 0, hits = 0, indirects = 0, compressed_jumps = 0;
+   int line_replays = 0;
+   logic saw_speculative_alu = 0;
+   logic [31:0] expected_pc = 'h200;
+   logic [63:0] expected_order = 0;
+
+   riscv_top #(.FETCH_LINES(1)) dut (.*);
+   bind riscv_top riscv_assert riscv_assert_inst (.*);
+   always #5 clock = ~clock;
+
+   function automatic logic [31:0] branch(input logic [12:0] offset);
+      return {offset[12], offset[10:5], 5'd0, 5'd1, 3'b001, offset[4:1], offset[11], 7'h63};
+   endfunction
+   function automatic logic [31:0] jump(input logic [20:0] offset);
+      return {offset[20], offset[10:1], offset[11], offset[19:12], 5'd0, 7'h6f};
+   endfunction
+   function automatic logic [15:0] c_jump(input logic [11:0] offset);
+      return {3'b101, offset[11], offset[4], offset[9:8], offset[10], offset[6],
+         offset[7], offset[3:1], offset[5], 2'b01};
+   endfunction
+
+   function automatic logic [31:0] instruction(input logic [31:0] addr);
+      case (addr)
+         'h200: return 32'h01000093; // addi x1,x0,16
+         'h204: return 32'hfff08093; // addi x1,x1,-1
+         'h208: return branch(-13'd4);
+         'h20c: return 32'h22200113; // addi x2,x0,0x222
+         'h210: return 32'h00010067; // jalr x0,x2,0
+         'h214: return 32'h00002023; // wrong-path store
+         'h220: return {c_jump(12'd14), 16'h0001};
+         'h230: return 32'h24400113; // addi x2,x0,0x244
+         'h234: return jump(-21'd36);
+         'h244: return 32'h0000100f; // fence.i
+         'h248: return jump(21'd22); // Target at the end of another line.
+         'h25c: return 32'h82930001; // c.nop + low half of addi x5,x1,42
+         'h260: return 32'h000102a0; // high half + c.nop
+         default: return 32'h00000013;
+      endcase
+   endfunction
+
+   always_ff @(posedge clock) begin
+      if (reset) bus_inst_rsp <= '0;
+      else begin
+         bus_inst_rsp.Ack <= bus_inst_req.Cyc && bus_inst_req.Stb;
+         bus_inst_line_valid <= 1'b0;
+         if (bus_inst_req.Cyc && bus_inst_req.Stb) begin
+            bus_inst_rsp.Data <= instruction(bus_inst_req.Adr);
+            // Leave one range on the scalar path to test mixed response sizes.
+            bus_inst_line_valid <= bus_inst_req.Adr[31:4] != 'h23;
+            for (int word_index = 0; word_index < 4; word_index++)
+               bus_inst_line_data[word_index*32+:32]
+                  <= instruction({bus_inst_req.Adr[31:4], 4'b0} + 32'(4 * word_index));
+         end
+         if (dut.riscv_ifu.replay_line) line_replays <= line_replays + 1;
+         if (dut.riscv_exu.dispatch && dut.riscv_exu.control_pending && dut.idu.addr == 'h204
+             && branches == 15) saw_speculative_alu <= 1;
+         if (bus_data_req.Cyc || unsupported_instruction || ras_error.valid || dut.trap.valid)
+            $fatal(1, "wrong-path effect or unexpected trap");
+         if (dut.riscv_exu.dispatch && dut.idu.addr == 'h210 && indirects == 1
+             && (!dut.idu.br.taken || dut.idu.br.target != 'h222))
+            $fatal(1, "second JALR did not use the trained (now stale) target");
+         if (rvfi_valid[0]) begin
+            if (rvfi[0].pc_rdata != expected_pc || rvfi[0].order != expected_order)
+               $fatal(1, "prediction disturbed architectural PC or order");
+            expected_pc <= rvfi[0].pc_wdata;
+            expected_order <= expected_order + 1'b1;
+            case (rvfi[0].pc_rdata)
+               'h208: begin
+                  branches <= branches + 1;
+                  if (branches < 15 && !dut.flush) hits <= hits + 1;
+                  if (branches == 15 && (!dut.flush || dut.flush_addr != 'h20c))
+                     $fatal(1, "predicted-taken loop exit did not recover");
+               end
+               'h210: begin
+                  indirects <= indirects + 1;
+                  if (!dut.flush || dut.flush_addr != (indirects == 0 ? 'h222 : 'h244))
+                     $fatal(1, "cold or stale JALR target did not recover");
+               end
+               'h222: begin
+                  compressed_jumps <= compressed_jumps + 1;
+                  if (dut.flush || rvfi[0].pc_wdata != 'h230)
+                     $fatal(1, "compressed direct jump should predict its target");
+               end
+               'h234: if (dut.flush || rvfi[0].pc_wdata != 'h210)
+                  $fatal(1, "backward direct jump should predict its target");
+               'h25e: begin
+                  if (rvfi[0].rd_wdata != 42 || branches != 16 || hits < 12
+                      || indirects != 2 || compressed_jumps != 1 || line_replays == 0
+                      || !saw_speculative_alu)
+                     $fatal(1, "missing trained predictions or recovery");
+                  $display("riscv_branch_tb passed (%0d of 15 taken branches correctly predicted)", hits);
+                  $finish;
+               end
+               'h214: $fatal(1, "wrong-path store retired");
+               default: ;
+            endcase
+         end
+      end
+   end
+
+   initial begin
+      #20 reset = 0;
+      #15000 $fatal(1, "branch test timeout");
+   end
+endmodule
