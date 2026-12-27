@@ -3,5 +3,8 @@ dv/sim/*
 !dv/sim/riscv.prj
 !dv/sim/xsim_cfg.tcl
 !dv/sim/riscv.wcfg
+/sim/riscv-tests/build/
+/sim/riscv-tests/transcript
+/sim/riscv-tests/work/
 __pycache__
 .venv-decode/
