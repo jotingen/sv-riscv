@@ -1,7 +1,22 @@
-// In-order execution, ALU forwarding, interrupt and Hardware Error trap entry,
-// and single-point retirement.
+// Reorder-buffer execution. Instructions dispatch in order into a ROB_DEPTH-entry
+// reorder buffer and execute as soon as their operands are ready; the ROB head is
+// the single retirement point for register writes, traps, CSR updates, and RVFI.
+//  - A register status table names the youngest in-flight writer (ROB tag) of each
+//    architectural register. Operands come from the register file or from that
+//    writer's ROB entry once it has completed; dispatch waits otherwise.
+//  - ALU and control results complete at dispatch; mul/div and LSU results complete
+//    in their ROB entry later, so independent instructions keep dispatching behind
+//    them.
+//  - Only one LSU operation and one mul/div operation are in flight. The LSU waits
+//    for older mul/div results, so every memory access is non-speculative.
+//  - Branches and jumps that redirect, and every other control operation (CSRs,
+//    fences, traps, WFI, xRET), stop dispatch until they retire; non-branch control
+//    operations also wait for an empty ROB.
+//  - Interrupts and issue-check Hardware Errors drain the ROB and then trap at the
+//    architectural PC.
 module riscv_exu #(
-   parameter int BUS_TIMEOUT = 1024
+   parameter int BUS_TIMEOUT = 1024,
+   parameter int ROB_DEPTH = 16
 ) (
    input logic clock,
    input logic reset,
@@ -40,66 +55,83 @@ module riscv_exu #(
    output logic [riscv_pkg::REGISTER_PORTS-1:0] rvfi_valid,
    output riscv_pkg::rvfi_t [riscv_pkg::REGISTER_PORTS-1:0] rvfi
 );
-   // IDLE issues one instruction (or takes an interrupt); single-cycle ALU/CTL
-   // results go straight to RETIRE, while LSU and mul/div operations wait in WAIT
-   // (wait_md selects the unit). Interrupts are only taken in IDLE, so an operation
-   // in flight always completes. RETIRE presents one latched result per cycle
-   // and may also accept the next ALU instruction.
-   typedef enum logic [1:0] {
-      IDLE,
-      WAIT,
-      RETIRE,
-      INTERRUPT
-   } state_t;
-   state_t state;
+   localparam int TAG_BITS = $clog2(ROB_DEPTH);
+   typedef logic [TAG_BITS-1:0] tag_t;
+
+   // ROB entries, head (oldest) to tail (next free). rob_lost marks a mul/div or
+   // LSU operation whose unit went idle without a result (rob_md tells which).
+   tag_t head, tail;
+   logic [TAG_BITS:0] count;
+   logic [ROB_DEPTH-1:0] rob_done, rob_write_en, rob_lost, rob_md;
+   logic [4:0] rob_rd[ROB_DEPTH];
+   logic [31:0] rob_data[ROB_DEPTH];
+   riscv_pkg::rvfi_t rob_rvfi[ROB_DEPTH];
+   // Youngest in-flight writer of each architectural register.
+   logic [31:0] rst_valid;
+   tag_t rst_tag[32];
+   // Trap, redirect, and CSR effects of the one ROB entry that may have them (the
+   // in-flight LSU operation or a control operation), or of a pending interrupt or
+   // Hardware Error trap. spec_block stops dispatch until that entry retires.
+   logic spec_valid, spec_block, int_pending;
+   // A lost unit result stops dispatch until its Hardware Error trap retires.
+   logic lost_block;
+   tag_t spec_tag;
+   riscv_pkg::trap_t spec_trap;
+   riscv_pkg::ras_error_t spec_ras;
+   logic spec_flush, spec_mret, spec_sret, spec_sfence, spec_csr_write_en;
+   logic [31:0] spec_flush_addr, spec_csr_write_data;
+   logic [63:0] spec_flush_seq;
+   logic [11:0] spec_csr_write_addr;
+   // ROB entries waiting for the mul/div unit and the LSU.
+   logic md_valid, lsu_valid;
+   tag_t md_tag, lsu_tag;
+
    logic alu_vld, ctl_vld, lsu_vld, md_vld;
-   logic alu_overlap, commit_alu, forward_alu;
-   logic [31:0] alu_rs1, alu_rs2;
-   logic [63:0] retire_next_seq;
-   logic alu_supported, ctl_supported, lsu_supported, md_supported;
+   logic alu_supported, ctl_supported, lsu_supported, md_supported, is_branch, is_system;
    logic alu_done, ctl_done, lsu_done, lsu_busy, md_done, md_busy;
    logic [31:0] md_result;
-   logic wait_md, wait_lost;
-   riscv_pkg::rvfi_t issue_rvfi;
-   riscv_pkg::ras_error_t lost_ras;
    logic alu_write_en, ctl_write_en, lsu_write_en;
    logic [4:0] alu_write, ctl_write, lsu_write;
    logic [31:0] alu_data, ctl_data, lsu_data;
    logic alu_rvfi_valid, ctl_rvfi_valid, lsu_rvfi_valid;
-   riscv_pkg::rvfi_t alu_rvfi, ctl_rvfi, lsu_rvfi;
-   logic ctl_flush;
+   riscv_pkg::rvfi_t alu_rvfi, ctl_rvfi, lsu_rvfi, issue_rvfi;
+   logic ctl_flush, ctl_special;
    logic [31:0] ctl_flush_addr;
    logic [63:0] ctl_flush_seq;
-   logic commit_write_en, commit_flush;
-   logic [4:0] commit_write;
-   logic [31:0] commit_data, commit_flush_addr;
-   logic [63:0] commit_flush_seq;
-   riscv_pkg::rvfi_t commit_rvfi;
-   riscv_pkg::trap_t ctl_trap, lsu_trap, commit_trap;
-   riscv_pkg::ras_error_t ctl_ras, lsu_ras, lsu_bus_ras, commit_ras, commit_ras_out, hw_ras;
-   logic ctl_mret, commit_mret, ctl_sret, commit_sret, ctl_sfence, commit_sfence;
-   logic ctl_csr_write_en, commit_csr_write_en;
-   logic [11:0] ctl_csr_write_addr, commit_csr_write_addr;
-   logic [31:0] ctl_csr_write_data, commit_csr_write_data;
+   riscv_pkg::trap_t ctl_trap, lsu_trap;
+   riscv_pkg::ras_error_t ctl_ras, lsu_ras, lsu_bus_ras, hw_ras, lost_ras, ras_out;
+   logic ctl_mret, ctl_sret, ctl_sfence;
+   logic ctl_csr_write_en;
+   logic [11:0] ctl_csr_write_addr;
+   logic [31:0] ctl_csr_write_data;
+
+   logic rob_empty, rob_full, dispatch, class_ready, irq_block;
+   logic rs1_hit, rs2_hit, rs1_ready, rs2_ready;
+   tag_t rs1_tag, rs2_tag;
+   logic [31:0] op_rs1, op_rs2;
+   // Retirement view of the head entry.
+   logic retire_valid, head_special, ret_flush, ret_mret, ret_sret, ret_sfence, ret_csr_write_en;
+   logic ret_write_en;
+   riscv_pkg::rvfi_t ret_rvfi;
+   riscv_pkg::trap_t ret_trap;
+   riscv_pkg::ras_error_t ret_ras;
+   logic [31:0] ret_flush_addr;
+   logic [63:0] ret_flush_seq;
    // handler_pending marks the first retirement in a trap handler (RVFI intr).
-   // next_pc/next_seq track the architectural PC and retirement order of the
-   // next instruction, which an interrupt records in mepc and the flush.
+   // next_pc/next_seq are the architectural PC and order of the next instruction to
+   // retire (recorded in mepc by an interrupt); issue_pc/issue_seq are those of the
+   // next instruction to dispatch, which the issue checks compare against.
    logic handler_pending;
-   logic [31:0] next_pc;
-   logic [63:0] next_seq;
+   logic [31:0] next_pc, issue_pc;
+   logic [63:0] next_seq, issue_seq;
    logic [31:0] irq_ip, irq_pending, irq_enabled, irq_deleg;
-   logic irq_any, irq_take, wfi_wait, wfi_legal, m_irq_enabled, s_irq_enabled;
+   logic irq_any, irq_take, hw_take, wfi_wait, wfi_legal, m_irq_enabled, s_irq_enabled;
    logic [4:0] irq_code;
    logic [31:0] irq_vector;
-   // Issue-time consistency checks on the presented instruction. Any failure takes
-   // a precise Hardware Error trap (cause 19) at next_pc instead of executing it.
+   // Issue-time consistency checks on the presented instruction. Any failure drains
+   // the ROB and takes a precise Hardware Error trap (cause 19) instead of executing.
    logic [$bits(riscv_pkg::op)-1:0] op_bits;
-   logic op_onehot, op_supported, decode_bad, hw_error;
-
-   assign retire_next_seq = commit_rvfi.order + 1'b1;
-   assign forward_alu = state == RETIRE && commit_write_en && commit_write != 0;
-   assign alu_rs1 = forward_alu && idu.rs1 == commit_write ? commit_data : rs1_data;
-   assign alu_rs2 = forward_alu && idu.rs2 == commit_write ? commit_data : rs2_data;
+   logic op_onehot, op_supported, decode_bad;
 
    always_comb begin
       alu_supported =
@@ -124,21 +156,23 @@ module riscv_exu #(
          | idu.op.SUB
          | idu.op.XOR
          | idu.op.XORI;
-      ctl_supported =
+      is_branch =
            idu.op.BEQ
          | idu.op.BGE
          | idu.op.BGEU
          | idu.op.BLT
          | idu.op.BLTU
          | idu.op.BNE
+         | idu.op.JAL
+         | idu.op.JALR;
+      ctl_supported =
+           is_branch
          | idu.op.CSRRC
          | idu.op.CSRRCI
          | idu.op.CSRRS
          | idu.op.CSRRSI
          | idu.op.CSRRW
          | idu.op.CSRRWI
-         | idu.op.JAL
-         | idu.op.JALR
          | idu.op.ECALL
          | idu.op.EBREAK
          | idu.op.FENCE
@@ -149,6 +183,7 @@ module riscv_exu #(
          | idu.op.WFI
          | idu.op.ILLEGAL
          | idu.fault;
+      is_system = ctl_supported && !is_branch;
       lsu_supported =
            idu.op.LB | idu.op.LBU | idu.op.LH | idu.op.LHU | idu.op.LW
          | idu.op.SB | idu.op.SH | idu.op.SW
@@ -188,10 +223,16 @@ module riscv_exu #(
       wfi_legal =
          priv == riscv_pkg::PRIV_M || (priv == riscv_pkg::PRIV_S && !csr.mstatus.TW);
       wfi_wait = idu.op.WFI && !idu.fault && wfi_legal && !irq_any;
-      // A presented WFI retires first so mepc points past it.
+
+      rob_empty = count == 0;
+      rob_full = count == ROB_DEPTH;
+      // A pending interrupt stops dispatch (except a presented WFI, which retires
+      // first so mepc points past it) and is taken once the ROB has drained.
+      irq_block = |irq_enabled && !(idu.op.WFI && !idu.fault);
       irq_take =
-           state == IDLE
+           rob_empty
          && !reset
+         && !int_pending
          && |irq_enabled
          && !(idu_vld && idu.op.WFI && !idu.fault);
 
@@ -215,107 +256,162 @@ module riscv_exu #(
          hw_ras.addr = idu.addr;
          hw_ras.site = riscv_pkg::RAS_SITE_EXU_DECODE;
          hw_ras.detail = {13'b0, idu.fault, op_onehot, op_supported};
-      end else if (idu.addr != next_pc) begin
+      end else if (idu.addr != issue_pc) begin
          hw_ras.valid = 1'b1;
          hw_ras.ait = riscv_pkg::RAS_AIT_EXPECTED_PC;
-         hw_ras.addr = next_pc;
+         hw_ras.addr = issue_pc;
          hw_ras.site = riscv_pkg::RAS_SITE_EXU_PC;
-      end else if (idu.seq != next_seq) begin
+      end else if (idu.seq != issue_seq) begin
          hw_ras.valid = 1'b1;
          hw_ras.ait = riscv_pkg::RAS_AIT_EXPECTED_SEQ;
-         hw_ras.addr = next_seq[31:0];
+         hw_ras.addr = issue_seq[31:0];
          hw_ras.site = riscv_pkg::RAS_SITE_EXU_SEQ;
       end
-      hw_error = state == IDLE && !reset && !irq_take && idu_vld && hw_ras.valid;
-
-      // Preserve the interrupt and RERI checks. Defer malformed or
-      // non-sequential instructions to IDLE, where the normal trap logic runs.
-      alu_overlap =
-           state == RETIRE
-         && commit_alu
+      hw_take =
+           rob_empty
          && !reset
-         && !(|irq_enabled)
-         && alu_supported
-         && op_onehot
-         && !idu.fault
-         && idu.addr == commit_rvfi.pc_wdata
-         && idu.seq == retire_next_seq;
-      idu_ready =
-           alu_overlap
-         || (  state == IDLE
-            && !reset
-            && !irq_take
-            && !hw_error
-            && !wfi_wait
-            && op_supported
-            );
+         && !int_pending
+         && !irq_take
+         && idu_vld
+         && hw_ras.valid;
       unsupported_instruction =
-           state == IDLE
+           rob_empty
          && !reset
+         && !int_pending
          && !irq_take
          && idu_vld
          && !op_supported;
-      alu_vld = idu_vld && idu_ready && alu_supported;
-      ctl_vld = idu_vld && idu_ready && ctl_supported;
-      lsu_vld = idu_vld && idu_ready && lsu_supported;
-      md_vld = idu_vld && idu_ready && md_supported;
 
-      // Retirement record for a multi-cycle operation, captured at issue; the LSU
-      // replaces it on completion and mul/div fills in rd_wdata.
+      // Operands: the register file, or the youngest in-flight writer's result.
+      rs1_hit = idu.rs1 != 0 && rst_valid[idu.rs1];
+      rs2_hit = idu.rs2 != 0 && rst_valid[idu.rs2];
+      rs1_tag = rst_tag[idu.rs1];
+      rs2_tag = rst_tag[idu.rs2];
+      rs1_ready = !rs1_hit || rob_done[rs1_tag];
+      rs2_ready = !rs2_hit || rob_done[rs2_tag];
+      op_rs1 = rs1_hit ? rob_data[rs1_tag] : rs1_data;
+      op_rs2 = rs2_hit ? rob_data[rs2_tag] : rs2_data;
+
+      // Per-unit dispatch rules (see the header).
+      class_ready =
+           alu_supported
+         | (md_supported && !md_busy && !md_valid)
+         | (lsu_supported && !lsu_busy && !spec_valid && !md_valid)
+         | (is_branch && !spec_valid)
+         | (is_system && rob_empty && !wfi_wait);
+      idu_ready =
+           !reset
+         && !int_pending
+         && !spec_block
+         && !lost_block
+         && !rob_full
+         && !hw_ras.valid
+         && !irq_block
+         && rs1_ready
+         && rs2_ready
+         && class_ready;
+      dispatch = idu_vld && idu_ready;
+      alu_vld = dispatch && alu_supported;
+      ctl_vld = dispatch && ctl_supported;
+      lsu_vld = dispatch && lsu_supported;
+      md_vld = dispatch && md_supported;
+      // Control operations with any architectural effect own the special record.
+      ctl_special =
+           is_system
+         | ctl_flush
+         | ctl_trap.valid
+         | ctl_mret
+         | ctl_sret
+         | ctl_sfence
+         | ctl_csr_write_en;
+
+      // Retirement record for a multi-cycle operation, captured at dispatch; the
+      // LSU replaces it on completion and mul/div fills in rd_wdata.
       issue_rvfi = '0;
       issue_rvfi.order = idu.seq;
       issue_rvfi.insn = idu.data;
       issue_rvfi.rs1_addr = idu.rs1;
       issue_rvfi.rs2_addr = idu.rs2;
-      issue_rvfi.rs1_rdata = rs1_data;
-      issue_rvfi.rs2_rdata = rs2_data;
+      issue_rvfi.rs1_rdata = op_rs1;
+      issue_rvfi.rs2_rdata = op_rs2;
       issue_rvfi.rd_addr = idu.rd;
       issue_rvfi.pc_rdata = idu.addr;
       issue_rvfi.pc_wdata = idu.addr_next;
 
-      // Both units stay busy until they report done, so a wait with neither busy
-      // nor done would never end: a Hardware Error trap at the waiting instruction.
-      wait_lost = state == WAIT && !lsu_busy && !lsu_done && !md_busy;
+      // Head retirement. A lost unit result retires as a Hardware Error trap at
+      // that instruction (mtval = 0) that writes no register.
+      head_special = spec_valid && spec_tag == head;
+      retire_valid = !reset && !int_pending && !rob_empty && rob_done[head];
+      ret_rvfi = rob_rvfi[head];
+      ret_write_en = rob_write_en[head];
+      ret_trap = '0;
+      ret_ras = '0;
+      ret_flush = 1'b0;
+      ret_flush_addr = ret_rvfi.pc_wdata;
+      ret_flush_seq = ret_rvfi.order + 1'b1;
+      ret_mret = 1'b0;
+      ret_sret = 1'b0;
+      ret_sfence = 1'b0;
+      ret_csr_write_en = 1'b0;
+      if (head_special) begin
+         ret_trap = spec_trap;
+         ret_ras = spec_ras;
+         ret_flush = spec_flush;
+         ret_flush_addr = spec_flush_addr;
+         ret_flush_seq = spec_flush_seq;
+         ret_mret = spec_mret;
+         ret_sret = spec_sret;
+         ret_sfence = spec_sfence;
+         ret_csr_write_en = spec_csr_write_en;
+      end
       lost_ras = '0;
-      lost_ras.valid = wait_lost;
+      lost_ras.valid = 1'b1;
       lost_ras.sev = riscv_pkg::RAS_UEC;
       lost_ras.c = 1'b1;
       lost_ras.pri = 2'd2;
       lost_ras.ec = riscv_pkg::RAS_EC_INTERNAL;
-      lost_ras.pc = commit_rvfi.pc_rdata;
-      lost_ras.insn = commit_rvfi.insn;
-      lost_ras.seq = commit_rvfi.order[31:0];
+      lost_ras.pc = ret_rvfi.pc_rdata;
+      lost_ras.insn = ret_rvfi.insn;
+      lost_ras.seq = ret_rvfi.order[31:0];
       lost_ras.unit = riscv_pkg::RAS_UNIT_EXU;
       lost_ras.site = riscv_pkg::RAS_SITE_EXU_LOST;
-      lost_ras.detail = {15'b0, wait_md};
+      lost_ras.detail = {15'b0, rob_md[head]};
+      if (rob_lost[head]) begin
+         ret_trap = '0;
+         ret_trap.valid = 1'b1;
+         ret_trap.pc = ret_rvfi.pc_rdata;
+         ret_trap.cause = riscv_pkg::CAUSE_HARDWARE_ERROR;
+         ret_ras = lost_ras;
+         ret_flush = 1'b1;
+      end
 
-      // Architectural side effects are only visible in RETIRE (or INTERRUPT for
-      // the trap and flush), so every result commits at a single point.
-      register_write_en = state == RETIRE && commit_write_en;
-      register_write = commit_write;
-      register_write_data = commit_data;
-      flush = (state == RETIRE && commit_flush) || state == INTERRUPT;
-      flush_addr = commit_flush_addr;
-      flush_seq = commit_flush_seq;
+      // Architectural side effects are only visible at retirement (or for a pending
+      // interrupt or Hardware Error trap), so every result commits at a single point.
+      register_write_en = retire_valid && ret_write_en;
+      register_write = rob_rd[head];
+      register_write_data = rob_data[head];
+      flush = (retire_valid && ret_flush) || int_pending;
+      flush_addr = int_pending ? spec_flush_addr : ret_flush_addr;
+      flush_seq = int_pending ? spec_flush_seq : ret_flush_seq;
       rvfi_valid = '0;
       rvfi = '0;
-      rvfi_valid[0] = state == RETIRE;
-      rvfi[0] = commit_rvfi;
+      rvfi_valid[0] = retire_valid;
+      rvfi[0] = ret_rvfi;
       rvfi[0].mode = priv;
       rvfi[0].intr = handler_pending;
-      trap = commit_trap;
-      trap.valid = (state == RETIRE || state == INTERRUPT) && commit_trap.valid;
-      mret = state == RETIRE && commit_mret;
-      sret = state == RETIRE && commit_sret;
-      sfence = state == RETIRE && commit_sfence;
+      trap = int_pending ? spec_trap : ret_trap;
+      trap.valid = int_pending || (retire_valid && ret_trap.valid);
+      mret = retire_valid && ret_mret;
+      sret = retire_valid && ret_sret;
+      sfence = retire_valid && ret_sfence;
       // Precise events report with their trap; imprecise LSU bus events any time.
-      commit_ras_out = commit_ras;
-      commit_ras_out.valid = (state == RETIRE || state == INTERRUPT) && commit_ras.valid;
-      ras_error = riscv_pkg::ras_merge(commit_ras_out, lsu_bus_ras);
-      retire = state == RETIRE && !commit_trap.valid;
-      csr_write_en = state == RETIRE && commit_csr_write_en;
-      csr_write_addr = commit_csr_write_addr;
-      csr_write_data = commit_csr_write_data;
+      ras_out = int_pending ? spec_ras : ret_ras;
+      ras_out.valid = ras_out.valid && (int_pending || retire_valid);
+      ras_error = riscv_pkg::ras_merge(ras_out, lsu_bus_ras);
+      retire = retire_valid && !ret_trap.valid;
+      csr_write_en = retire_valid && ret_csr_write_en;
+      csr_write_addr = spec_csr_write_addr;
+      csr_write_data = spec_csr_write_data;
    end
 
    riscv_exu_alu alu (
@@ -323,8 +419,8 @@ module riscv_exu #(
       .reset(reset),
       .vld(alu_vld),
       .idu(idu),
-      .rs1_data(alu_rs1),
-      .rs2_data(alu_rs2),
+      .rs1_data(op_rs1),
+      .rs2_data(op_rs2),
       .register_write_en(alu_write_en),
       .register_write(alu_write),
       .register_write_data(alu_data),
@@ -340,8 +436,8 @@ module riscv_exu #(
       .seip_external(irq_supervisor_external),
       .vld(ctl_vld),
       .idu(idu),
-      .rs1_data(rs1_data),
-      .rs2_data(rs2_data),
+      .rs1_data(op_rs1),
+      .rs2_data(op_rs2),
       .register_write_en(ctl_write_en),
       .register_write(ctl_write),
       .register_write_data(ctl_data),
@@ -375,8 +471,8 @@ module riscv_exu #(
       .walk_rsp(lsu_walk_rsp),
       .idu_vld(lsu_vld),
       .idu(idu),
-      .rs1_data(rs1_data),
-      .rs2_data(rs2_data),
+      .rs1_data(op_rs1),
+      .rs2_data(op_rs2),
       .reservation_clear(trap.valid || mret || sret || tlb_flush),
       .register_write_en(lsu_write_en),
       .register_write(lsu_write),
@@ -394,169 +490,230 @@ module riscv_exu #(
       .reset(reset),
       .start(md_vld),
       .op(idu.op),
-      .rs1_data(rs1_data),
-      .rs2_data(rs2_data),
+      .rs1_data(op_rs1),
+      .rs2_data(op_rs2),
       .busy(md_busy),
       .done(md_done),
       .result(md_result)
    );
 
+   // Unused unit outputs: results are tracked by ROB tag rather than by these.
+   logic unused;
+   assign unused =
+        alu_done
+      ^ ctl_done
+      ^ ctl_rvfi_valid
+      ^ alu_rvfi_valid
+      ^ (|alu_write)
+      ^ (|ctl_write)
+      ^ (|lsu_write)
+      ^ (|ctl_flush_addr)
+      ^ (|ctl_flush_seq);
+
    always_ff @(posedge clock) begin
       if (reset) begin
-         state <= IDLE;
-         commit_alu <= 1'b0;
-         commit_write_en <= 1'b0;
-         commit_flush <= 1'b0;
-         commit_write <= '0;
-         commit_data <= '0;
-         commit_flush_addr <= '0;
-         commit_flush_seq <= '0;
-         commit_rvfi <= '0;
-         commit_trap <= '0;
-         commit_ras <= '0;
-         commit_mret <= 1'b0;
-         commit_sret <= 1'b0;
-         commit_sfence <= 1'b0;
-         commit_csr_write_en <= 1'b0;
-         commit_csr_write_addr <= '0;
-         commit_csr_write_data <= '0;
+         head <= '0;
+         tail <= '0;
+         count <= '0;
+         rob_done <= '0;
+         rob_write_en <= '0;
+         rob_lost <= '0;
+         rob_md <= '0;
+         rst_valid <= '0;
+         spec_valid <= 1'b0;
+         spec_block <= 1'b0;
+         lost_block <= 1'b0;
+         spec_tag <= '0;
+         spec_trap <= '0;
+         spec_ras <= '0;
+         spec_flush <= 1'b0;
+         spec_flush_addr <= '0;
+         spec_flush_seq <= '0;
+         spec_mret <= 1'b0;
+         spec_sret <= 1'b0;
+         spec_sfence <= 1'b0;
+         spec_csr_write_en <= 1'b0;
+         spec_csr_write_addr <= '0;
+         spec_csr_write_data <= '0;
+         int_pending <= 1'b0;
+         md_valid <= 1'b0;
+         md_tag <= '0;
+         lsu_valid <= 1'b0;
+         lsu_tag <= '0;
          handler_pending <= 1'b0;
-         wait_md <= 1'b0;
          next_pc <= riscv_pkg::RESET_PC;
          next_seq <= '0;
+         issue_pc <= riscv_pkg::RESET_PC;
+         issue_seq <= '0;
       end else begin
-         if (state == RETIRE) begin
-            handler_pending <= commit_trap.valid;
-            next_pc <= commit_rvfi.pc_wdata;
-            next_seq <= retire_next_seq;
-            state <= IDLE;
+         // Mul/div completion; a unit that goes idle without a result is lost.
+         if (md_valid && md_done) begin
+            rob_done[md_tag] <= 1'b1;
+            rob_data[md_tag] <= md_result;
+            rob_rvfi[md_tag].rd_wdata <= rob_rd[md_tag] != 0 ? md_result : 32'b0;
+            md_valid <= 1'b0;
+         end else if (md_valid && !md_busy) begin
+            rob_done[md_tag] <= 1'b1;
+            rob_lost[md_tag] <= 1'b1;
+            rob_write_en[md_tag] <= 1'b0;
+            rob_rvfi[md_tag].trap <= 1'b1;
+            rob_rvfi[md_tag].rd_addr <= '0;
+            rob_rvfi[md_tag].rd_wdata <= '0;
+            rob_rvfi[md_tag].pc_wdata <=
+               riscv_pkg::trap_vector(csr, priv, riscv_pkg::CAUSE_HARDWARE_ERROR);
+            lost_block <= 1'b1;
+            md_valid <= 1'b0;
          end
-         case (state)
-            IDLE, RETIRE:
-            // An interrupt traps at next_pc without consuming the presented
-            // instruction; the flush discards it and refetches from the vector.
-            if (irq_take) begin
-               commit_write_en <= 1'b0;
-               commit_csr_write_en <= 1'b0;
-               commit_mret <= 1'b0;
-               commit_sret <= 1'b0;
-               commit_sfence <= 1'b0;
-               commit_trap.valid <= 1'b1;
-               commit_ras.valid <= 1'b0;
-               commit_trap.pc <= next_pc;
-               commit_trap.cause <= {1'b1, 26'b0, irq_code};
-               commit_trap.value <= '0;
-               commit_flush <= 1'b1;
-               commit_flush_addr <= irq_vector;
-               commit_flush_seq <= next_seq;
-               state <= INTERRUPT;
-            end else if (hw_error) begin
-               // Hardware Error trap: epc = next_pc, tval = 0, vector to BASE.
-               commit_write_en <= 1'b0;
-               commit_csr_write_en <= 1'b0;
-               commit_mret <= 1'b0;
-               commit_sret <= 1'b0;
-               commit_sfence <= 1'b0;
-               commit_trap.valid <= 1'b1;
-               commit_ras <= hw_ras;
-               commit_trap.pc <= next_pc;
-               commit_trap.cause <= riscv_pkg::CAUSE_HARDWARE_ERROR;
-               commit_trap.value <= '0;
-               commit_flush <= 1'b1;
-               commit_flush_addr <=
-                  riscv_pkg::trap_vector(csr, priv, riscv_pkg::CAUSE_HARDWARE_ERROR);
-               commit_flush_seq <= next_seq;
-               state <= INTERRUPT;
-            end else if (idu_vld && idu_ready) begin
-               commit_alu <= alu_vld;
-               commit_flush <= 1'b0;
-               commit_trap <= '0;
-               commit_ras <= '0;
-               commit_mret <= 1'b0;
-               commit_sret <= 1'b0;
-               commit_sfence <= 1'b0;
-               commit_csr_write_en <= 1'b0;
-               if (alu_vld && alu_done && alu_rvfi_valid) begin
-                  commit_write_en <= alu_write_en;
-                  commit_write <= alu_write;
-                  commit_data <= alu_data;
-                  commit_rvfi <= alu_rvfi;
-                  state <= RETIRE;
-               end else if (ctl_vld && ctl_done && ctl_rvfi_valid) begin
-                  commit_write_en <= ctl_write_en;
-                  commit_write <= ctl_write;
-                  commit_data <= ctl_data;
-                  commit_rvfi <= ctl_rvfi;
-                  commit_trap <= ctl_trap;
-                  commit_ras <= ctl_ras;
-                  commit_mret <= ctl_mret;
-                  commit_sret <= ctl_sret;
-                  commit_sfence <= ctl_sfence;
-                  commit_flush <= ctl_flush;
-                  commit_flush_addr <= ctl_flush_addr;
-                  commit_flush_seq <= ctl_flush_seq;
-                  commit_csr_write_en <= ctl_csr_write_en;
-                  commit_csr_write_addr <= ctl_csr_write_addr;
-                  commit_csr_write_data <= ctl_csr_write_data;
-                  state <= RETIRE;
-               end else if (lsu_vld) begin
-                  commit_rvfi <= issue_rvfi;
-                  wait_md <= 1'b0;
-                  state <= WAIT;
-               end else if (md_vld) begin
-                  commit_write_en <= 1'b1;
-                  commit_write <= idu.rd;
-                  commit_rvfi <= issue_rvfi;
-                  wait_md <= 1'b1;
-                  state <= WAIT;
+         // LSU completion. The LSU reports traps without a redirect, so a data trap
+         // builds the flush to the trap vector here.
+         if (lsu_valid && lsu_done && lsu_rvfi_valid) begin
+            rob_done[lsu_tag] <= 1'b1;
+            rob_write_en[lsu_tag] <= lsu_write_en;
+            rob_data[lsu_tag] <= lsu_data;
+            rob_rvfi[lsu_tag] <= lsu_rvfi;
+            if (lsu_trap.valid) begin
+               rob_rvfi[lsu_tag].pc_wdata <= riscv_pkg::trap_vector(csr, priv, lsu_trap.cause);
+               spec_block <= 1'b1;
+            end
+            spec_trap <= lsu_trap;
+            spec_ras <= lsu_ras;
+            spec_flush <= lsu_trap.valid;
+            spec_flush_addr <= riscv_pkg::trap_vector(csr, priv, lsu_trap.cause);
+            spec_flush_seq <= lsu_rvfi.order + 1'b1;
+            lsu_valid <= 1'b0;
+         end else if (lsu_valid && !lsu_busy && !lsu_done) begin
+            rob_done[lsu_tag] <= 1'b1;
+            rob_lost[lsu_tag] <= 1'b1;
+            rob_write_en[lsu_tag] <= 1'b0;
+            rob_rvfi[lsu_tag].trap <= 1'b1;
+            rob_rvfi[lsu_tag].rd_addr <= '0;
+            rob_rvfi[lsu_tag].pc_wdata <=
+               riscv_pkg::trap_vector(csr, priv, riscv_pkg::CAUSE_HARDWARE_ERROR);
+            lost_block <= 1'b1;
+            lsu_valid <= 1'b0;
+         end
+
+         // Retirement frees the head; a younger dispatch to the same register below
+         // takes precedence over clearing its status.
+         if (retire_valid) begin
+            head <= head + 1'b1;
+            if (rob_rd[head] != 0 && rst_tag[rob_rd[head]] == head)
+               rst_valid[rob_rd[head]] <= 1'b0;
+            if (head_special) begin
+               spec_valid <= 1'b0;
+               spec_block <= 1'b0;
+            end
+            handler_pending <= ret_trap.valid;
+            next_pc <= ret_rvfi.pc_wdata;
+            next_seq <= ret_rvfi.order + 1'b1;
+         end
+
+         if (dispatch) begin
+            tail <= tail + 1'b1;
+            issue_pc <= idu.addr_next;
+            issue_seq <= idu.seq + 1'b1;
+            rob_done[tail] <= alu_vld || ctl_vld;
+            rob_lost[tail] <= 1'b0;
+            rob_md[tail] <= md_vld;
+            rob_rd[tail] <= idu.rd;
+            rob_write_en[tail] <= idu.rd != 0;
+            rob_data[tail] <= '0;
+            rob_rvfi[tail] <= issue_rvfi;
+            if (idu.rd != 0) begin
+               rst_valid[idu.rd] <= 1'b1;
+               rst_tag[idu.rd] <= tail;
+            end
+            if (alu_vld) begin
+               rob_write_en[tail] <= alu_write_en && idu.rd != 0;
+               rob_data[tail] <= alu_data;
+               rob_rvfi[tail] <= alu_rvfi;
+            end
+            if (ctl_vld) begin
+               rob_write_en[tail] <= ctl_write_en;
+               rob_data[tail] <= ctl_data;
+               rob_rvfi[tail] <= ctl_rvfi;
+               if (ctl_special) begin
+                  spec_valid <= 1'b1;
+                  spec_block <= 1'b1;
+                  spec_tag <= tail;
+                  spec_trap <= ctl_trap;
+                  spec_ras <= ctl_ras;
+                  spec_flush <= ctl_flush;
+                  spec_flush_addr <= ctl_flush_addr;
+                  spec_flush_seq <= ctl_flush_seq;
+                  spec_mret <= ctl_mret;
+                  spec_sret <= ctl_sret;
+                  spec_sfence <= ctl_sfence;
+                  spec_csr_write_en <= ctl_csr_write_en;
+                  spec_csr_write_addr <= ctl_csr_write_addr;
+                  spec_csr_write_data <= ctl_csr_write_data;
                end
             end
-            WAIT:
-            // The LSU reports traps without a redirect, so a data trap builds
-            // the flush to the trap vector base here.
-            if (!wait_md && lsu_done && lsu_rvfi_valid) begin
-               commit_write_en <= lsu_write_en;
-               commit_write <= lsu_write;
-               commit_data <= lsu_data;
-               commit_rvfi <= lsu_rvfi;
-               commit_trap <= lsu_trap;
-               commit_ras <= lsu_ras;
-               commit_flush <= lsu_trap.valid;
-               commit_flush_addr <= riscv_pkg::trap_vector(csr, priv, lsu_trap.cause);
-               commit_flush_seq <= lsu_rvfi.order + 1'b1;
-               if (lsu_trap.valid)
-                  commit_rvfi.pc_wdata <= riscv_pkg::trap_vector(csr, priv, lsu_trap.cause);
-               state <= RETIRE;
-            end else if (wait_md && md_done) begin
-               commit_data <= md_result;
-               commit_rvfi.rd_wdata <= commit_write != 0 ? md_result : 32'b0;
-               state <= RETIRE;
-            end else if (wait_lost) begin
-               // Like an LSU lost response: a Hardware Error trap at the waiting
-               // instruction (mtval = 0) that writes no register.
-               commit_write_en <= 1'b0;
-               commit_trap.valid <= 1'b1;
-               commit_trap.pc <= commit_rvfi.pc_rdata;
-               commit_trap.cause <= riscv_pkg::CAUSE_HARDWARE_ERROR;
-               commit_trap.value <= '0;
-               commit_ras <= lost_ras;
-               commit_flush <= 1'b1;
-               commit_flush_addr <=
-                  riscv_pkg::trap_vector(csr, priv, riscv_pkg::CAUSE_HARDWARE_ERROR);
-               commit_flush_seq <= commit_rvfi.order + 1'b1;
-               commit_rvfi.trap <= 1'b1;
-               commit_rvfi.rd_addr <= '0;
-               commit_rvfi.pc_wdata <=
-                  riscv_pkg::trap_vector(csr, priv, riscv_pkg::CAUSE_HARDWARE_ERROR);
-               state <= RETIRE;
+            if (lsu_vld) begin
+               spec_valid <= 1'b1;
+               spec_tag <= tail;
+               spec_trap <= '0;
+               spec_ras <= '0;
+               spec_flush <= 1'b0;
+               spec_mret <= 1'b0;
+               spec_sret <= 1'b0;
+               spec_sfence <= 1'b0;
+               spec_csr_write_en <= 1'b0;
+               lsu_valid <= 1'b1;
+               lsu_tag <= tail;
             end
-            INTERRUPT: begin
-               handler_pending <= 1'b1;
-               next_pc <= commit_flush_addr;
-               state <= IDLE;
+            if (md_vld) begin
+               md_valid <= 1'b1;
+               md_tag <= tail;
             end
-            default: state <= IDLE;
-         endcase
+         end
+         count <= count + (dispatch ? 1'b1 : 1'b0) - (retire_valid ? 1'b1 : 1'b0);
+
+         // A retiring trap or redirect discards every younger entry. Dispatch is
+         // blocked whenever one is pending, so nothing dispatches this cycle.
+         if (retire_valid && ret_flush) begin
+            head <= '0;
+            tail <= '0;
+            count <= '0;
+            rst_valid <= '0;
+            spec_valid <= 1'b0;
+            spec_block <= 1'b0;
+            lost_block <= 1'b0;
+            md_valid <= 1'b0;
+            lsu_valid <= 1'b0;
+            issue_pc <= ret_flush_addr;
+            issue_seq <= ret_flush_seq;
+         end
+
+         // Interrupts and issue-check Hardware Errors trap at next_pc without
+         // consuming the presented instruction; the flush discards it and refetches
+         // from the vector.
+         if (int_pending) begin
+            int_pending <= 1'b0;
+            handler_pending <= 1'b1;
+            next_pc <= spec_flush_addr;
+            issue_pc <= spec_flush_addr;
+         end else if (irq_take) begin
+            spec_trap <= '0;
+            spec_trap.valid <= 1'b1;
+            spec_trap.pc <= next_pc;
+            spec_trap.cause <= {1'b1, 26'b0, irq_code};
+            spec_ras <= '0;
+            spec_flush_addr <= irq_vector;
+            spec_flush_seq <= next_seq;
+            int_pending <= 1'b1;
+         end else if (hw_take) begin
+            // Hardware Error trap: epc = next_pc, tval = 0, vector to BASE.
+            spec_trap <= '0;
+            spec_trap.valid <= 1'b1;
+            spec_trap.pc <= next_pc;
+            spec_trap.cause <= riscv_pkg::CAUSE_HARDWARE_ERROR;
+            spec_ras <= hw_ras;
+            spec_flush_addr <=
+               riscv_pkg::trap_vector(csr, priv, riscv_pkg::CAUSE_HARDWARE_ERROR);
+            spec_flush_seq <= next_seq;
+            int_pending <= 1'b1;
+         end
       end
    end
 endmodule

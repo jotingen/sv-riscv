@@ -14,6 +14,7 @@ match the DE10-Nano project's 32-bit Wishbone package.
 | --- | --- | ---: | ---: |
 | Serialized baseline (`378a746` RTL, fitted at `2ba5a13eb905`) | Performance: 73.402 (1 iteration), 73.405 (3 iterations). Validation: 73.404 (1 iteration). Both seed sets matched reference CRCs. | 0.734 (preliminary) | 74.06 MHz |
 | In-order ALU overlap with writeback forwarding | Performance: 73.506 (3 iterations). Validation: 73.504 (1 iteration). Both seed sets matched reference CRCs. | 0.735 (preliminary) | 72.56 MHz |
+| 16-entry ROB, in-order dispatch, out-of-order completion | Performance: 77.999 (3 iterations). Validation: 77.976 (1 iteration). Both seed sets matched reference CRCs. | 0.780 (preliminary) | 52.53 MHz |
 
 The baseline used Verilator 5.054 and xPack GCC 15.2.0 with
 `-O2 -march=rv32imc_zicsr -mabi=ilp32`. CoreMark/MHz is performance
@@ -69,11 +70,19 @@ including the second half of a straddling 32-bit instruction; fetch resumes
 at the trap vector.
 
 The frontend uses a halfword fetch buffer and ready/valid decode interface.
-Execution and retirement are in order. A single-cycle integer ALU instruction
-can issue while the previous ALU instruction retires; operands that depend on
-that retirement are forwarded from writeback. Other instructions still
-serialize issue and retirement. Register writeback, redirects, and RVFI are
-emitted at retirement on channel 0; the other RVFI channels remain inactive.
+Instructions dispatch in program order into a 16-entry reorder buffer (ROB)
+and retire from it in order. ALU and control results complete at dispatch;
+multiply/divide and load/store results complete later, so independent ALU
+instructions keep dispatching behind a divide or an outstanding load.
+A register status table names the youngest in-flight writer of each register,
+and operands come from that ROB entry or the architectural register file.
+A dependent instruction waits until its producer completes. At most one
+multiply/divide and one memory access are in flight. A memory access waits for
+older multiplies/divides and taken-branch resolution, so it is never
+speculative. System, CSR, and fence instructions dispatch only into an empty
+ROB. Register writeback, redirects, traps, and RVFI are emitted at retirement
+on channel 0; the other RVFI channels remain inactive. A trap or redirect at
+retirement discards all younger ROB entries.
 All 40 RV32I, eight RV32M, and eleven RV32A operations, the 27 integer RV32C
 forms, the six Zicsr instructions, `FENCE.I`, `MRET`, and `WFI` have
 execution paths. `FENCE` completes without an additional bus operation because
@@ -252,22 +261,22 @@ Initialize the submodules after cloning with
 ## Multiplier and divider
 
 `rtl\riscv_exu_muldiv.sv` is a multi-cycle unit with a `start`/`busy`/`done`
-handshake, written in portable SystemVerilog. The EXU starts it on issue, waits
-in its `WAIT` state (shared with the LSU) until `done`, and retires the
-instruction once. A multiply registers its sign-extended 33-bit operands, then
+handshake, written in portable SystemVerilog. The EXU starts it at dispatch,
+records the result in the operation's ROB entry when the unit signals `done`,
+and keeps dispatching independent instructions meanwhile. A multiply registers its sign-extended 33-bit operands, then
 registers the 66-bit product; neither has a reset, so Quartus packs them into
 the DSP block input and output registers. MUL, MULH, MULHSU and MULHU take 2
 cycles in the unit. Divides run a restoring divider on the operand magnitudes,
 `DIV_BITS` (default 2) quotient bits per cycle, and fix the signs at the end;
 each step is one 33-bit subtract and select. DIV, DIVU, REM and REMU take 17
 cycles. Divide-by-zero and signed overflow results fall out of the algorithm.
-Each instruction occupies the EXU for the unit latency plus one retire cycle.
-Interrupts are taken only between instructions, so an operation in flight is
-never cancelled except by reset.
+Only one operation occupies the unit at a time. Interrupts are taken only
+when the ROB is empty, so a divide is never interrupted; a divide younger than
+a redirect keeps running and its result is discarded.
 
 ## Verification
 
-`.\util\run-directed-tests.ps1 -Test all` runs thirteen directed testbenches in
+`.\util\run-directed-tests.ps1 -Test all` runs fourteen directed testbenches in
 Verilator (no simulator license needed); pass `-Simulator Questa` to use Questa.
 The instruction coverage is split across these suites:
 
@@ -276,6 +285,7 @@ The instruction coverage is split across these suites:
 | `riscv_imc_tb` | Every RV32IMAC, Zicsr, and Zifencei operation, `MRET`, and `WFI` through decode, execution, and retirement, including divide-by-zero, signed division overflow, illegal CSR accesses, counters, LR/SC and AMOs, fetch faults, data bus errors and timeouts, `WFI` stalls, direct/vectored interrupt priority and masking, and dependent back-to-back multiply/divide chains, an interrupt raised during a divide, and hardware error traps (wrong PC, corrupted decode, lost LSU response, lost multiply/divide result) with their RERI events. Uses the RVFI ISA monitor where supported, with explicit checks elsewhere. |
 | `riscv_idu_tb` | All 49,152 encodings with a compressed instruction prefix, compared against an independent RV32I expansion for legality, register operands, and immediates. |
 | `riscv_pipeline_tb` | Actual Wishbone fetch, mixed-width calls/returns, in-order retirement, `FENCE` after a delayed store, and fetch from the trap vector. |
+| `riscv_rob_tb` | Reorder buffer: an ALU result completing behind a divide, a slow load filling all 16 entries (backpressure and wraparound), in-order retirement and operand forwarding from the ROB, and a faulting load discarding the younger instruction dispatched behind it. |
 | `riscv_exu_lsu_tb` | Load/store widths and byte lanes, sign extension, backpressure, data traps and recovery, LR/SC reservations, all AMOs, and atomic misalignment and bus errors. |
 | `riscv_csr_tb` | Generated CSR reset values, access checks, write masks and WARL retention, aliases, `mip`/`mie`, counters and inhibit, the `time` input, and `mstatus` updates on trap entry and `MRET`. |
 | `riscv_ifu_wishbone_tb` | Fetch backpressure and redirects, precise fetch faults including straddling instructions and recovery, and uncorrected deferred (UED) events for discarded fetch errors. |
@@ -443,7 +453,9 @@ Use `--elaborate` (or **Quartus: Elaborate core** in VS Code) for a quick
 compile check during RTL iteration. **Quartus: Fit core and report timing**
 fits the working tree; `--ref` fits the specified Git revision using the same
 constraints. Reports and the Quartus log are saved under `build\quartus-timing`
-in separate directories per revision or working tree and frequency goal. Use
+in separate directories per revision or working tree and frequency goal. The
+TimeQuest report (`core_timing.sta.rpt`) lists the five worst setup paths per
+corner. Use
 Quartus Prime Standard or Lite with Cyclone V device support; if it isn't detected automatically,
 put `quartus_sh` on `PATH` or set `QUARTUS_ROOTDIR` to the Quartus directory.
 
