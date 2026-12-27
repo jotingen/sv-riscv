@@ -13,6 +13,7 @@ module riscv_sv32_tb;
    logic [31:0] data_pte = 32'h1043;
    int loads = 0;
    bit entered_handler = 0;
+   bit passed = 0;
 
    riscv_top dut (.*);
 
@@ -118,7 +119,9 @@ module riscv_sv32_tb;
                          dut.csr.sepc != 'h4000300c || dut.csr.stval != 'h40001000)
                         $fatal(1, "incorrect user protection trap");
                      $display("riscv_sv32_tb passed");
+                     passed = 1;
                      $finish;
+                     break;
                   end
                end
                'h40003004: begin
@@ -133,6 +136,6 @@ module riscv_sv32_tb;
             endcase
          end
       end
-      $fatal(1, "Sv32 integration test timed out");
+      if (!passed) $fatal(1, "Sv32 integration test timed out");
    end
 endmodule

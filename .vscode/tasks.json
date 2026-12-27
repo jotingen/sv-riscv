@@ -150,6 +150,43 @@
          "problemMatcher": []
       },
       {
+         "label": "Run selected directed test with waves (VCD)",
+         "type": "process",
+         "command": "powershell.exe",
+         "args": [
+            "-NoProfile",
+            "-File",
+            "${workspaceFolder}\\util\\run-directed-tests.ps1",
+            "-Test",
+            "${input:directedTest}",
+            "-Waves"
+         ],
+         "options": {
+            "cwd": "${workspaceFolder}"
+         },
+         "group": "test",
+         "problemMatcher": []
+      },
+      {
+         "label": "Run all directed tests (Questa)",
+         "type": "process",
+         "command": "powershell.exe",
+         "args": [
+            "-NoProfile",
+            "-File",
+            "${workspaceFolder}\\util\\run-directed-tests.ps1",
+            "-Test",
+            "all",
+            "-Simulator",
+            "Questa"
+         ],
+         "options": {
+            "cwd": "${workspaceFolder}"
+         },
+         "group": "test",
+         "problemMatcher": []
+      },
+      {
          "label": "Run randomized testbench",
          "type": "process",
          "command": "powershell.exe",

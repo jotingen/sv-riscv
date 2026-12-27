@@ -19,7 +19,11 @@ param(
    )]
    [string]$Test = 'all',
    [ValidateRange(1, 2147483647)]
-   [int]$Seed = 1
+   [int]$Seed = 1,
+   [ValidateSet('Verilator', 'Questa')]
+   [string]$Simulator = 'Verilator',
+   # Verilator only: dump a VCD of each test to its model directory.
+   [switch]$Waves
 )
 
 $ErrorActionPreference = 'Stop'
@@ -43,8 +47,14 @@ $tests = @(
 if ($PSBoundParameters.ContainsKey('Seed') -and $Test -ne 'randomized') {
    throw 'The Seed option is only supported for the randomized test.'
 }
+if ($Waves -and $Simulator -ne 'Verilator') {
+   throw 'The Waves option is only supported with Verilator.'
+}
 
-if ($env:QUESTA_HOME) {
+$questaBin = $null
+if ($Simulator -eq 'Verilator') {
+   # Skip Questa discovery.
+} elseif ($env:QUESTA_HOME) {
    $questaBin = Join-Path $env:QUESTA_HOME 'win64'
    if (-not (Test-Path (Join-Path $questaBin 'vlog.exe'))) {
       throw "QUESTA_HOME must point to a Questa installation containing win64\vlog.exe."
@@ -71,14 +81,15 @@ if ($env:QUESTA_HOME) {
    }
 }
 
-foreach ($tool in @('vlib.exe', 'vlog.exe', 'vsim.exe')) {
-   if (-not (Test-Path (Join-Path $questaBin $tool))) {
-      throw "Missing Questa tool: $(Join-Path $questaBin $tool)"
+if ($Simulator -eq 'Questa') {
+   foreach ($tool in @('vlib.exe', 'vlog.exe', 'vsim.exe')) {
+      if (-not (Test-Path (Join-Path $questaBin $tool))) {
+         throw "Missing Questa tool: $(Join-Path $questaBin $tool)"
+      }
    }
-}
-
-if (-not $env:SALT_LICENSE_SERVER) {
-   $env:SALT_LICENSE_SERVER = [Environment]::GetEnvironmentVariable('SALT_LICENSE_SERVER', 'User')
+   if (-not $env:SALT_LICENSE_SERVER) {
+      $env:SALT_LICENSE_SERVER = [Environment]::GetEnvironmentVariable('SALT_LICENSE_SERVER', 'User')
+   }
 }
 
 $randomized = $Test -in @('randomized', 'randomized_compile')
@@ -103,9 +114,64 @@ if ($randomized) {
    }
    $sources += Join-Path $root 'dv\tb\riscv_rvfimon.v'
    $sources += Join-Path $root 'dv\tb\riscv_event_checker.sv'
+}
+$commonSources = $sources
+if (-not $randomized) {
    foreach ($name in $tests) {
       $sources += Join-Path $root "dv\tb\$name.sv"
    }
+}
+
+function Test-Log([string]$name, [string]$log, [int]$exitCode) {
+   $result = Get-Content $log -Raw
+   if ($exitCode -ne 0 -or $result -notmatch [regex]::Escape("$name passed") -or
+       $result -match '(?m)^(#?\s*\*\* (Error|Fatal):|.*%(Error|Fatal))') {
+      throw "$name did not complete successfully; see $log."
+   }
+}
+
+if ($Simulator -eq 'Verilator') {
+   $python = Get-Command 'python' -ErrorAction SilentlyContinue
+   if (-not $python) { throw 'Python is required to build Verilator models.' }
+   $builder = Join-Path $root 'util\verilator_build.py'
+   $suffix = if ($Waves) { '-waves' } else { '' }
+   foreach ($name in $tests) {
+      $mdir = Join-Path $root "dv\sim\verilator\$name$suffix"
+      $testSources = if ($randomized) { $sources } else { $commonSources + (Join-Path $root "dv\tb\$name.sv") }
+      $buildArgs = @('--top', $name, '--timing', '--mdir', $mdir, '--incdir', (Join-Path $root 'dv\tb'))
+      if ($Waves) { $buildArgs += '--waves' }
+      Write-Host "Building $name (Verilator): $mdir"
+      $exe = & $python.Source $builder @buildArgs @testSources
+      if ($LASTEXITCODE -ne 0) { throw "$name Verilator build failed." }
+      if ($Test -eq 'randomized_compile') {
+         Write-Host 'Randomized testbench compiled; it was not run.'
+         return
+      }
+      $simArgs = @()
+      if ($randomized) {
+         Write-Host "Randomized test seed: $Seed"
+         $simArgs += "+verilator+seed+$Seed"
+      }
+      if ($Waves) {
+         $vcd = Join-Path $mdir "$name.vcd"
+         $simArgs += "+waves=$vcd"
+      }
+      $log = Join-Path $mdir "$name.log"
+      # Native stderr would otherwise raise under ErrorActionPreference Stop.
+      $ErrorActionPreference = 'Continue'
+      & $exe @simArgs *> $log
+      $exitCode = $LASTEXITCODE
+      $ErrorActionPreference = 'Stop'
+      Test-Log $name $log $exitCode
+      Write-Host "PASS $name"
+      if ($Waves) { Write-Host "Waves: $vcd" }
+   }
+   if ($randomized) {
+      Write-Host 'Randomized test passed.'
+   } else {
+      Write-Host 'Selected directed tests passed.'
+   }
+   return
 }
 
 $compileArgs = @('-sv', '-work', 'work', "+incdir+$(Join-Path $root 'dv\tb')")

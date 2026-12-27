@@ -5,6 +5,9 @@ int main(int argc, char **argv)
 {
    VerilatedContext context;
    context.commandArgs(argc, argv);
+#if VM_TRACE
+   context.traceEverOn(true);
+#endif
    Vriscv_tests_tb model{&context};
    model.clock = 0;
    model.eval();

@@ -267,7 +267,8 @@ never cancelled except by reset.
 
 ## Verification
 
-`.\util\run-directed-tests.ps1 -Test all` runs eleven directed Questa testbenches.
+`.\util\run-directed-tests.ps1 -Test all` runs thirteen directed testbenches in
+Verilator (no simulator license needed); pass `-Simulator Questa` to use Questa.
 The instruction coverage is split across these suites:
 
 | Testbench | What it checks |
@@ -292,19 +293,35 @@ and Wishbone timing, and `$urandom` for operand bits and load data. It runs
 on Questa Starter without `svverification`. Each run checks 100 programs of
 128 retirements each, mixing 16- and 32-bit instructions, aligned word loads,
 and forward branches to known instruction boundaries. The seed defaults to
-`1`; pass `-Seed` to vary or replay a run. These simulations are not formal
+`1`; pass `-Seed` to vary or replay a run (`+verilator+seed+N` in Verilator,
+`-sv_seed` in Questa). These simulations are not formal
 proofs. The randomized, pipeline, and riscv-tests benches also fail on any
 hardware error event, so the EXU PC, order, and decode checks run continuously.
 
 In VS Code, **Run Task** offers decoder, CSR package, and RVFI monitor
 generation, all or
-individual directed tests, and a separate task
-to run the randomized testbench.
+individual directed tests (optionally with waves, or all on Questa), and a
+separate task to run the randomized testbench.
 
-The simulation tasks require Questa on Windows. The runner uses `vlog.exe` on
-`PATH`, or searches `C:\altera`; set `QUESTA_HOME` to select an installation
-explicitly. It reads `SALT_LICENSE_SERVER` from the process or user environment.
-Simulation output
+The directed and randomized testbenches use their own delays, so Verilator
+builds them with `--timing`, which needs a C++20 host compiler.
+[`util\verilator_build.py`](util/verilator_build.py) builds every Verilator
+model (also for riscv-tests and CoreMark) and prefers the
+[xPack MinGW-w64 GCC](https://github.com/xpack-dev-tools/mingw-w64-gcc-xpack/releases)
+unzipped under `%LOCALAPPDATA%\xPacks`; set `CXX` to use another compiler.
+Each testbench model and its log are kept in the ignored `dv\sim\verilator\<test>`
+directory, and rebuilds are incremental.
+
+With `-Waves`, the Verilator model is built with tracing and each test writes a
+VCD (all signals, including internal RTL state) next to its log; open it in
+[GTKWave](https://gtkwave.sourceforge.net/) or
+[Surfer](https://surfer-project.org/). Traced models build into a separate
+`-waves` directory so normal runs stay fast.
+
+Questa runs use `vlog.exe` on
+`PATH`, or search `C:\altera`; set `QUESTA_HOME` to select an installation
+explicitly. They read `SALT_LICENSE_SERVER` from the process or user environment.
+Questa output
 and logs are saved in an ignored `dv\sim\questa-*` directory for each run.
 
 Assertions catch only coding errors and protocol violations that are assumed
@@ -328,7 +345,9 @@ From PowerShell at the repository root, the equivalent commands include:
 ```powershell
 .\util\run-directed-tests.ps1 -Test all
 .\util\run-directed-tests.ps1 -Test riscv_exu_muldiv_tb
+.\util\run-directed-tests.ps1 -Test riscv_pipeline_tb -Waves
 .\util\run-directed-tests.ps1 -Test randomized -Seed 1
+.\util\run-directed-tests.ps1 -Test all -Simulator Questa
 python .\util\generate_rvfi_monitor.py
 ```
 
@@ -341,7 +360,8 @@ programs from `vendor\riscv-tests` and runs each one on `riscv_top` in
 `tohost` write. By default it simulates with the Verilator model that
 `util\run-coremark.py --build-simulator` builds (rebuilt automatically when RTL
 changes), so no Questa license is needed; pass `-Simulator Questa` to use Questa
-instead. It needs a RISC-V GCC (`riscv-none-elf-gcc` or
+instead. With `-Waves`, a separately built traced model writes
+`dv\sim\riscv-tests\build\<test>.vcd` for each test. It needs a RISC-V GCC (`riscv-none-elf-gcc` or
 `riscv64-unknown-elf-gcc`) on `PATH`, in `RISCV_GCC`, passed with `-Gcc`, or
 installed as an xPack under `%LOCALAPPDATA%\xPacks`.
 Programs are linked at `RESET_PC`; a test whose entry is further aligned is
@@ -351,6 +371,7 @@ are in `dv\sim\riscv-tests`.
 `powershell
 .\util\run-riscv-tests.ps1 -Gcc C:\path\to\riscv-none-elf-gcc.exe
 .\util\run-riscv-tests.ps1 -Suite rv32ua -Test lrsc
+.\util\run-riscv-tests.ps1 -Suite rv32ui -Test add -Waves
 `
 
 The default suites are `rv32ui`, `rv32um`, `rv32ua`, `rv32uc`, `rv32mi`, and
@@ -373,8 +394,10 @@ OS, board model, or Questa license is needed. `rdtime` advances once per
 simulated core cycle; scores are not based on wall-clock time.
 
 Use Python 3.10+, Git, GNU Make, a host GCC/MinGW C++ compiler, and bare-metal
-RISC-V GCC with RV32 newlib (such as xPack RISC-V GCC). Put the host C++
-compiler on `PATH` or set `CXX`, and put the RISC-V compiler on `PATH` or set
+RISC-V GCC with RV32 newlib (such as xPack RISC-V GCC). The host C++ compiler
+is found as described under [Verification](#verification) (`CXX`, the xPack
+MinGW-w64 GCC, `g++` on `PATH`, then Questa's bundled MinGW). Put the RISC-V
+compiler on `PATH` or set
 `RISCV_GCC`. The runner also searches standard Windows xPack install paths
 for RISC-V GCC and Make, and uses Git for Windows' `sh.exe` if no shell is
 on `PATH`.

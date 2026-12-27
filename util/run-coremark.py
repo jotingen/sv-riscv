@@ -6,7 +6,8 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
-import sys
+
+import verilator_build
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -33,58 +34,16 @@ def output(*command):
     return run(*command, text=True, stdout=subprocess.PIPE).stdout.strip()
 
 
-def xpack(tool, package):
-    if local := os.getenv("LOCALAPPDATA"):
-        return next(iter(sorted(
-            (Path(local) / "xPacks").glob(f"xpack-{package}-*/bin/{tool}.exe"),
-            reverse=True)), None)
-    return None
-
-
 def build_simulator(args):
-    wheel = WORK / "verilator-tool" / "verilator"
-    local = wheel / "bin" / ("verilator_bin.exe" if EXE else "verilator")
-    verilator = args.verilator or (local if local.is_file() else "verilator")
-    cxx = shutil.which(args.cxx)
-    if not cxx and EXE and args.cxx == "g++" and (vsim := shutil.which("vsim")):
-        questa = Path(vsim).parent.parent
-        cxx = next(iter(sorted(questa.glob("gcc-*-mingw*/bin/g++.exe"), reverse=True)), None)
-    make = shutil.which("make") or shutil.which("mingw32-make") or xpack("make", "windows-build-tools")
-    if not (shutil.which(verilator) and cxx and make):
-        raise ValueError("Verilator, GNU Make and a host C++ compiler are required (see README)")
-    env = os.environ.copy()
-    if Path(verilator).resolve() == local.resolve():
-        env["VERILATOR_ROOT"] = wheel.as_posix()
-    env["PATH"] = str(Path(cxx).parent) + os.pathsep + env["PATH"]
-    make_args = []
-    if EXE:
-        git_path = shutil.which("git")
-        git_shell = Path(git_path).parent.parent / "usr" / "bin" / "sh.exe" if git_path else None
-        shell = shutil.which("sh") or (git_shell if git_shell and git_shell.is_file() else None)
-        if not shell:
-            raise ValueError("a POSIX shell (sh.exe) is required for the generated makefile")
-        env["PATH"] = str(Path(shell).parent) + os.pathsep + env["PATH"]
-        make_args.append("SHELL=sh.exe")
-    project = ROOT / "dv" / "sim" / "riscv.prj"
-    sources = [project.parent / parts[2] for line in project.read_text().splitlines()
-               if len(parts := line.split()) == 3 and parts[0] == "sv"
-               and (parts[2].startswith("../../rtl/") or Path(parts[2]).name in
-                    {"riscv_assert.sv", "riscv_event_checker.sv"})]
+    sources = verilator_build.project_sources(
+        lambda path: path.startswith("../../rtl/")
+        or Path(path).name in {"riscv_assert.sv", "riscv_event_checker.sv"})
     sources.append(ROOT / "dv" / "tb" / (TB + ".sv"))
-    MODEL.mkdir(parents=True, exist_ok=True)
-    run(verilator, "--cc", "--exe", "--no-timing", "--assert", "-Wno-fatal", "+define+EXTERNAL_CLOCK",
-        "--Mdir", MODEL, "--top-module", TB, "-o", SIM.name, "-CFLAGS", "-DVL_TIME_CONTEXT",
-        *(["-LDFLAGS", "-static -lpsapi -lgdi32"] if EXE else []), *sources,
-        (ROOT / "dv" / "tb" / "riscv_tests_main.cpp").as_posix(), env=env)
-    compiler = Path(cxx).resolve().as_posix()
-    archiver = shutil.which(output(cxx, "-print-prog-name=ar"))
-    if not archiver:
-        raise ValueError(f"archiver not found for {cxx}")
-    ar = Path(archiver).resolve().as_posix().replace(" ", r"\ ")
-    run(make, "-C", MODEL, "-f", f"V{TB}.mk", f"-j{args.jobs}", *make_args,
-        f'CXX="{compiler}"', f'LINK="{compiler}"', f"AR={ar}",
-        f'PYTHON3="{Path(sys.executable).as_posix()}"', "CFG_CXXFLAGS_STD=-std=c++17", env=env)
-    print(SIM.relative_to(ROOT))
+    exe = verilator_build.build(
+        TB, sources, args.mdir or MODEL, timing=False, main_cpp=ROOT / "dv" / "tb" / "riscv_tests_main.cpp",
+        waves=args.waves, verilator=args.verilator, cxx=args.cxx, jobs=args.jobs,
+        defines=["EXTERNAL_CLOCK"])
+    print(exe.relative_to(ROOT))
 
 
 def source_tree(source):
@@ -109,7 +68,7 @@ def benchmark(args):
         raise ValueError("simulator missing; run with --build-simulator first")
     gcc = args.gcc or next((path for prefix in ("riscv-none-elf", "riscv32-unknown-elf",
                "riscv64-unknown-elf") if (path := shutil.which(prefix + "-gcc"))), None)
-    gcc = gcc or xpack("riscv-none-elf-gcc", "riscv-none-elf-gcc")
+    gcc = gcc or verilator_build.xpack("riscv-none-elf-gcc", "riscv-none-elf-gcc")
     if not gcc:
         raise ValueError("bare-metal RISC-V GCC not found; pass --gcc or set RISCV_GCC")
     source = source_tree(args.source)
@@ -165,7 +124,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-simulator", action="store_true")
     parser.add_argument("--verilator", default=os.getenv("VERILATOR"))
-    parser.add_argument("--cxx", default=os.getenv("CXX", "g++"))
+    parser.add_argument("--cxx", default=os.getenv("CXX"))
+    parser.add_argument("--waves", action="store_true", help="build with VCD tracing (+waves=<file>)")
+    parser.add_argument("--mdir", type=Path, help="model directory (default dv/sim/coremark/verilator)")
     parser.add_argument("-j", "--jobs", type=int, default=min(os.cpu_count() or 1, 8))
     parser.add_argument("--gcc", default=os.getenv("RISCV_GCC"))
     parser.add_argument("--source", type=Path, help="reuse a clean checkout at the pinned revision")

@@ -286,7 +286,9 @@ module wishbone_driver_tb;
                 riscv_pkg::RAS_SITE_BUS_SPURIOUS, 32'h00000740, "spurious ACK not logged");
 
       // An illegal FSM state is an uncontained critical error and recovers to idle.
+      /* verilator lint_off ENUMVALUE */
       force dut.state = 2'd3;
+      /* verilator lint_on ENUMVALUE */
       #1;
       release dut.state;
       step();

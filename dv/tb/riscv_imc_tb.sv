@@ -498,7 +498,9 @@ module riscv_imc_tb;
          begin
             wait (execute.riscv_exu_lsu.state == 2 && execute.riscv_exu_lsu.mmu_port.bus_driver.state == 1);
             #1;
+            /* verilator lint_off ENUMVALUE */
             force execute.riscv_exu_lsu.mmu_port.bus_driver.state = 2'd0;
+            /* verilator lint_on ENUMVALUE */
             step();
             release execute.riscv_exu_lsu.mmu_port.bus_driver.state;
          end
@@ -517,7 +519,9 @@ module riscv_imc_tb;
          begin
             wait (execute.muldiv.state == 2);
             #1;
+            /* verilator lint_off ENUMVALUE */
             force execute.muldiv.state = 2'd0;
+            /* verilator lint_on ENUMVALUE */
             step();
             release execute.muldiv.state;
          end

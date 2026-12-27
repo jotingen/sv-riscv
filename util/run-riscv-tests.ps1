@@ -3,7 +3,9 @@ param(
    [string]$Test = '*',
    [string]$Gcc = $env:RISCV_GCC,
    [ValidateSet('Verilator', 'Questa')]
-   [string]$Simulator = 'Verilator'
+   [string]$Simulator = 'Verilator',
+   # Verilator only: dump a VCD of each test next to its log.
+   [switch]$Waves
 )
 
 # Builds riscv-tests p-environment programs with a bare-metal RISC-V GCC, linked at the
@@ -71,6 +73,9 @@ if ($Simulator -eq 'Verilator') {
 }
 if ($Simulator -eq 'Questa' -and (-not $questaBin -or -not (Test-Path (Join-Path $questaBin 'vsim.exe')))) {
    throw 'Questa was not found. Set QUESTA_HOME to the Questa installation directory.'
+}
+if ($Waves -and $Simulator -ne 'Verilator') {
+   throw 'The Waves option is only supported with Verilator.'
 }
 if (-not $env:SALT_LICENSE_SERVER) {
    $env:SALT_LICENSE_SERVER = [Environment]::GetEnvironmentVariable('SALT_LICENSE_SERVER', 'User')
@@ -170,11 +175,18 @@ try {
    if ($Simulator -eq 'Verilator') {
       $python = Get-Command 'python' -ErrorAction SilentlyContinue
       if (-not $python) { throw 'Python is required to build the Verilator model.' }
-      & $python.Source (Join-Path $root 'util\run-coremark.py') --build-simulator | Out-Host
+      $modelArgs = @()
+      $modelDir = Join-Path $root 'dv\sim\coremark\verilator'
+      if ($Waves) {
+         # A separate traced model keeps the CoreMark model fast.
+         $modelDir = Join-Path $workDir 'verilator-waves'
+         $modelArgs = @('--waves', '--mdir', $modelDir)
+      }
+      & $python.Source (Join-Path $root 'util\run-coremark.py') --build-simulator @modelArgs | Out-Host
       if ($LASTEXITCODE -ne 0) { throw 'Verilator build failed.' }
-      $verilatorSim = Join-Path $root 'dv\sim\coremark\verilator\riscv_tests_tb.exe'
+      $verilatorSim = Join-Path $modelDir 'riscv_tests_tb.exe'
       if (-not (Test-Path $verilatorSim)) {
-         $verilatorSim = Join-Path $root 'dv\sim\coremark\verilator\riscv_tests_tb'
+         $verilatorSim = Join-Path $modelDir 'riscv_tests_tb'
       }
    } else {
       if (Test-Path 'work') { Remove-Item -Recurse -Force 'work' }
@@ -197,6 +209,9 @@ try {
       $log = Join-Path $buildDir "$($program.Id).log"
       $plusargs = @("+hex=$($program.Hex)", "+tohost=$($program.ToHost)", "+entry=$($program.Entry)",
          "+name=$($program.Id)")
+      if ($Waves) {
+         $plusargs += "+waves=$(Join-Path $buildDir "$($program.Id).vcd")"
+      }
       if ($Simulator -eq 'Verilator') {
          # Native stderr would otherwise raise under ErrorActionPreference Stop.
          $ErrorActionPreference = 'Continue'
