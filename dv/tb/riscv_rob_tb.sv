@@ -1,4 +1,5 @@
-// Reorder buffer and renaming: an independent ALU op completes behind a long divide, a slow
+// Reorder buffer, renaming, and out-of-order ALU issue: an ALU op that depends on a long
+// divide waits in the issue queue while a younger independent one executes, a slow
 // load fills the ROB with younger completed ALU ops (backpressure, wraparound, and 16
 // in-flight renamings of x4), retirement stays in program order, and a faulting load
 // squashes the younger divide behind it, whose late result must not reach the physical
@@ -6,7 +7,7 @@
 `timescale 1ns / 1ps
 module riscv_rob_tb;
    localparam int ADDS = 24;
-   localparam logic [31:0] ADDS_END = 'h214 + 4 * ADDS;
+   localparam logic [31:0] ADDS_END = 'h218 + 4 * ADDS;
    logic clock = 0;
    logic reset = 1;
    wishbone_pkg::bus_req_t bus_inst_req, bus_data_req;
@@ -27,6 +28,7 @@ module riscv_rob_tb;
    integer max_count = 0;
    logic squashed_seen = 0;
    logic late_md_seen = 0;
+   logic x9_executed = 0;
    integer in_flight;
 
    riscv_top dut (.*);
@@ -38,7 +40,7 @@ module riscv_rob_tb;
    always #5 clock = ~clock;
 
    function automatic logic [31:0] instruction(input logic [31:0] addr);
-      if (addr >= 'h214 && addr < ADDS_END) return 32'h00120213;  // addi x4,x4,1
+      if (addr >= 'h218 && addr < ADDS_END) return 32'h00120213;  // addi x4,x4,1
       case (addr)
          32'h000: instruction = 32'h00100413;   // trap handler: addi x8,x0,1
          32'h004: instruction = 32'h00200513;   // addi x10,x0,2
@@ -51,8 +53,9 @@ module riscv_rob_tb;
          32'h200: instruction = 32'h06400093;   // addi x1,x0,100
          32'h204: instruction = 32'h00700113;   // addi x2,x0,7
          32'h208: instruction = 32'h0220c1b3;   // div x3,x1,x2
-         32'h20c: instruction = 32'h00100493;   // addi x9,x0,1 (completes before the divide)
-         32'h210: instruction = 32'h00002303;   // lw x6,0(x0) (slow)
+         32'h20c: instruction = 32'h00118713;   // addi x14,x3,1 (waits for the divide)
+         32'h210: instruction = 32'h00100493;   // addi x9,x0,1 (executes first)
+         32'h214: instruction = 32'h00002303;   // lw x6,0(x0) (slow)
          ADDS_END: instruction = 32'h004302b3;  // add x5,x6,x4
          ADDS_END + 4: instruction = 32'h00402303;  // lw x6,4(x0) (bus error)
          ADDS_END + 8: instruction = 32'h0220c3b3;  // div x7,x1,x2 (squashed)
@@ -76,6 +79,9 @@ module riscv_rob_tb;
          end
          if (dut.riscv_exu.count > max_count) max_count <= dut.riscv_exu.count;
          if (dut.riscv_exu.md_done && !dut.riscv_exu.md_valid) late_md_seen <= 1;
+         if (dut.riscv_exu.alu_vld && dut.riscv_exu.alu_idu.addr == 'h210) x9_executed <= 1;
+         if (dut.riscv_exu.alu_vld && dut.riscv_exu.alu_idu.addr == 'h20c && !x9_executed)
+            $fatal(1, "the independent ALU op did not execute ahead of the dependent one");
          // Every physical register is x0, committed, renamed by a ROB entry, or free.
          in_flight = 0;
          for (int k = 0; k < dut.riscv_exu.count; k++)
@@ -103,24 +109,27 @@ module riscv_rob_tb;
                if (rvfi[0].rd_addr != 3 || rvfi[0].rd_wdata != 14) $fatal(1, "divide");
                if (max_count < 2) $fatal(1, "nothing completed behind the divide");
             end else if (retired == 3) begin
-               if (rvfi[0].rd_addr != 9 || rvfi[0].rd_wdata != 1) $fatal(1, "x9");
+               if (rvfi[0].rd_addr != 14 || rvfi[0].rd_wdata != 15) $fatal(1, "dependency on the divide");
+               if (!x9_executed) $fatal(1, "x9 did not execute out of order");
             end else if (retired == 4) begin
+               if (rvfi[0].rd_addr != 9 || rvfi[0].rd_wdata != 1) $fatal(1, "x9");
+            end else if (retired == 5) begin
                if (rvfi[0].rd_addr != 6 || rvfi[0].rd_wdata != 10) $fatal(1, "slow load");
                if (max_count != dut.riscv_exu.ROB_DEPTH)
                   $fatal(1, "ROB did not fill behind the load (max %0d)", max_count);
-            end else if (retired >= 5 && retired < 5 + ADDS) begin
-               if (rvfi[0].rd_addr != 4 || rvfi[0].rd_wdata != retired - 4)
+            end else if (retired >= 6 && retired < 6 + ADDS) begin
+               if (rvfi[0].rd_addr != 4 || rvfi[0].rd_wdata != retired - 5)
                   $fatal(1, "in-order ALU retirement %0d", retired);
-            end else if (retired == 5 + ADDS) begin
+            end else if (retired == 6 + ADDS) begin
                if (rvfi[0].rd_addr != 5 || rvfi[0].rd_wdata != 10 + ADDS)
                   $fatal(1, "dependency on the load");
-            end else if (retired == 6 + ADDS) begin
+            end else if (retired == 7 + ADDS) begin
                if (rvfi[0].pc_rdata != ADDS_END + 4 || !rvfi[0].trap || rvfi[0].rd_addr != 0)
                   $fatal(1, "load access fault");
                if (!squashed_seen) $fatal(1, "nothing dispatched behind the faulting load");
-            end else if (retired > 6 + ADDS) begin
+            end else if (retired > 7 + ADDS) begin
                if (rvfi[0].pc_rdata == ADDS_END + 8) $fatal(1, "squashed divide retired");
-               if (retired == 7 + ADDS && (rvfi[0].pc_rdata != 0 || rvfi[0].rd_addr != 8))
+               if (retired == 8 + ADDS && (rvfi[0].pc_rdata != 0 || rvfi[0].rd_addr != 8))
                   $fatal(1, "trap handler");
                if (rvfi[0].pc_rdata == 'h48) begin
                   if (rvfi[0].rd_addr != 13 || rvfi[0].rd_wdata != 10)
@@ -150,7 +159,7 @@ module riscv_rob_tb;
       bus_error.addr = 4;
       bus_error.pc = ADDS_END + 4;
       bus_error.insn = 32'h00402303;
-      bus_error.seq = 6 + ADDS;
+      bus_error.seq = 7 + ADDS;
       bus_error.unit = riscv_pkg::RAS_UNIT_LSU_BUS;
       bus_error.site = riscv_pkg::BUS_ERR;
       events.expect_ras(bus_error);

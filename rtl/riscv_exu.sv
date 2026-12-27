@@ -6,11 +6,15 @@
 //    register at dispatch; a committed map is updated at retirement, which frees
 //    the previous mapping. A flush restores the speculative map from the committed
 //    one and the free list from the committed registers. Physical register 0 is x0.
-//  - Operands are read from the PRF through the speculative map; dispatch waits
-//    until the producing physical register is ready.
-//  - ALU and control results complete at dispatch; mul/div and LSU results complete
-//    in their physical register later, so independent instructions keep
-//    dispatching behind them.
+//  - Operands are read from the PRF through the speculative map. ALU instructions
+//    dispatch into an IQ_DEPTH-entry issue queue without waiting for their
+//    operands; each cycle the oldest queued ALU instruction whose physical sources
+//    are ready issues to the ALU, or else a dispatching ALU instruction with ready
+//    operands executes directly. ALU instructions therefore execute out of order.
+//    Every other instruction dispatches only once its operands are ready.
+//  - Control results complete at dispatch, ALU results when they execute, and
+//    mul/div and LSU results in their physical register later, so independent
+//    instructions keep dispatching behind them.
 //  - Only one LSU operation and one mul/div operation are in flight. The LSU waits
 //    for older mul/div results, so every memory access is non-speculative.
 //  - Branches and jumps that redirect, and every other control operation (CSRs,
@@ -22,7 +26,8 @@ module riscv_exu #(
    parameter int BUS_TIMEOUT = 1024,
    parameter int ROB_DEPTH = 16,
    // At least 32 + ROB_DEPTH, so a full ROB never waits for a free register.
-   parameter int PHYS_REGS = 48
+   parameter int PHYS_REGS = 48,
+   parameter int IQ_DEPTH = 8
 ) (
    input logic clock,
    input logic reset,
@@ -96,6 +101,20 @@ module riscv_exu #(
    logic md_valid, lsu_valid;
    tag_t md_tag, lsu_tag;
    ptag_t md_pd, lsu_pd;
+   // ALU issue queue, oldest first and compacted (iq_valid is contiguous from 0).
+   localparam int IQ_BITS = $clog2(IQ_DEPTH);
+   logic [IQ_DEPTH-1:0] iq_valid, iq_ready;
+   riscv_pkg::idu_t iq_idu[IQ_DEPTH];
+   tag_t iq_tag[IQ_DEPTH];
+   ptag_t iq_pd[IQ_DEPTH], iq_ps1[IQ_DEPTH], iq_ps2[IQ_DEPTH];
+   logic iq_issue, iq_insert, iq_full, alu_direct;
+   logic [IQ_BITS-1:0] iq_sel;
+   logic [IQ_BITS:0] iq_count, iq_slot;
+   // The ALU operation this cycle: the selected queue entry or a direct dispatch.
+   riscv_pkg::idu_t alu_idu;
+   logic [31:0] alu_rs1, alu_rs2;
+   tag_t alu_tag;
+   ptag_t alu_pd;
 
    logic alu_vld, ctl_vld, lsu_vld, md_vld;
    logic alu_supported, ctl_supported, lsu_supported, md_supported, is_branch, is_system;
@@ -312,9 +331,25 @@ module riscv_exu #(
       end
       dispatch_pd = idu.rd != 0 ? alloc_tag : '0;
 
-      // Per-unit dispatch rules (see the header).
+      // Queued ALU operations wake up when both physical sources are ready; the
+      // oldest ready one issues.
+      iq_issue = 1'b0;
+      iq_sel = '0;
+      iq_count = '0;
+      for (int i = IQ_DEPTH - 1; i >= 0; i--) begin
+         iq_ready[i] = iq_valid[i] && prf_ready[iq_ps1[i]] && prf_ready[iq_ps2[i]];
+         if (iq_ready[i]) begin
+            iq_issue = 1'b1;
+            iq_sel = IQ_BITS'(i);
+         end
+         iq_count = iq_count + (IQ_BITS + 1)'(iq_valid[i]);
+      end
+      iq_full = iq_valid[IQ_DEPTH-1];
+
+      // Per-unit dispatch rules (see the header). An ALU operation needs a queue
+      // slot unless it executes directly.
       class_ready =
-           alu_supported
+           (alu_supported && (!iq_full || iq_issue || (rs1_ready && rs2_ready)))
          | (md_supported && !md_busy && !md_valid)
          | (lsu_supported && !lsu_busy && !spec_valid && !md_valid)
          | (is_branch && !spec_valid)
@@ -328,11 +363,18 @@ module riscv_exu #(
          && (idu.rd == 0 || alloc_valid)
          && !hw_ras.valid
          && !irq_block
-         && rs1_ready
-         && rs2_ready
+         && (alu_supported || (rs1_ready && rs2_ready))
          && class_ready;
       dispatch = idu_vld && idu_ready;
-      alu_vld = dispatch && alu_supported;
+      alu_direct = dispatch && alu_supported && !iq_issue && rs1_ready && rs2_ready;
+      iq_insert = dispatch && alu_supported && !alu_direct;
+      iq_slot = iq_count - (iq_issue ? 1'b1 : 1'b0);
+      alu_vld = iq_issue || alu_direct;
+      alu_idu = iq_issue ? iq_idu[iq_sel] : idu;
+      alu_rs1 = iq_issue ? prf[iq_ps1[iq_sel]] : op_rs1;
+      alu_rs2 = iq_issue ? prf[iq_ps2[iq_sel]] : op_rs2;
+      alu_tag = iq_issue ? iq_tag[iq_sel] : tail;
+      alu_pd = iq_issue ? iq_pd[iq_sel] : dispatch_pd;
       ctl_vld = dispatch && ctl_supported;
       lsu_vld = dispatch && lsu_supported;
       md_vld = dispatch && md_supported;
@@ -440,9 +482,9 @@ module riscv_exu #(
       .clock(clock),
       .reset(reset),
       .vld(alu_vld),
-      .idu(idu),
-      .rs1_data(op_rs1),
-      .rs2_data(op_rs2),
+      .idu(alu_idu),
+      .rs1_data(alu_rs1),
+      .rs2_data(alu_rs2),
       .register_write_en(alu_write_en),
       .register_write(alu_write),
       .register_write_data(alu_data),
@@ -576,6 +618,7 @@ module riscv_exu #(
          lsu_valid <= 1'b0;
          lsu_tag <= '0;
          lsu_pd <= '0;
+         iq_valid <= '0;
          handler_pending <= 1'b0;
          next_pc <= riscv_pkg::RESET_PC;
          next_seq <= '0;
@@ -651,11 +694,30 @@ module riscv_exu #(
             next_seq <= ret_rvfi.order + 1'b1;
          end
 
+         // The issued queue entry leaves; younger entries move down one slot. A
+         // dispatch below inserts behind them.
+         if (iq_issue) begin
+            for (int i = 0; i < IQ_DEPTH; i++) begin
+               if (i >= iq_sel) begin
+                  if (i + 1 < IQ_DEPTH) begin
+                     iq_valid[i] <= iq_valid[i+1];
+                     iq_idu[i] <= iq_idu[i+1];
+                     iq_tag[i] <= iq_tag[i+1];
+                     iq_pd[i] <= iq_pd[i+1];
+                     iq_ps1[i] <= iq_ps1[i+1];
+                     iq_ps2[i] <= iq_ps2[i+1];
+                  end else begin
+                     iq_valid[i] <= 1'b0;
+                  end
+               end
+            end
+         end
+
          if (dispatch) begin
             tail <= tail + 1'b1;
             issue_pc <= idu.addr_next;
             issue_seq <= idu.seq + 1'b1;
-            rob_done[tail] <= alu_vld || ctl_vld;
+            rob_done[tail] <= ctl_vld;
             rob_lost[tail] <= 1'b0;
             rob_md[tail] <= md_vld;
             rob_rd[tail] <= idu.rd;
@@ -666,11 +728,16 @@ module riscv_exu #(
             if (idu.rd != 0) begin
                map[idu.rd] <= alloc_tag;
                free[alloc_tag] <= 1'b0;
-               prf_ready[alloc_tag] <= alu_vld || ctl_vld;
-               prf[alloc_tag] <= alu_vld ? alu_data : ctl_data;
+               prf_ready[alloc_tag] <= ctl_vld;
+               prf[alloc_tag] <= ctl_data;
             end
-            if (alu_vld) begin
-               rob_rvfi[tail] <= alu_rvfi;
+            if (iq_insert) begin
+               iq_valid[iq_slot[IQ_BITS-1:0]] <= 1'b1;
+               iq_idu[iq_slot[IQ_BITS-1:0]] <= idu;
+               iq_tag[iq_slot[IQ_BITS-1:0]] <= tail;
+               iq_pd[iq_slot[IQ_BITS-1:0]] <= dispatch_pd;
+               iq_ps1[iq_slot[IQ_BITS-1:0]] <= rs1_ptag;
+               iq_ps2[iq_slot[IQ_BITS-1:0]] <= rs2_ptag;
             end
             if (ctl_vld) begin
                rob_rvfi[tail] <= ctl_rvfi;
@@ -711,6 +778,15 @@ module riscv_exu #(
                md_pd <= dispatch_pd;
             end
          end
+         // ALU result, from the queue or a direct dispatch (which it overrides above).
+         if (alu_vld) begin
+            rob_done[alu_tag] <= 1'b1;
+            rob_rvfi[alu_tag] <= alu_rvfi;
+            if (alu_pd != 0) begin
+               prf[alu_pd] <= alu_data;
+               prf_ready[alu_pd] <= 1'b1;
+            end
+         end
          count <= count + (dispatch ? 1'b1 : 1'b0) - (retire_valid ? 1'b1 : 1'b0);
 
          // A retiring trap or redirect discards every younger entry and their
@@ -733,6 +809,7 @@ module riscv_exu #(
             lost_block <= 1'b0;
             md_valid <= 1'b0;
             lsu_valid <= 1'b0;
+            iq_valid <= '0;
             issue_pc <= ret_flush_addr;
             issue_seq <= ret_flush_seq;
          end

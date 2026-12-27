@@ -10,16 +10,19 @@ match the DE10-Nano project's 32-bit Wishbone package.
 
 ## CoreMark results by design
 
-| Design | CoreMark results (guest iter/s) | CoreMark/MHz | Cyclone V Fmax |
-| --- | --- | ---: | ---: |
-| Serialized baseline (`378a746` RTL, fitted at `2ba5a13eb905`) | Performance: 73.402 (1 iteration), 73.405 (3 iterations). Validation: 73.404 (1 iteration). Both seed sets matched reference CRCs. | 0.734 (preliminary) | 74.06 MHz |
-| In-order ALU overlap with writeback forwarding | Performance: 73.506 (3 iterations). Validation: 73.504 (1 iteration). Both seed sets matched reference CRCs. | 0.735 (preliminary) | 72.56 MHz |
-| 16-entry ROB, in-order dispatch, out-of-order completion | Performance: 77.999 (3 iterations). Validation: 77.976 (1 iteration). Both seed sets matched reference CRCs. | 0.780 (preliminary) | 52.53 MHz |
-| Register renaming (48 physical registers) | Performance: 77.999 (3 iterations). Validation: 77.976 (1 iteration). Both seed sets matched reference CRCs. | 0.780 (preliminary) | 51.80 MHz |
+| Design | CoreMark results (guest iter/s) | CoreMark/MHz | Cyclone V Fmax | CoreMark at Fmax |
+| --- | --- | ---: | ---: | ---: |
+| Serialized baseline (`378a746` RTL, fitted at `2ba5a13eb905`) | Performance: 73.402 (1 iteration), 73.405 (3 iterations). Validation: 73.404 (1 iteration). Both seed sets matched reference CRCs. | 0.734 (preliminary) | 74.06 MHz | 54.36 |
+| In-order ALU overlap with writeback forwarding | Performance: 73.506 (3 iterations). Validation: 73.504 (1 iteration). Both seed sets matched reference CRCs. | 0.735 (preliminary) | 72.56 MHz | 53.34 |
+| 16-entry ROB, in-order dispatch, out-of-order completion | Performance: 77.999 (3 iterations). Validation: 77.976 (1 iteration). Both seed sets matched reference CRCs. | 0.780 (preliminary) | 52.53 MHz | 40.97 |
+| Register renaming (48 physical registers) | Performance: 77.999 (3 iterations). Validation: 77.976 (1 iteration). Both seed sets matched reference CRCs. | 0.780 (preliminary) | 51.80 MHz | 40.40 |
+| Out-of-order ALU issue (8-entry issue queue) | Performance: 78.339 (3 iterations). Validation: 78.311 (1 iteration). Both seed sets matched reference CRCs. | 0.783 (preliminary) | 43.19 MHz | 33.83 |
 
 The baseline used Verilator 5.054 and xPack GCC 15.2.0 with
 `-O2 -march=rv32imc_zicsr -mabi=ilp32`. CoreMark/MHz is performance
 iterations multiplied by one million and divided by measured core cycles.
+CoreMark at Fmax is the estimated real-time score, CoreMark/MHz multiplied by
+Fmax, so it reflects both per-cycle gains and clock-rate losses.
 CoreMark was simulated at 100 MHz with the RV32IMAC core and zero-wait-state
 Wishbone RAM. Fmax is the worst-corner TimeQuest result from a fit with a
 150 MHz goal, deliberately above what the design achieves so the fitter
@@ -72,14 +75,17 @@ at the trap vector.
 
 The frontend uses a halfword fetch buffer and ready/valid decode interface.
 Instructions dispatch in program order into a 16-entry reorder buffer (ROB)
-and retire from it in order. ALU and control results complete at dispatch;
-multiply/divide and load/store results complete later, so independent ALU
+and retire from it in order. Control results complete at dispatch;
+multiply/divide and load/store results complete later, so independent
 instructions keep dispatching behind a divide or an outstanding load.
 Each nonzero destination is renamed at dispatch to a free register in a
 48-entry physical register file; retirement commits the mapping and frees the
 register it replaced. Operands are read from the physical register file, so
-values never move at retirement. A dependent instruction waits until its
-producer completes. At most one
+values never move at retirement. An ALU instruction whose operands are not yet
+available waits in an 8-entry issue queue; each cycle the oldest queued ALU
+instruction with ready operands executes, otherwise a newly dispatched one
+with ready operands executes directly, so ALU work runs out of program order.
+Other instructions dispatch only once their operands are available. At most one
 multiply/divide and one memory access are in flight. A memory access waits for
 older multiplies/divides and taken-branch resolution, so it is never
 speculative. System, CSR, and fence instructions dispatch only into an empty
@@ -289,7 +295,7 @@ The instruction coverage is split across these suites:
 | `riscv_imc_tb` | Every RV32IMAC, Zicsr, and Zifencei operation, `MRET`, and `WFI` through decode, execution, and retirement, including divide-by-zero, signed division overflow, illegal CSR accesses, counters, LR/SC and AMOs, fetch faults, data bus errors and timeouts, `WFI` stalls, direct/vectored interrupt priority and masking, and dependent back-to-back multiply/divide chains, an interrupt raised during a divide, and hardware error traps (wrong PC, corrupted decode, lost LSU response, lost multiply/divide result) with their RERI events. Uses the RVFI ISA monitor where supported, with explicit checks elsewhere. |
 | `riscv_idu_tb` | All 49,152 encodings with a compressed instruction prefix, compared against an independent RV32I expansion for legality, register operands, and immediates. |
 | `riscv_pipeline_tb` | Actual Wishbone fetch, mixed-width calls/returns, in-order retirement, `FENCE` after a delayed store, and fetch from the trap vector. |
-| `riscv_rob_tb` | Reorder buffer and renaming: an ALU result completing behind a divide, a slow load filling all 16 entries (backpressure, wraparound, and 16 in-flight renamings of one register), in-order retirement and operand forwarding, a faulting load discarding the younger divide dispatched behind it, its late result being dropped, x0 writes, and free-list accounting every cycle. |
+| `riscv_rob_tb` | Reorder buffer, renaming, and out-of-order ALU issue: an ALU op dependent on a divide waiting in the issue queue while a younger independent ALU op executes first, a slow load filling all 16 entries (backpressure, wraparound, and 16 in-flight renamings of one register), in-order retirement and operand forwarding, a faulting load discarding the younger divide dispatched behind it, its late result being dropped, x0 writes, and free-list accounting every cycle. |
 | `riscv_exu_lsu_tb` | Load/store widths and byte lanes, sign extension, backpressure, data traps and recovery, LR/SC reservations, all AMOs, and atomic misalignment and bus errors. |
 | `riscv_csr_tb` | Generated CSR reset values, access checks, write masks and WARL retention, aliases, `mip`/`mie`, counters and inhibit, the `time` input, and `mstatus` updates on trap entry and `MRET`. |
 | `riscv_ifu_wishbone_tb` | Fetch backpressure and redirects, precise fetch faults including straddling instructions and recovery, and uncorrected deferred (UED) events for discarded fetch errors. |
