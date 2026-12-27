@@ -1,4 +1,4 @@
-// In-order execution, hazard serialization, interrupt and Hardware Error trap entry,
+// In-order execution, ALU forwarding, interrupt and Hardware Error trap entry,
 // and single-point retirement.
 module riscv_exu #(
    parameter int BUS_TIMEOUT = 1024
@@ -43,8 +43,8 @@ module riscv_exu #(
    // IDLE issues one instruction (or takes an interrupt); single-cycle ALU/CTL
    // results go straight to RETIRE, while LSU and mul/div operations wait in WAIT
    // (wait_md selects the unit). Interrupts are only taken in IDLE, so an operation
-   // in flight always completes. RETIRE and INTERRUPT each last one cycle and
-   // present the latched commit_* results.
+   // in flight always completes. RETIRE presents one latched result per cycle
+   // and may also accept the next ALU instruction.
    typedef enum logic [1:0] {
       IDLE,
       WAIT,
@@ -53,6 +53,9 @@ module riscv_exu #(
    } state_t;
    state_t state;
    logic alu_vld, ctl_vld, lsu_vld, md_vld;
+   logic alu_overlap, commit_alu, forward_alu;
+   logic [31:0] alu_rs1, alu_rs2;
+   logic [63:0] retire_next_seq;
    logic alu_supported, ctl_supported, lsu_supported, md_supported;
    logic alu_done, ctl_done, lsu_done, lsu_busy, md_done, md_busy;
    logic [31:0] md_result;
@@ -92,6 +95,11 @@ module riscv_exu #(
    // a precise Hardware Error trap (cause 19) at next_pc instead of executing it.
    logic [$bits(riscv_pkg::op)-1:0] op_bits;
    logic op_onehot, op_supported, decode_bad, hw_error;
+
+   assign retire_next_seq = commit_rvfi.order + 1'b1;
+   assign forward_alu = state == RETIRE && commit_write_en && commit_write != 0;
+   assign alu_rs1 = forward_alu && idu.rs1 == commit_write ? commit_data : rs1_data;
+   assign alu_rs2 = forward_alu && idu.rs2 == commit_write ? commit_data : rs2_data;
 
    always_comb begin
       alu_supported =
@@ -220,13 +228,27 @@ module riscv_exu #(
       end
       hw_error = state == IDLE && !reset && !irq_take && idu_vld && hw_ras.valid;
 
-      idu_ready =
-           state == IDLE
+      // Preserve the interrupt and RERI checks. Defer malformed or
+      // non-sequential instructions to IDLE, where the normal trap logic runs.
+      alu_overlap =
+           state == RETIRE
+         && commit_alu
          && !reset
-         && !irq_take
-         && !hw_error
-         && !wfi_wait
-         && op_supported;
+         && !(|irq_enabled)
+         && alu_supported
+         && op_onehot
+         && !idu.fault
+         && idu.addr == commit_rvfi.pc_wdata
+         && idu.seq == retire_next_seq;
+      idu_ready =
+           alu_overlap
+         || (  state == IDLE
+            && !reset
+            && !irq_take
+            && !hw_error
+            && !wfi_wait
+            && op_supported
+            );
       unsupported_instruction =
            state == IDLE
          && !reset
@@ -301,8 +323,8 @@ module riscv_exu #(
       .reset(reset),
       .vld(alu_vld),
       .idu(idu),
-      .rs1_data(rs1_data),
-      .rs2_data(rs2_data),
+      .rs1_data(alu_rs1),
+      .rs2_data(alu_rs2),
       .register_write_en(alu_write_en),
       .register_write(alu_write),
       .register_write_data(alu_data),
@@ -382,6 +404,7 @@ module riscv_exu #(
    always_ff @(posedge clock) begin
       if (reset) begin
          state <= IDLE;
+         commit_alu <= 1'b0;
          commit_write_en <= 1'b0;
          commit_flush <= 1'b0;
          commit_write <= '0;
@@ -402,8 +425,14 @@ module riscv_exu #(
          next_pc <= riscv_pkg::RESET_PC;
          next_seq <= '0;
       end else begin
+         if (state == RETIRE) begin
+            handler_pending <= commit_trap.valid;
+            next_pc <= commit_rvfi.pc_wdata;
+            next_seq <= retire_next_seq;
+            state <= IDLE;
+         end
          case (state)
-            IDLE:
+            IDLE, RETIRE:
             // An interrupt traps at next_pc without consuming the presented
             // instruction; the flush discards it and refetches from the vector.
             if (irq_take) begin
@@ -439,6 +468,7 @@ module riscv_exu #(
                commit_flush_seq <= next_seq;
                state <= INTERRUPT;
             end else if (idu_vld && idu_ready) begin
+               commit_alu <= alu_vld;
                commit_flush <= 1'b0;
                commit_trap <= '0;
                commit_ras <= '0;
@@ -519,12 +549,6 @@ module riscv_exu #(
                commit_rvfi.pc_wdata <=
                   riscv_pkg::trap_vector(csr, priv, riscv_pkg::CAUSE_HARDWARE_ERROR);
                state <= RETIRE;
-            end
-            RETIRE: begin
-               handler_pending <= commit_trap.valid;
-               next_pc <= commit_rvfi.pc_wdata;
-               next_seq <= commit_rvfi.order + 1'b1;
-               state <= IDLE;
             end
             INTERRUPT: begin
                handler_pending <= 1'b1;

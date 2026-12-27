@@ -1,0 +1,16 @@
+set_global_assignment -name FAMILY "Cyclone V"
+set_global_assignment -name DEVICE 5CSEBA6U23I7
+set_global_assignment -name TOP_LEVEL_ENTITY riscv_top
+set_global_assignment -name PROJECT_OUTPUT_DIRECTORY output
+set_global_assignment -name SEED 1
+set_global_assignment -name NUM_PARALLEL_PROCESSORS 4
+set_location_assignment PIN_V11 -to clock
+set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to clock
+
+set_instance_assignment -name VIRTUAL_PIN ON -to reset
+set_instance_assignment -name VIRTUAL_PIN ON -to bus_*
+set_instance_assignment -name VIRTUAL_PIN ON -to unsupported_instruction
+set_instance_assignment -name VIRTUAL_PIN ON -to irq_*
+set_instance_assignment -name VIRTUAL_PIN ON -to mtime*
+set_instance_assignment -name VIRTUAL_PIN ON -to ras_error*
+set_instance_assignment -name VIRTUAL_PIN ON -to rvfi*

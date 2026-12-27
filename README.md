@@ -8,6 +8,24 @@ instruction and data Wishbone ports in `riscv_top`, using `bus_req_t` and
 `bus_rsp_t` from `rtl\wishbone_pkg.svh`. Their field widths and ordering
 match the DE10-Nano project's 32-bit Wishbone package.
 
+## CoreMark results by design
+
+| Design | CoreMark results (guest iter/s) | CoreMark/MHz | Cyclone V Fmax |
+| --- | --- | ---: | ---: |
+| Serialized baseline (`378a746` RTL, fitted at `2ba5a13eb905`) | Performance: 73.402 (1 iteration), 73.405 (3 iterations). Validation: 73.404 (1 iteration). Both seed sets matched reference CRCs. | 0.734 (preliminary) | 74.06 MHz |
+| In-order ALU overlap with writeback forwarding | Performance: 73.506 (3 iterations). Validation: 73.504 (1 iteration). Both seed sets matched reference CRCs. | 0.735 (preliminary) | 72.56 MHz |
+
+The baseline used Verilator 5.054 and xPack GCC 15.2.0 with
+`-O2 -march=rv32imc_zicsr -mabi=ilp32`. CoreMark/MHz is performance
+iterations multiplied by one million and divided by measured core cycles.
+CoreMark was simulated at 100 MHz with the RV32IMAC core and zero-wait-state
+Wishbone RAM. Fmax is the worst-corner TimeQuest result from a fit with a
+150 MHz goal, deliberately above what the design achieves so the fitter
+optimizes as far as it can. It is not a measurement from a DE10-Nano board.
+
+To reproduce the results, see [CoreMark in the simulator](#coremark-in-the-simulator)
+and [Quartus timing on Cyclone V](#quartus-timing-on-cyclone-v).
+
 ## Repository layout
 
 The repository follows the lowRISC Ibex layout for an IP core:
@@ -51,13 +69,15 @@ including the second half of a straddling 32-bit instruction; fetch resumes
 at the trap vector.
 
 The frontend uses a halfword fetch buffer and ready/valid decode interface.
-Execution is serialized: one instruction completes and retires before the
-next issues. Register writeback, redirects, and RVFI are emitted at retirement
-on channel 0; the other RVFI channels remain inactive.
+Execution and retirement are in order. A single-cycle integer ALU instruction
+can issue while the previous ALU instruction retires; operands that depend on
+that retirement are forwarded from writeback. Other instructions still
+serialize issue and retirement. Register writeback, redirects, and RVFI are
+emitted at retirement on channel 0; the other RVFI channels remain inactive.
 All 40 RV32I, eight RV32M, and eleven RV32A operations, the 27 integer RV32C
 forms, the six Zicsr instructions, `FENCE.I`, `MRET`, and `WFI` have
 execution paths. `FENCE` completes without an additional bus operation because
-older memory transactions have already completed in this serialized design.
+older memory transactions have already completed before the fence issues.
 `FENCE.I` flushes the fetch buffer and refetches the next instruction.
 `LR.W`/`SC.W` use a single-word reservation, cleared by `SC`, traps, and
 `MRET`. AMOs are a read then a write on the data port without bus locking,
@@ -318,8 +338,12 @@ python .\util\generate_rvfi_monitor.py
 [riscv-tests](https://github.com/riscv-software-src/riscv-tests) `p`-environment
 programs from `vendor\riscv-tests` and runs each one on `riscv_top` in
 `dv\tb\riscv_tests_tb.sv`, which provides a shared 256 KiB memory and ends on a
-`tohost` write. It needs a RISC-V GCC (`riscv-none-elf-gcc` or
-`riscv64-unknown-elf-gcc`) on `PATH`, in `RISCV_GCC`, or passed with `-Gcc`.
+`tohost` write. By default it simulates with the Verilator model that
+`util\run-coremark.py --build-simulator` builds (rebuilt automatically when RTL
+changes), so no Questa license is needed; pass `-Simulator Questa` to use Questa
+instead. It needs a RISC-V GCC (`riscv-none-elf-gcc` or
+`riscv64-unknown-elf-gcc`) on `PATH`, in `RISCV_GCC`, passed with `-Gcc`, or
+installed as an xPack under `%LOCALAPPDATA%\xPacks`.
 Programs are linked at `RESET_PC`; a test whose entry is further aligned is
 reached through a `JAL` the harness places at `RESET_PC`. Build output and logs
 are in `dv\sim\riscv-tests`.
@@ -374,16 +398,34 @@ to extend a run. Both seed sets must match reference CRCs, and a reportable
 score requires at least 10 guest seconds (one billion cycles at the harness's
 100 MHz). Smoke runs report preliminary values only.
 
-#### CoreMark results by design
+### Quartus timing on Cyclone V
 
-| Design hash | Design features | CoreMark results | CoreMark/MHz |
-| --- | --- | --- | --- |
-| `378a746` | RV32IMAC with Sv32; bare core, zero-wait-state Wishbone RAM, 100 MHz simulated | Performance: 73.402 guest iter/s (1 iteration), 73.405 (3 iterations). Validation: 73.404 guest iter/s (1 iteration). Both seed sets matched reference CRCs. | 0.734 (preliminary) |
+The timing-only project fits `riscv_top` on the DE10-Nano's
+`5CSEBA6U23I7`, with fitter seed 1 and a 150 MHz constraint by default.
+The goal should stay above the achievable Fmax so the fitter keeps optimizing;
+raise it if a design ever meets it. It is not the achieved Fmax.
+The clock is on the board's `PIN_V11`; all other ports are virtual and board I/O paths are
+excluded from TimeQuest. This keeps the core logic in the netlist without
+requiring a board or peripherals. Compare the worst-corner core Fmax from
+the same device, Quartus version, seed, and constraints across RTL revisions.
 
-The baseline used Verilator 5.054 and xPack GCC 15.2.0 with
-`-O2 -march=rv32imc_zicsr -mabi=ilp32`. CoreMark/MHz is performance
-iterations multiplied by one million and divided by measured core cycles.
-This is not an FPGA timing result or a DE10-Nano board score.
+```powershell
+python util\run-quartus-timing.py --elaborate
+python util\run-quartus-timing.py --ref 2ba5a13eb905
+python util\run-quartus-timing.py
+python util\run-quartus-timing.py --goal-mhz 100
+```
+
+Use `--elaborate` (or **Quartus: Elaborate core** in VS Code) for a quick
+compile check during RTL iteration. **Quartus: Fit core and report timing**
+fits the working tree; `--ref` fits the specified Git revision using the same
+constraints. Reports and the Quartus log are saved under `build\quartus-timing`
+in separate directories per revision or working tree and frequency goal. Use
+Quartus Prime Standard or Lite with Cyclone V device support; if it isn't detected automatically,
+put `quartus_sh` on `PATH` or set `QUARTUS_ROOTDIR` to the Quartus directory.
+
+Baseline: Quartus Prime Lite 25.1std.0 Build 1129. The Fitter used one
+physical pin and 1,638 virtual pins; TimeQuest found no unconstrained clocks.
 
 ## Known gaps
 

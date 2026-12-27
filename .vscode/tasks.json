@@ -3,11 +3,35 @@
    "version": "2.0.0",
    "tasks": [
       {
+         "label": "Quartus: Fit core and report timing",
+         "type": "process",
+         "command": "python",
+         "args": ["${workspaceFolder}\\util\\run-quartus-timing.py"],
+         "group": "build",
+         "problemMatcher": []
+      },
+      {
+         "label": "Quartus: Elaborate core",
+         "type": "process",
+         "command": "python",
+         "args": ["${workspaceFolder}\\util\\run-quartus-timing.py", "--elaborate"],
+         "group": "build",
+         "problemMatcher": []
+      },
+      {
          "label": "Build: CPU simulator (Verilator)",
          "type": "process",
          "command": "python",
          "args": ["${workspaceFolder}\\util\\run-coremark.py", "--build-simulator"],
          "group": "build",
+         "problemMatcher": []
+      },
+      {
+         "label": "riscv-tests (Verilator)",
+         "type": "process",
+         "command": "powershell.exe",
+         "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${workspaceFolder}\\util\\run-riscv-tests.ps1"],
+         "group": "test",
          "problemMatcher": []
       },
       {

@@ -1,11 +1,14 @@
 param(
    [string[]]$Suite = @('rv32ui', 'rv32um', 'rv32ua', 'rv32uc', 'rv32mi', 'rv32si'),
    [string]$Test = '*',
-   [string]$Gcc = $env:RISCV_GCC
+   [string]$Gcc = $env:RISCV_GCC,
+   [ValidateSet('Verilator', 'Questa')]
+   [string]$Simulator = 'Verilator'
 )
 
 # Builds riscv-tests p-environment programs with a bare-metal RISC-V GCC, linked at the
-# core reset vector, and runs each in Questa with dv\tb\riscv_tests_tb.sv.
+# core reset vector, and runs each with dv\tb\riscv_tests_tb.sv in Verilator (the
+# model shared with util\run-coremark.py) or Questa.
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -31,6 +34,12 @@ if (-not $Gcc) {
       }
    }
 }
+if (-not $Gcc -and $env:LOCALAPPDATA) {
+   $Gcc = Get-ChildItem (Join-Path $env:LOCALAPPDATA 'xPacks') -Directory -Filter 'xpack-riscv-none-elf-gcc-*' `
+      -ErrorAction SilentlyContinue | Sort-Object Name -Descending |
+      ForEach-Object { Join-Path $_.FullName 'bin\riscv-none-elf-gcc.exe' } |
+      Where-Object { Test-Path $_ } | Select-Object -First 1
+}
 if (-not $Gcc -or -not (Test-Path $Gcc)) {
    throw 'RISC-V GCC was not found. Put riscv-none-elf-gcc on PATH, set RISCV_GCC, or pass -Gcc.'
 }
@@ -39,7 +48,9 @@ $objcopy = "${prefix}objcopy"
 $nm = "${prefix}nm"
 
 $questaBin = $null
-if ($env:QUESTA_HOME) {
+if ($Simulator -eq 'Verilator') {
+   # Skip Questa discovery.
+} elseif ($env:QUESTA_HOME) {
    $questaBin = Join-Path $env:QUESTA_HOME 'win64'
 } else {
    $vlog = Get-Command 'vlog.exe' -ErrorAction SilentlyContinue
@@ -58,7 +69,7 @@ if ($env:QUESTA_HOME) {
       }
    }
 }
-if (-not $questaBin -or -not (Test-Path (Join-Path $questaBin 'vsim.exe'))) {
+if ($Simulator -eq 'Questa' -and (-not $questaBin -or -not (Test-Path (Join-Path $questaBin 'vsim.exe')))) {
    throw 'Questa was not found. Set QUESTA_HOME to the Questa installation directory.'
 }
 if (-not $env:SALT_LICENSE_SERVER) {
@@ -156,12 +167,23 @@ $sources += Join-Path $root 'dv\tb\riscv_tests_tb.sv'
 
 Push-Location $workDir
 try {
-   if (Test-Path 'work') { Remove-Item -Recurse -Force 'work' }
-   & (Join-Path $questaBin 'vlib.exe') 'work' | Out-Null
-   & (Join-Path $questaBin 'vlog.exe') -sv -work work -quiet @sources
-   if ($LASTEXITCODE -ne 0) { throw 'Questa compilation failed.' }
-   & (Join-Path $questaBin 'vopt.exe') -quiet 'work.riscv_tests_tb' -o 'riscv_tests_opt' | Out-Null
-   if ($LASTEXITCODE -ne 0) { throw 'Questa optimization failed.' }
+   if ($Simulator -eq 'Verilator') {
+      $python = Get-Command 'python' -ErrorAction SilentlyContinue
+      if (-not $python) { throw 'Python is required to build the Verilator model.' }
+      & $python.Source (Join-Path $root 'util\run-coremark.py') --build-simulator | Out-Host
+      if ($LASTEXITCODE -ne 0) { throw 'Verilator build failed.' }
+      $verilatorSim = Join-Path $root 'dv\sim\coremark\verilator\riscv_tests_tb.exe'
+      if (-not (Test-Path $verilatorSim)) {
+         $verilatorSim = Join-Path $root 'dv\sim\coremark\verilator\riscv_tests_tb'
+      }
+   } else {
+      if (Test-Path 'work') { Remove-Item -Recurse -Force 'work' }
+      & (Join-Path $questaBin 'vlib.exe') 'work' | Out-Null
+      & (Join-Path $questaBin 'vlog.exe') -sv -work work -quiet @sources
+      if ($LASTEXITCODE -ne 0) { throw 'Questa compilation failed.' }
+      & (Join-Path $questaBin 'vopt.exe') -quiet 'work.riscv_tests_tb' -o 'riscv_tests_opt' | Out-Null
+      if ($LASTEXITCODE -ne 0) { throw 'Questa optimization failed.' }
+   }
 
    $passed = @()
    $failed = @()
@@ -173,16 +195,27 @@ try {
          continue
       }
       $log = Join-Path $buildDir "$($program.Id).log"
-      & (Join-Path $questaBin 'vsim.exe') -c -quiet -onfinish exit -l $log 'riscv_tests_opt' `
-         "+hex=$($program.Hex)" "+tohost=$($program.ToHost)" "+entry=$($program.Entry)" "+name=$($program.Id)" `
-         -do 'run -all' | Out-Null
+      $plusargs = @("+hex=$($program.Hex)", "+tohost=$($program.ToHost)", "+entry=$($program.Entry)",
+         "+name=$($program.Id)")
+      if ($Simulator -eq 'Verilator') {
+         # Native stderr would otherwise raise under ErrorActionPreference Stop.
+         $ErrorActionPreference = 'Continue'
+         & $verilatorSim @plusargs *> $log
+         $exitCode = $LASTEXITCODE
+         $ErrorActionPreference = 'Stop'
+      } else {
+         & (Join-Path $questaBin 'vsim.exe') -c -quiet -onfinish exit -l $log 'riscv_tests_opt' `
+            @plusargs -do 'run -all' | Out-Null
+         $exitCode = 0
+      }
       $result = Get-Content $log -Raw
-      if ($result -match [regex]::Escape("$($program.Id) passed") -and
-          $result -notmatch '(?m)^#?\s*\*\* (Error|Fatal):') {
+      $errorPattern = '(?m)^(#?\s*\*\* (Error|Fatal):|%(Error|Fatal)).*$'
+      if ($exitCode -eq 0 -and $result -match [regex]::Escape("$($program.Id) passed") -and
+          $result -notmatch $errorPattern) {
          Write-Host "PASS $($program.Id)"
          $passed += $program.Id
       } else {
-         $reason = ([regex]::Match($result, '(?m)^# \*\* (Error|Fatal):.*$')).Value
+         $reason = ([regex]::Match($result, $errorPattern)).Value
          Write-Host "FAIL $($program.Id) $reason"
          $failed += $program.Id
       }

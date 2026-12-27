@@ -6,5 +6,6 @@ dv/sim/*
 /sim/riscv-tests/build/
 /sim/riscv-tests/transcript
 /sim/riscv-tests/work/
+/build/quartus-timing/
 __pycache__
 .venv-decode/

@@ -90,9 +90,7 @@ module riscv_top #(
       .priv(priv)
    );
 
-   // The register file is read with the decoded (registered) IDU operands, so
-   // operands are valid when the EXU sees idu_vld; execution is serialized, so no
-   // bypassing is needed.
+   // The EXU forwards a concurrent retirement to the ALU operands when needed.
    riscv_reg riscv_reg (
       .clock(clock),
       .reset(reset),

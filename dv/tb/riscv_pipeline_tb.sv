@@ -17,6 +17,7 @@ module riscv_pipeline_tb;
    riscv_pkg::rvfi_t [riscv_pkg::REGISTER_PORTS-1:0] rvfi;
    logic [15:0] rvfi_errcode;
    integer retired = 0;
+   logic retired_last_cycle = 0;
    integer data_delay = 0;
    integer data_requests = 0;
 
@@ -58,7 +59,7 @@ module riscv_pipeline_tb;
    // instructions across word boundaries; the comments name each word's halves.
    function automatic logic [31:0] instruction(input logic [31:0] addr);
       case (addr)
-         32'h000: instruction = 32'h00100613;  // trap handler: addi x12,x0,1
+         32'h000: instruction = 32'h06054605;  // trap handler: c.li x12,1; c.addi x12,1
          32'h200: instruction = 32'h00500093;  // addi x1,x0,5
          32'h204: instruction = 32'h00308113;  // addi x2,x1,3
          32'h208: instruction = 32'h001101b3;  // add x3,x2,x1
@@ -82,6 +83,7 @@ module riscv_pipeline_tb;
    endfunction
 
    always_ff @(posedge clock) begin
+      retired_last_cycle <= !reset && rvfi_valid[0];
       if (reset) begin
          bus_inst_rsp <= '0;
          bus_data_rsp <= '0;
@@ -163,6 +165,11 @@ module riscv_pipeline_tb;
                       rvfi[0].rd_addr != 12 || rvfi[0].rd_wdata != 1 ||
                       dut.csr.mepc != 'h252 || dut.csr.mcause != 11)
                      $fatal(1, "trap handler fetch/CSR state");
+               end
+               18: begin
+                  if (!retired_last_cycle || rvfi[0].pc_rdata != 2 || rvfi[0].intr ||
+                      rvfi[0].rs1_rdata != 1 || rvfi[0].rd_addr != 12 || rvfi[0].rd_wdata != 2)
+                     $fatal(1, "consecutive ALU retirement/forwarding");
                   events.check("riscv_pipeline_tb");
                   $display("riscv_pipeline_tb passed");
                   $finish;
