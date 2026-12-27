@@ -9,9 +9,18 @@ module riscv_exu #(
    output wishbone_pkg::bus_req_t bus_req,
    output logic bus_fault,
    input riscv_pkg::csr_t csr,
+   input logic [1:0] priv,
+   input logic irq_supervisor_external,
+   input riscv_pkg::mmu_ctx_t lsu_mmu,
+   input logic tlb_flush,
+   output riscv_pkg::walk_req_t lsu_walk_req,
+   input logic lsu_walk_ready,
+   input riscv_pkg::walk_rsp_t lsu_walk_rsp,
    output riscv_pkg::trap_t trap,
    output riscv_pkg::ras_error_t ras_error,
    output logic mret,
+   output logic sret,
+   output logic sfence,
    output logic retire,
    output logic csr_write_en,
    output logic [11:0] csr_write_addr,
@@ -65,7 +74,7 @@ module riscv_exu #(
    riscv_pkg::rvfi_t commit_rvfi;
    riscv_pkg::trap_t ctl_trap, lsu_trap, commit_trap;
    riscv_pkg::ras_error_t ctl_ras, lsu_ras, lsu_bus_ras, commit_ras, commit_ras_out, hw_ras;
-   logic ctl_mret, commit_mret;
+   logic ctl_mret, commit_mret, ctl_sret, commit_sret, ctl_sfence, commit_sfence;
    logic ctl_csr_write_en, commit_csr_write_en;
    logic [11:0] ctl_csr_write_addr, commit_csr_write_addr;
    logic [31:0] ctl_csr_write_data, commit_csr_write_data;
@@ -75,8 +84,8 @@ module riscv_exu #(
    logic handler_pending;
    logic [31:0] next_pc;
    logic [63:0] next_seq;
-   logic [2:0] irq_pending;
-   logic irq_any, irq_take, wfi_wait;
+   logic [31:0] irq_ip, irq_pending, irq_enabled, irq_deleg;
+   logic irq_any, irq_take, wfi_wait, wfi_legal, m_irq_enabled, s_irq_enabled;
    logic [4:0] irq_code;
    logic [31:0] irq_vector;
    // Issue-time consistency checks on the presented instruction. Any failure takes
@@ -127,6 +136,8 @@ module riscv_exu #(
          | idu.op.FENCE
          | idu.op.FENCE_I
          | idu.op.MRET
+         | idu.op.SRET
+         | idu.op.SFENCE_VMA
          | idu.op.WFI
          | idu.op.ILLEGAL
          | idu.fault;
@@ -141,26 +152,39 @@ module riscv_exu #(
            idu.op.MUL | idu.op.MULH | idu.op.MULHSU | idu.op.MULHU
          | idu.op.DIV | idu.op.DIVU | idu.op.REM | idu.op.REMU;
 
-      // Priority is MEI, MSI, then MTI. Interrupts are taken between instructions.
-      irq_pending =
-         {
-            csr.mip.MEIP && csr.mie.MEIE,
-            csr.mip.MSIP && csr.mie.MSIE,
-            csr.mip.MTIP && csr.mie.MTIE
-         };
+      // Interrupts are taken between instructions. M-level interrupts are enabled
+      // below M mode or with mstatus.MIE; delegated ones go to S mode and are
+      // enabled in U mode or in S mode with mstatus.SIE. Priority is MEI, MSI,
+      // MTI, SEI, SSI, then STI.
+      irq_ip = csr.mip;
+      irq_ip[9] = irq_ip[9] | irq_supervisor_external;
+      irq_pending = irq_ip & csr.mie;
+      irq_deleg = csr.mideleg;
+      m_irq_enabled = priv != riscv_pkg::PRIV_M || csr.mstatus.MIE;
+      s_irq_enabled =
+         priv == riscv_pkg::PRIV_U || (priv == riscv_pkg::PRIV_S && csr.mstatus.SIE);
+      irq_enabled =
+         irq_pending & ((~irq_deleg & {32{m_irq_enabled}}) | (irq_deleg & {32{s_irq_enabled}}));
       irq_any = |irq_pending;
-      irq_code = irq_pending[2] ? 5'd11 : irq_pending[1] ? 5'd3 : 5'd7;
-      irq_vector = {csr.mtvec.BASE, 2'b00};
-      if (csr.mtvec.MODE == 1) irq_vector = irq_vector + {25'b0, irq_code, 2'b00};
-      // WFI waits for any enabled interrupt, even with mstatus.MIE clear, then retires
-      // so a taken interrupt records the following instruction in mepc.
-      wfi_wait = idu.op.WFI && !idu.fault && !irq_any;
+      irq_code =
+         irq_enabled[11] ? 5'd11
+         : irq_enabled[3] ? 5'd3
+         : irq_enabled[7] ? 5'd7
+         : irq_enabled[9] ? 5'd9
+         : irq_enabled[1] ? 5'd1
+         : 5'd5;
+      irq_vector = riscv_pkg::trap_vector(csr, priv, {1'b1, 26'b0, irq_code});
+      // WFI waits for any enabled interrupt, even when globally disabled, then retires
+      // so a taken interrupt records the following instruction in mepc. An illegal
+      // WFI (U mode, or S mode with mstatus.TW) traps instead of waiting.
+      wfi_legal =
+         priv == riscv_pkg::PRIV_M || (priv == riscv_pkg::PRIV_S && !csr.mstatus.TW);
+      wfi_wait = idu.op.WFI && !idu.fault && wfi_legal && !irq_any;
       // A presented WFI retires first so mepc points past it.
       irq_take =
            state == IDLE
          && !reset
-         && csr.mstatus.MIE
-         && irq_any
+         && |irq_enabled
          && !(idu_vld && idu.op.WFI && !idu.fault);
 
       op_bits = idu.op;
@@ -255,11 +279,13 @@ module riscv_exu #(
       rvfi = '0;
       rvfi_valid[0] = state == RETIRE;
       rvfi[0] = commit_rvfi;
-      rvfi[0].mode = 2'b11;
+      rvfi[0].mode = priv;
       rvfi[0].intr = handler_pending;
       trap = commit_trap;
       trap.valid = (state == RETIRE || state == INTERRUPT) && commit_trap.valid;
       mret = state == RETIRE && commit_mret;
+      sret = state == RETIRE && commit_sret;
+      sfence = state == RETIRE && commit_sfence;
       // Precise events report with their trap; imprecise LSU bus events any time.
       commit_ras_out = commit_ras;
       commit_ras_out.valid = (state == RETIRE || state == INTERRUPT) && commit_ras.valid;
@@ -288,6 +314,8 @@ module riscv_exu #(
       .clock(clock),
       .reset(reset),
       .csr(csr),
+      .priv(priv),
+      .seip_external(irq_supervisor_external),
       .vld(ctl_vld),
       .idu(idu),
       .rs1_data(rs1_data),
@@ -304,6 +332,8 @@ module riscv_exu #(
       .trap(ctl_trap),
       .ras_error(ctl_ras),
       .mret(ctl_mret),
+      .sret(ctl_sret),
+      .sfence(ctl_sfence),
       .csr_write_en(ctl_csr_write_en),
       .csr_write_addr(ctl_csr_write_addr),
       .csr_write_data(ctl_csr_write_data)
@@ -316,11 +346,16 @@ module riscv_exu #(
       .bus_rsp(bus_rsp),
       .bus_req(bus_req),
       .bus_fault(bus_fault),
+      .mmu(lsu_mmu),
+      .tlb_flush(tlb_flush),
+      .walk_req(lsu_walk_req),
+      .walk_ready(lsu_walk_ready),
+      .walk_rsp(lsu_walk_rsp),
       .idu_vld(lsu_vld),
       .idu(idu),
       .rs1_data(rs1_data),
       .rs2_data(rs2_data),
-      .reservation_clear(trap.valid || mret),
+      .reservation_clear(trap.valid || mret || sret || tlb_flush),
       .register_write_en(lsu_write_en),
       .register_write(lsu_write),
       .register_write_data(lsu_data),
@@ -357,6 +392,8 @@ module riscv_exu #(
          commit_trap <= '0;
          commit_ras <= '0;
          commit_mret <= 1'b0;
+         commit_sret <= 1'b0;
+         commit_sfence <= 1'b0;
          commit_csr_write_en <= 1'b0;
          commit_csr_write_addr <= '0;
          commit_csr_write_data <= '0;
@@ -373,6 +410,8 @@ module riscv_exu #(
                commit_write_en <= 1'b0;
                commit_csr_write_en <= 1'b0;
                commit_mret <= 1'b0;
+               commit_sret <= 1'b0;
+               commit_sfence <= 1'b0;
                commit_trap.valid <= 1'b1;
                commit_ras.valid <= 1'b0;
                commit_trap.pc <= next_pc;
@@ -383,17 +422,20 @@ module riscv_exu #(
                commit_flush_seq <= next_seq;
                state <= INTERRUPT;
             end else if (hw_error) begin
-               // Hardware Error trap: mepc = next_pc, mtval = 0, vector to BASE.
+               // Hardware Error trap: epc = next_pc, tval = 0, vector to BASE.
                commit_write_en <= 1'b0;
                commit_csr_write_en <= 1'b0;
                commit_mret <= 1'b0;
+               commit_sret <= 1'b0;
+               commit_sfence <= 1'b0;
                commit_trap.valid <= 1'b1;
                commit_ras <= hw_ras;
                commit_trap.pc <= next_pc;
                commit_trap.cause <= riscv_pkg::CAUSE_HARDWARE_ERROR;
                commit_trap.value <= '0;
                commit_flush <= 1'b1;
-               commit_flush_addr <= {csr.mtvec.BASE, 2'b00};
+               commit_flush_addr <=
+                  riscv_pkg::trap_vector(csr, priv, riscv_pkg::CAUSE_HARDWARE_ERROR);
                commit_flush_seq <= next_seq;
                state <= INTERRUPT;
             end else if (idu_vld && idu_ready) begin
@@ -401,6 +443,8 @@ module riscv_exu #(
                commit_trap <= '0;
                commit_ras <= '0;
                commit_mret <= 1'b0;
+               commit_sret <= 1'b0;
+               commit_sfence <= 1'b0;
                commit_csr_write_en <= 1'b0;
                if (alu_vld && alu_done && alu_rvfi_valid) begin
                   commit_write_en <= alu_write_en;
@@ -416,6 +460,8 @@ module riscv_exu #(
                   commit_trap <= ctl_trap;
                   commit_ras <= ctl_ras;
                   commit_mret <= ctl_mret;
+                  commit_sret <= ctl_sret;
+                  commit_sfence <= ctl_sfence;
                   commit_flush <= ctl_flush;
                   commit_flush_addr <= ctl_flush_addr;
                   commit_flush_seq <= ctl_flush_seq;
@@ -437,7 +483,7 @@ module riscv_exu #(
             end
             WAIT:
             // The LSU reports traps without a redirect, so a data trap builds
-            // the flush to the mtvec base here.
+            // the flush to the trap vector base here.
             if (!wait_md && lsu_done && lsu_rvfi_valid) begin
                commit_write_en <= lsu_write_en;
                commit_write <= lsu_write;
@@ -446,9 +492,10 @@ module riscv_exu #(
                commit_trap <= lsu_trap;
                commit_ras <= lsu_ras;
                commit_flush <= lsu_trap.valid;
-               commit_flush_addr <= {csr.mtvec.BASE, 2'b00};
+               commit_flush_addr <= riscv_pkg::trap_vector(csr, priv, lsu_trap.cause);
                commit_flush_seq <= lsu_rvfi.order + 1'b1;
-               if (lsu_trap.valid) commit_rvfi.pc_wdata <= {csr.mtvec.BASE, 2'b00};
+               if (lsu_trap.valid)
+                  commit_rvfi.pc_wdata <= riscv_pkg::trap_vector(csr, priv, lsu_trap.cause);
                state <= RETIRE;
             end else if (wait_md && md_done) begin
                commit_data <= md_result;
@@ -464,11 +511,13 @@ module riscv_exu #(
                commit_trap.value <= '0;
                commit_ras <= lost_ras;
                commit_flush <= 1'b1;
-               commit_flush_addr <= {csr.mtvec.BASE, 2'b00};
+               commit_flush_addr <=
+                  riscv_pkg::trap_vector(csr, priv, riscv_pkg::CAUSE_HARDWARE_ERROR);
                commit_flush_seq <= commit_rvfi.order + 1'b1;
                commit_rvfi.trap <= 1'b1;
                commit_rvfi.rd_addr <= '0;
-               commit_rvfi.pc_wdata <= {csr.mtvec.BASE, 2'b00};
+               commit_rvfi.pc_wdata <=
+                  riscv_pkg::trap_vector(csr, priv, riscv_pkg::CAUSE_HARDWARE_ERROR);
                state <= RETIRE;
             end
             RETIRE: begin

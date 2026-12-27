@@ -525,7 +525,7 @@ package riscv_csr_pkg;
       logic B; // ro
       logic A; // ro
    } csr_misa_t;
-   localparam logic [31:0] CSR_MISA_RESET = 32'h4000_1105;
+   localparam logic [31:0] CSR_MISA_RESET = 32'h4014_1105;
    localparam logic [31:0] CSR_MISA_WMASK = 32'h0000_0000;
 
    // mstatus (Machine Status), layout from vendor/riscv-unified-db/spec/std/isa/csr/mstatus.yaml.
@@ -533,28 +533,28 @@ package riscv_csr_pkg;
       logic SD; // ro
       logic [6:0] RSVD_30_24;
       logic SPELP; // ro
-      logic TSR; // ro
-      logic TW; // ro
-      logic TVM; // ro
-      logic MXR; // ro
-      logic SUM; // ro
-      logic MPRV; // ro
+      logic TSR; // rw
+      logic TW; // rw
+      logic TVM; // rw
+      logic MXR; // rw
+      logic SUM; // rw
+      logic MPRV; // rw
       logic [1:0] XS; // ro
       logic [1:0] FS; // ro
-      logic [1:0] MPP; // ro
+      logic [1:0] MPP; // rw, legal 0, 1, 3
       logic [1:0] VS; // ro
-      logic SPP; // ro
+      logic SPP; // rw
       logic MPIE; // rw
       logic UBE; // ro
-      logic SPIE; // ro
+      logic SPIE; // rw
       logic RSVD_4_4;
       logic MIE; // rw
       logic RSVD_2_2;
-      logic SIE; // ro
+      logic SIE; // rw
       logic RSVD_0_0;
    } csr_mstatus_t;
    localparam logic [31:0] CSR_MSTATUS_RESET = 32'h0000_1800;
-   localparam logic [31:0] CSR_MSTATUS_WMASK = 32'h0000_0088;
+   localparam logic [31:0] CSR_MSTATUS_WMASK = 32'h007E_19AA;
 
    // mstatush (Machine Status High), layout from vendor/riscv-unified-db/spec/std/isa/csr/mstatush.yaml.
    typedef struct packed {
@@ -579,6 +579,55 @@ package riscv_csr_pkg;
    localparam logic [31:0] CSR_MTVEC_RESET = 32'h0000_0000;
    localparam logic [31:0] CSR_MTVEC_WMASK = 32'hFFFF_FFFF;
 
+   // medeleg (Machine Exception Delegation), layout from vendor/riscv-unified-db/spec/std/isa/csr/medeleg.yaml.
+   typedef struct packed {
+      logic [7:0] RSVD_31_24;
+      logic SGPF; // ro
+      logic VI; // ro
+      logic LGPF; // ro
+      logic IGPF; // ro
+      logic [3:0] RSVD_19_16;
+      logic SPF; // rw
+      logic RSVD_14_14;
+      logic LPF; // rw
+      logic IPF; // rw
+      logic EM; // ro
+      logic EVS; // ro
+      logic ES; // rw
+      logic EU; // rw
+      logic SAF; // rw
+      logic SAM; // rw
+      logic LAF; // rw
+      logic LAM; // rw
+      logic B; // rw
+      logic II; // rw
+      logic IAF; // rw
+      logic IAM; // rw
+   } csr_medeleg_t;
+   localparam logic [31:0] CSR_MEDELEG_RESET = 32'h0000_0000;
+   localparam logic [31:0] CSR_MEDELEG_WMASK = 32'h0000_B3FF;
+
+   // mideleg (Machine Interrupt Delegation), layout from vendor/riscv-unified-db/spec/std/isa/csr/mideleg.yaml.
+   typedef struct packed {
+      logic [17:0] RSVD_31_14;
+      logic LCOFI; // ro
+      logic SGEI; // ro
+      logic MEI; // ro
+      logic VSEI; // ro
+      logic SEI; // rw
+      logic RSVD_8_8;
+      logic MTI; // ro
+      logic VSTI; // ro
+      logic STI; // rw
+      logic RSVD_4_4;
+      logic MSI; // ro
+      logic VSSI; // ro
+      logic SSI; // rw
+      logic RSVD_0_0;
+   } csr_mideleg_t;
+   localparam logic [31:0] CSR_MIDELEG_RESET = 32'h0000_0000;
+   localparam logic [31:0] CSR_MIDELEG_WMASK = 32'h0000_0222;
+
    // mie (Machine Interrupt Enable), layout from vendor/riscv-unified-db/spec/std/isa/csr/mie.yaml.
    typedef struct packed {
       logic [17:0] RSVD_31_14;
@@ -586,19 +635,19 @@ package riscv_csr_pkg;
       logic SGEIE; // ro
       logic MEIE; // rw
       logic VSEIE; // ro
-      logic SEIE; // ro
+      logic SEIE; // rw
       logic RSVD_8_8;
       logic MTIE; // rw
       logic VSTIE; // ro
-      logic STIE; // ro
+      logic STIE; // rw
       logic RSVD_4_4;
       logic MSIE; // rw
       logic VSSIE; // ro
-      logic SSIE; // ro
+      logic SSIE; // rw
       logic RSVD_0_0;
    } csr_mie_t;
    localparam logic [31:0] CSR_MIE_RESET = 32'h0000_0000;
-   localparam logic [31:0] CSR_MIE_WMASK = 32'h0000_0888;
+   localparam logic [31:0] CSR_MIE_WMASK = 32'h0000_0AAA;
 
    // mip (Machine Interrupt Pending), layout from vendor/riscv-unified-db/spec/std/isa/csr/mip.yaml.
    typedef struct packed {
@@ -607,19 +656,57 @@ package riscv_csr_pkg;
       logic SGEIP; // ro
       logic MEIP; // ro
       logic VSEIP; // ro
-      logic SEIP; // ro
+      logic SEIP; // rw
       logic RSVD_8_8;
       logic MTIP; // ro
       logic VSTIP; // ro
-      logic STIP; // ro
+      logic STIP; // rw
       logic RSVD_4_4;
       logic MSIP; // ro
       logic VSSIP; // ro
-      logic SSIP; // ro
+      logic SSIP; // rw
       logic RSVD_0_0;
    } csr_mip_t;
    localparam logic [31:0] CSR_MIP_RESET = 32'h0000_0000;
-   localparam logic [31:0] CSR_MIP_WMASK = 32'h0000_0000;
+   localparam logic [31:0] CSR_MIP_WMASK = 32'h0000_0222;
+
+   // mcounteren (Machine Counter Enable), layout from vendor/riscv-unified-db/spec/std/isa/csr/I/mcounteren.yaml.
+   typedef struct packed {
+      logic HPM31; // ro
+      logic HPM30; // ro
+      logic HPM29; // ro
+      logic HPM28; // ro
+      logic HPM27; // ro
+      logic HPM26; // ro
+      logic HPM25; // ro
+      logic HPM24; // ro
+      logic HPM23; // ro
+      logic HPM22; // ro
+      logic HPM21; // ro
+      logic HPM20; // ro
+      logic HPM19; // ro
+      logic HPM18; // ro
+      logic HPM17; // ro
+      logic HPM16; // ro
+      logic HPM15; // ro
+      logic HPM14; // ro
+      logic HPM13; // ro
+      logic HPM12; // ro
+      logic HPM11; // ro
+      logic HPM10; // ro
+      logic HPM9; // ro
+      logic HPM8; // ro
+      logic HPM7; // ro
+      logic HPM6; // ro
+      logic HPM5; // ro
+      logic HPM4; // ro
+      logic HPM3; // ro
+      logic IR; // rw
+      logic TM; // rw
+      logic CY; // rw
+   } csr_mcounteren_t;
+   localparam logic [31:0] CSR_MCOUNTEREN_RESET = 32'h0000_0000;
+   localparam logic [31:0] CSR_MCOUNTEREN_WMASK = 32'h0000_0007;
 
    // mscratch (Machine Scratch Register), layout from vendor/riscv-unified-db/spec/std/isa/csr/mscratch.yaml.
    typedef struct packed {
@@ -730,6 +817,102 @@ package riscv_csr_pkg;
    localparam logic [31:0] CSR_TIMEH_RESET = 32'h0000_0000;
    localparam logic [31:0] CSR_TIMEH_WMASK = 32'h0000_0000;
 
+   // stvec (Supervisor Trap Vector), layout from vendor/riscv-unified-db/spec/std/isa/csr/stvec.yaml.
+   typedef struct packed {
+      logic [29:0] BASE; // rw
+      logic [1:0] MODE; // rw, legal 0, 1
+   } csr_stvec_t;
+   localparam logic [31:0] CSR_STVEC_RESET = 32'h0000_0000;
+   localparam logic [31:0] CSR_STVEC_WMASK = 32'hFFFF_FFFF;
+
+   // scounteren (Supervisor Counter Enable), layout from vendor/riscv-unified-db/spec/std/isa/csr/S/scounteren.yaml.
+   typedef struct packed {
+      logic HPM31; // ro
+      logic HPM30; // ro
+      logic HPM29; // ro
+      logic HPM28; // ro
+      logic HPM27; // ro
+      logic HPM26; // ro
+      logic HPM25; // ro
+      logic HPM24; // ro
+      logic HPM23; // ro
+      logic HPM22; // ro
+      logic HPM21; // ro
+      logic HPM20; // ro
+      logic HPM19; // ro
+      logic HPM18; // ro
+      logic HPM17; // ro
+      logic HPM16; // ro
+      logic HPM15; // ro
+      logic HPM14; // ro
+      logic HPM13; // ro
+      logic HPM12; // ro
+      logic HPM11; // ro
+      logic HPM10; // ro
+      logic HPM9; // ro
+      logic HPM8; // ro
+      logic HPM7; // ro
+      logic HPM6; // ro
+      logic HPM5; // ro
+      logic HPM4; // ro
+      logic HPM3; // ro
+      logic IR; // rw
+      logic TM; // rw
+      logic CY; // rw
+   } csr_scounteren_t;
+   localparam logic [31:0] CSR_SCOUNTEREN_RESET = 32'h0000_0000;
+   localparam logic [31:0] CSR_SCOUNTEREN_WMASK = 32'h0000_0007;
+
+   // sscratch (Supervisor Scratch Register), layout from vendor/riscv-unified-db/spec/std/isa/csr/sscratch.yaml.
+   typedef struct packed {
+      logic [31:0] SCRATCH; // rw
+   } csr_sscratch_t;
+   localparam logic [31:0] CSR_SSCRATCH_RESET = 32'h0000_0000;
+   localparam logic [31:0] CSR_SSCRATCH_WMASK = 32'hFFFF_FFFF;
+
+   // sepc (Supervisor Exception Program Counter), layout from vendor/riscv-unified-db/spec/std/isa/csr/sepc.yaml.
+   typedef struct packed {
+      logic [31:0] PC; // rw
+   } csr_sepc_t;
+   localparam logic [31:0] CSR_SEPC_RESET = 32'h0000_0000;
+   localparam logic [31:0] CSR_SEPC_WMASK = 32'hFFFF_FFFE;
+
+   // scause (Supervisor Cause), layout from vendor/riscv-unified-db/spec/std/isa/csr/scause.yaml.
+   typedef struct packed {
+      logic INT; // rw
+      logic [30:0] CODE; // rw
+   } csr_scause_t;
+   localparam logic [31:0] CSR_SCAUSE_RESET = 32'h0000_0000;
+   localparam logic [31:0] CSR_SCAUSE_WMASK = 32'hFFFF_FFFF;
+
+   // stval (Supervisor Trap Value), layout from vendor/riscv-unified-db/spec/std/isa/csr/stval.yaml.
+   typedef struct packed {
+      logic [31:0] VALUE; // rw
+   } csr_stval_t;
+   localparam logic [31:0] CSR_STVAL_RESET = 32'h0000_0000;
+   localparam logic [31:0] CSR_STVAL_WMASK = 32'hFFFF_FFFF;
+
+   // satp (Supervisor Address Translation and Protection), layout from vendor/riscv-unified-db/spec/std/isa/csr/satp.yaml.
+   typedef struct packed {
+      logic MODE; // rw, legal 0, 1
+      logic [8:0] ASID; // ro
+      logic [21:0] PPN; // rw
+   } csr_satp_t;
+   localparam logic [31:0] CSR_SATP_RESET = 32'h0000_0000;
+   localparam logic [31:0] CSR_SATP_WMASK = 32'h803F_FFFF;
+
+   // sstatus: masked view of mstatus (no storage).
+   localparam logic [31:0] CSR_SSTATUS_RMASK = 32'h000C_0122;
+   localparam logic [31:0] CSR_SSTATUS_WMASK = 32'h000C_0122;
+
+   // sie: masked view of mie (no storage).
+   localparam logic [31:0] CSR_SIE_RMASK = 32'h0000_0222;
+   localparam logic [31:0] CSR_SIE_WMASK = 32'h0000_0222;
+
+   // sip: masked view of mip (no storage).
+   localparam logic [31:0] CSR_SIP_RMASK = 32'h0000_0222;
+   localparam logic [31:0] CSR_SIP_WMASK = 32'h0000_0002;
+
    typedef struct packed {
       csr_mvendorid_t mvendorid;
       csr_marchid_t marchid;
@@ -740,8 +923,11 @@ package riscv_csr_pkg;
       csr_mstatus_t mstatus;
       csr_mstatush_t mstatush;
       csr_mtvec_t mtvec;
+      csr_medeleg_t medeleg;
+      csr_mideleg_t mideleg;
       csr_mie_t mie;
       csr_mip_t mip;
+      csr_mcounteren_t mcounteren;
       csr_mscratch_t mscratch;
       csr_mepc_t mepc;
       csr_mcause_t mcause;
@@ -753,6 +939,13 @@ package riscv_csr_pkg;
       csr_minstreth_t minstreth;
       csr_time_t time_csr;
       csr_timeh_t timeh;
+      csr_stvec_t stvec;
+      csr_scounteren_t scounteren;
+      csr_sscratch_t sscratch;
+      csr_sepc_t sepc;
+      csr_scause_t scause;
+      csr_stval_t stval;
+      csr_satp_t satp;
    } csr_regs_t;
 
    localparam csr_regs_t CSR_RESET = {
@@ -765,8 +958,11 @@ package riscv_csr_pkg;
       CSR_MSTATUS_RESET,
       CSR_MSTATUSH_RESET,
       CSR_MTVEC_RESET,
+      CSR_MEDELEG_RESET,
+      CSR_MIDELEG_RESET,
       CSR_MIE_RESET,
       CSR_MIP_RESET,
+      CSR_MCOUNTEREN_RESET,
       CSR_MSCRATCH_RESET,
       CSR_MEPC_RESET,
       CSR_MCAUSE_RESET,
@@ -777,7 +973,14 @@ package riscv_csr_pkg;
       CSR_MINSTRET_RESET,
       CSR_MINSTRETH_RESET,
       CSR_TIME_RESET,
-      CSR_TIMEH_RESET
+      CSR_TIMEH_RESET,
+      CSR_STVEC_RESET,
+      CSR_SCOUNTEREN_RESET,
+      CSR_SSCRATCH_RESET,
+      CSR_SEPC_RESET,
+      CSR_SCAUSE_RESET,
+      CSR_STVAL_RESET,
+      CSR_SATP_RESET
    };
 
    // Software access is legal for implemented CSRs at or below the current
@@ -798,8 +1001,11 @@ package riscv_csr_pkg;
          CSR_ADDR_MSTATUS: implemented = 1'b1;
          CSR_ADDR_MSTATUSH: implemented = 1'b1;
          CSR_ADDR_MTVEC: implemented = 1'b1;
+         CSR_ADDR_MEDELEG: implemented = 1'b1;
+         CSR_ADDR_MIDELEG: implemented = 1'b1;
          CSR_ADDR_MIE: implemented = 1'b1;
          CSR_ADDR_MIP: implemented = 1'b1;
+         CSR_ADDR_MCOUNTEREN: implemented = 1'b1;
          CSR_ADDR_MSCRATCH: implemented = 1'b1;
          CSR_ADDR_MEPC: implemented = 1'b1;
          CSR_ADDR_MCAUSE: implemented = 1'b1;
@@ -811,10 +1017,20 @@ package riscv_csr_pkg;
          CSR_ADDR_MINSTRETH: implemented = 1'b1;
          CSR_ADDR_TIME: implemented = 1'b1;
          CSR_ADDR_TIMEH: implemented = 1'b1;
+         CSR_ADDR_STVEC: implemented = 1'b1;
+         CSR_ADDR_SCOUNTEREN: implemented = 1'b1;
+         CSR_ADDR_SSCRATCH: implemented = 1'b1;
+         CSR_ADDR_SEPC: implemented = 1'b1;
+         CSR_ADDR_SCAUSE: implemented = 1'b1;
+         CSR_ADDR_STVAL: implemented = 1'b1;
+         CSR_ADDR_SATP: implemented = 1'b1;
          CSR_ADDR_CYCLE: implemented = 1'b1;
          CSR_ADDR_CYCLEH: implemented = 1'b1;
          CSR_ADDR_INSTRET: implemented = 1'b1;
          CSR_ADDR_INSTRETH: implemented = 1'b1;
+         CSR_ADDR_SSTATUS: implemented = 1'b1;
+         CSR_ADDR_SIE: implemented = 1'b1;
+         CSR_ADDR_SIP: implemented = 1'b1;
          default: implemented = 1'b0;
       endcase
       return implemented
@@ -836,8 +1052,11 @@ package riscv_csr_pkg;
          CSR_ADDR_MSTATUS: return regs.mstatus;
          CSR_ADDR_MSTATUSH: return regs.mstatush;
          CSR_ADDR_MTVEC: return regs.mtvec;
+         CSR_ADDR_MEDELEG: return regs.medeleg;
+         CSR_ADDR_MIDELEG: return regs.mideleg;
          CSR_ADDR_MIE: return regs.mie;
          CSR_ADDR_MIP: return regs.mip;
+         CSR_ADDR_MCOUNTEREN: return regs.mcounteren;
          CSR_ADDR_MSCRATCH: return regs.mscratch;
          CSR_ADDR_MEPC: return regs.mepc;
          CSR_ADDR_MCAUSE: return regs.mcause;
@@ -849,10 +1068,20 @@ package riscv_csr_pkg;
          CSR_ADDR_MINSTRETH: return regs.minstreth;
          CSR_ADDR_TIME: return regs.time_csr;
          CSR_ADDR_TIMEH: return regs.timeh;
+         CSR_ADDR_STVEC: return regs.stvec;
+         CSR_ADDR_SCOUNTEREN: return regs.scounteren;
+         CSR_ADDR_SSCRATCH: return regs.sscratch;
+         CSR_ADDR_SEPC: return regs.sepc;
+         CSR_ADDR_SCAUSE: return regs.scause;
+         CSR_ADDR_STVAL: return regs.stval;
+         CSR_ADDR_SATP: return regs.satp;
          CSR_ADDR_CYCLE: return regs.mcycle;
          CSR_ADDR_CYCLEH: return regs.mcycleh;
          CSR_ADDR_INSTRET: return regs.minstret;
          CSR_ADDR_INSTRETH: return regs.minstreth;
+         CSR_ADDR_SSTATUS: return regs.mstatus & CSR_SSTATUS_RMASK;
+         CSR_ADDR_SIE: return regs.mie & CSR_SIE_RMASK;
+         CSR_ADDR_SIP: return regs.mip & CSR_SIP_RMASK;
          default: return '0;
       endcase
    endfunction
@@ -869,6 +1098,8 @@ package riscv_csr_pkg;
          CSR_ADDR_MSTATUS: begin
             next.mstatus = (regs.mstatus & ~CSR_MSTATUS_WMASK)
                | (value & CSR_MSTATUS_WMASK);
+            if (!(next.mstatus.MPP == 0 || next.mstatus.MPP == 1 || next.mstatus.MPP == 3))
+               next.mstatus.MPP = regs.mstatus.MPP;
          end
          CSR_ADDR_MTVEC: begin
             next.mtvec = (regs.mtvec & ~CSR_MTVEC_WMASK)
@@ -876,9 +1107,25 @@ package riscv_csr_pkg;
             if (!(next.mtvec.MODE == 0 || next.mtvec.MODE == 1))
                next.mtvec.MODE = regs.mtvec.MODE;
          end
+         CSR_ADDR_MEDELEG: begin
+            next.medeleg = (regs.medeleg & ~CSR_MEDELEG_WMASK)
+               | (value & CSR_MEDELEG_WMASK);
+         end
+         CSR_ADDR_MIDELEG: begin
+            next.mideleg = (regs.mideleg & ~CSR_MIDELEG_WMASK)
+               | (value & CSR_MIDELEG_WMASK);
+         end
          CSR_ADDR_MIE: begin
             next.mie = (regs.mie & ~CSR_MIE_WMASK)
                | (value & CSR_MIE_WMASK);
+         end
+         CSR_ADDR_MIP: begin
+            next.mip = (regs.mip & ~CSR_MIP_WMASK)
+               | (value & CSR_MIP_WMASK);
+         end
+         CSR_ADDR_MCOUNTEREN: begin
+            next.mcounteren = (regs.mcounteren & ~CSR_MCOUNTEREN_WMASK)
+               | (value & CSR_MCOUNTEREN_WMASK);
          end
          CSR_ADDR_MSCRATCH: begin
             next.mscratch = (regs.mscratch & ~CSR_MSCRATCH_WMASK)
@@ -916,6 +1163,47 @@ package riscv_csr_pkg;
             next.minstreth = (regs.minstreth & ~CSR_MINSTRETH_WMASK)
                | (value & CSR_MINSTRETH_WMASK);
          end
+         CSR_ADDR_STVEC: begin
+            next.stvec = (regs.stvec & ~CSR_STVEC_WMASK)
+               | (value & CSR_STVEC_WMASK);
+            if (!(next.stvec.MODE == 0 || next.stvec.MODE == 1))
+               next.stvec.MODE = regs.stvec.MODE;
+         end
+         CSR_ADDR_SCOUNTEREN: begin
+            next.scounteren = (regs.scounteren & ~CSR_SCOUNTEREN_WMASK)
+               | (value & CSR_SCOUNTEREN_WMASK);
+         end
+         CSR_ADDR_SSCRATCH: begin
+            next.sscratch = (regs.sscratch & ~CSR_SSCRATCH_WMASK)
+               | (value & CSR_SSCRATCH_WMASK);
+         end
+         CSR_ADDR_SEPC: begin
+            next.sepc = (regs.sepc & ~CSR_SEPC_WMASK)
+               | (value & CSR_SEPC_WMASK);
+         end
+         CSR_ADDR_SCAUSE: begin
+            next.scause = (regs.scause & ~CSR_SCAUSE_WMASK)
+               | (value & CSR_SCAUSE_WMASK);
+         end
+         CSR_ADDR_STVAL: begin
+            next.stval = (regs.stval & ~CSR_STVAL_WMASK)
+               | (value & CSR_STVAL_WMASK);
+         end
+         CSR_ADDR_SATP: begin
+            next.satp = (regs.satp & ~CSR_SATP_WMASK)
+               | (value & CSR_SATP_WMASK);
+            if (!(next.satp.MODE == 0 || next.satp.MODE == 1))
+               next.satp.MODE = regs.satp.MODE;
+         end
+         CSR_ADDR_SSTATUS:
+            next.mstatus = (regs.mstatus & ~CSR_SSTATUS_WMASK)
+               | (value & CSR_SSTATUS_WMASK);
+         CSR_ADDR_SIE:
+            next.mie = (regs.mie & ~CSR_SIE_WMASK)
+               | (value & CSR_SIE_WMASK);
+         CSR_ADDR_SIP:
+            next.mip = (regs.mip & ~CSR_SIP_WMASK)
+               | (value & CSR_SIP_WMASK);
          default: ;
       endcase
       return next;

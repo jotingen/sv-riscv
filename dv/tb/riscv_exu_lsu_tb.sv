@@ -15,6 +15,11 @@ module riscv_exu_lsu_tb;
    riscv_pkg::rvfi_t rvfi;
    riscv_pkg::trap_t trap;
    riscv_pkg::ras_error_t ras_error, bus_ras_error;
+   // Translation is off (bare): the stage passes requests straight through.
+   riscv_pkg::mmu_ctx_t mmu = '0;
+   logic tlb_flush = 0, walk_ready = 0;
+   riscv_pkg::walk_req_t walk_req;
+   riscv_pkg::walk_rsp_t walk_rsp = '0;
    integer sequence_number = 0;
    logic auto_mem = 0;
    logic auto_err = 0;

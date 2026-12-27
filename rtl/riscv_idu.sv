@@ -108,6 +108,8 @@ module riscv_idu (
    logic        dcd_FENCE_I;
    logic        dcd_LR_W;
    logic        dcd_SC_W;
+   logic        dcd_SFENCE_VMA;
+   logic        dcd_SRET;
    logic        dcd_WFI;
    logic        dcd_defined;
    logic        dcd_compressed;
@@ -253,6 +255,8 @@ module riscv_idu (
       .FENCE_I    (dcd_FENCE_I),
       .LR_W       (dcd_LR_W),
       .SC_W       (dcd_SC_W),
+      .SFENCE_VMA (dcd_SFENCE_VMA),
+      .SRET       (dcd_SRET),
       .WFI        (dcd_WFI),
       .defined    (dcd_defined),
       .compressed (dcd_compressed),
@@ -383,6 +387,8 @@ module riscv_idu (
       idu_next.op.FENCE_I = dcd_FENCE_I;
       idu_next.op.LR_W = dcd_LR_W;
       idu_next.op.SC_W = dcd_SC_W;
+      idu_next.op.SFENCE_VMA = dcd_SFENCE_VMA;
+      idu_next.op.SRET = dcd_SRET;
       idu_next.op.WFI = dcd_WFI;
 
       idu_next.op.ILLEGAL = ~dcd_defined;
@@ -685,7 +691,7 @@ module riscv_idu (
            | idu_next.op.BGE | idu_next.op.BGEU
            | idu_next.op.SB | idu_next.op.SH | idu_next.op.SW
            | idu_next.op.ECALL | idu_next.op.EBREAK | idu_next.op.FENCE | idu_next.op.MRET
-           | idu_next.op.FENCE_I | idu_next.op.WFI
+           | idu_next.op.SRET | idu_next.op.SFENCE_VMA | idu_next.op.FENCE_I | idu_next.op.WFI
            | idu_next.op.ILLEGAL
           );
       // A fetch fault replaces the instruction so the EXU raises a precise trap.
@@ -696,6 +702,7 @@ module riscv_idu (
          idu_next.rs2_used = 1'b0;
          idu_next.immed = '0;
          idu_next.fault = 1'b1;
+         idu_next.fault_page = ifu.fault_page;
          idu_next.fault_error = ifu.fault_error;
          idu_next.fault_addr = ifu.fault_addr;
       end

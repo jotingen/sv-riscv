@@ -10,6 +10,9 @@
 #   legal:  [values]  WARL legal values; illegal writes retain the old field value.
 #   alias:  name      Read-only view of another implemented CSR (no storage), for
 #                     example the user counters cycle/instret.
+#   view:   name      Masked window onto another implemented CSR (no storage), for
+#                     example sstatus onto mstatus. Only the listed fields are
+#                     visible; rw fields write through to the target.
 #
 # Fields omitted from an implemented CSR are read-only zero. 64-bit counters keep
 # their low half in the base CSR and their high half in the matching *h CSR.
@@ -39,29 +42,74 @@ csrs:
          C: {reset: 1}
          I: {reset: 1}
          M: {reset: 1}
+         S: {reset: 1}
+         U: {reset: 1}
 
    mstatus:
       fields:
-         MPP: {reset: 3}
+         TSR: {access: rw}
+         TW: {access: rw}
+         TVM: {access: rw}
+         MXR: {access: rw}
+         SUM: {access: rw}
+         MPRV: {access: rw}
+         MPP: {access: rw, reset: 3, legal: [0, 1, 3]}
+         SPP: {access: rw}
          MPIE: {access: rw}
+         SPIE: {access: rw}
          MIE: {access: rw}
+         SIE: {access: rw}
    mstatush: {}
 
    mtvec:
       fields:
          BASE: {access: rw}
          MODE: {access: rw, legal: [0, 1]}
+   # Exceptions and supervisor interrupts that M-mode can hand to S-mode.
+   # Environment calls from M-mode (EM) cannot be delegated.
+   medeleg:
+      fields:
+         IAM: {access: rw}
+         IAF: {access: rw}
+         II: {access: rw}
+         B: {access: rw}
+         LAM: {access: rw}
+         LAF: {access: rw}
+         SAM: {access: rw}
+         SAF: {access: rw}
+         EU: {access: rw}
+         ES: {access: rw}
+         IPF: {access: rw}
+         LPF: {access: rw}
+         SPF: {access: rw}
+   mideleg:
+      fields:
+         SEI: {access: rw}
+         STI: {access: rw}
+         SSI: {access: rw}
    mie:
       fields:
          MEIE: {access: rw}
+         SEIE: {access: rw}
          MTIE: {access: rw}
+         STIE: {access: rw}
          MSIE: {access: rw}
-   # Pending bits are driven by the interrupt inputs in riscv_csr.
+         SSIE: {access: rw}
+   # M pending bits are driven by the interrupt inputs in riscv_csr. The S bits
+   # are written by M-mode software (SEIP is also ORed with an external input).
    mip:
       fields:
          MEIP: {}
+         SEIP: {access: rw}
          MTIP: {}
+         STIP: {access: rw}
          MSIP: {}
+         SSIP: {access: rw}
+   mcounteren:
+      fields:
+         CY: {access: rw}
+         TM: {access: rw}
+         IR: {access: rw}
 
    mscratch:
       fields:
@@ -105,5 +153,55 @@ csrs:
    timeh:
       fields:
          COUNT: {}
+
+   # Supervisor mode. sie/sip are not masked by mideleg; software must only
+   # rely on delegated bits there.
+   sstatus:
+      view: mstatus
+      fields:
+         MXR: {access: rw}
+         SUM: {access: rw}
+         SPP: {access: rw}
+         SPIE: {access: rw}
+         SIE: {access: rw}
+   sie:
+      view: mie
+      fields:
+         SEIE: {access: rw}
+         STIE: {access: rw}
+         SSIE: {access: rw}
+   sip:
+      view: mip
+      fields:
+         SEIP: {}
+         STIP: {}
+         SSIP: {access: rw}
+   stvec:
+      fields:
+         BASE: {access: rw}
+         MODE: {access: rw, legal: [0, 1]}
+   scounteren:
+      fields:
+         CY: {access: rw}
+         TM: {access: rw}
+         IR: {access: rw}
+   sscratch:
+      fields:
+         SCRATCH: {access: rw}
+   sepc:
+      fields:
+         PC: {access: rw, mask: 0xFFFFFFFE}
+   scause:
+      fields:
+         INT: {access: rw}
+         CODE: {access: rw}
+   stval:
+      fields:
+         VALUE: {access: rw}
+   # Sv32 translation; ASID is not implemented (reads zero).
+   satp:
+      fields:
+         MODE: {access: rw, legal: [0, 1]}
+         PPN: {access: rw}
 
 custom: {}

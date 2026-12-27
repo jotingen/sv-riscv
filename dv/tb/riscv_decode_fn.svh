@@ -952,6 +952,26 @@ default: SW = '0;
 endcase
 return SW;
 endfunction
+function automatic logic riscv_decode_sfence_vma(
+input logic [31:0] data
+);
+logic SFENCE_VMA;
+casez (data[31:0])
+32'b0001001??????????000000001110011: SFENCE_VMA = '1;
+default: SFENCE_VMA = '0;
+endcase
+return SFENCE_VMA;
+endfunction
+function automatic logic riscv_decode_sret(
+input logic [31:0] data
+);
+logic SRET;
+casez (data[31:0])
+32'b00010000001000000000000001110011: SRET = '1;
+default: SRET = '0;
+endcase
+return SRET;
+endfunction
 function automatic logic riscv_decode_wfi(
 input logic [31:0] data
 );
@@ -1350,6 +1370,14 @@ function automatic logic [31:0] riscv_decode_sw_mask(
 );
 return 32'h707f;
 endfunction
+function automatic logic [31:0] riscv_decode_sfence_vma_mask(
+);
+return 32'hfe007fff;
+endfunction
+function automatic logic [31:0] riscv_decode_sret_mask(
+);
+return 32'hffffffff;
+endfunction
 function automatic logic [31:0] riscv_decode_wfi_mask(
 );
 return 32'hffffffff;
@@ -1729,6 +1757,14 @@ endfunction
 function automatic logic [31:0] riscv_decode_sw_match(
 );
 return 32'h2023;
+endfunction
+function automatic logic [31:0] riscv_decode_sfence_vma_match(
+);
+return 32'h12000073;
+endfunction
+function automatic logic [31:0] riscv_decode_sret_match(
+);
+return 32'h10200073;
 endfunction
 function automatic logic [31:0] riscv_decode_wfi_match(
 );

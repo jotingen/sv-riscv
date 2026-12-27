@@ -14,8 +14,11 @@ sv  riscv ../../rtl/riscv_exu_muldiv.sv
 sv  riscv ../../rtl/riscv_exu_ctl.sv
 sv  riscv ../../rtl/riscv_exu_lsu.sv
 sv  riscv ../../rtl/riscv_wishbone_driver.sv
+sv  riscv ../../rtl/riscv_mmu_port.sv
+sv  riscv ../../rtl/riscv_ptw.sv
 sv  riscv ../../rtl/riscv_clint.sv
 sv  riscv ../../rtl/riscv_reri.sv
+sv  riscv ../../rtl/riscv_sv32_walk.sv
 
 sv  riscv ../asserts/riscv_assert.sv
 sv  riscv ../tb/riscv_rvfimon.v

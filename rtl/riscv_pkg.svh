@@ -18,6 +18,87 @@ package riscv_pkg;
 
    // Exception code for internal hardware errors (privileged spec "Hardware error").
    localparam logic [31:0] CAUSE_HARDWARE_ERROR = 32'd19;
+   localparam logic [31:0] CAUSE_FETCH_PAGE_FAULT = 32'd12;
+   localparam logic [31:0] CAUSE_LOAD_PAGE_FAULT = 32'd13;
+   localparam logic [31:0] CAUSE_STORE_PAGE_FAULT = 32'd15;
+
+   // Privilege levels (mstatus.MPP encoding).
+   localparam logic [1:0] PRIV_U = 2'd0;
+   localparam logic [1:0] PRIV_S = 2'd1;
+   localparam logic [1:0] PRIV_M = 2'd3;
+
+   // A trap taken in S or U mode goes to S mode when M mode delegated its cause.
+   function automatic logic trap_to_s(
+      input csr_t csr,
+      input logic [1:0] priv,
+      input logic [31:0] cause
+   );
+      logic [31:0] deleg;
+      deleg = cause[31] ? csr.mideleg : csr.medeleg;
+      return priv != PRIV_M && deleg[cause[4:0]];
+   endfunction
+
+   // Trap handler address: stvec or mtvec, offset by 4*cause for interrupts in
+   // vectored mode.
+   function automatic logic [31:0] trap_vector(
+      input csr_t csr,
+      input logic [1:0] priv,
+      input logic [31:0] cause
+   );
+      logic vector_mode;
+      if (trap_to_s(csr, priv, cause)) begin
+         trap_vector = {csr.stvec.BASE, 2'b00};
+         vector_mode = csr.stvec.MODE == 1;
+      end else begin
+         trap_vector = {csr.mtvec.BASE, 2'b00};
+         vector_mode = csr.mtvec.MODE == 1;
+      end
+      if (cause[31] && vector_mode) trap_vector = trap_vector + {25'b0, cause[4:0], 2'b00};
+   endfunction
+
+   // Sv32 translation context for one port, sampled at each lookup. translate is
+   // set when satp.MODE is Sv32 and the effective privilege is S or U.
+   typedef struct packed {
+      logic translate;
+      logic user;
+      logic sum;
+      logic mxr;
+      logic [21:0] root_ppn;
+   } mmu_ctx_t;
+
+   // Page-table walk request from a TLB miss, and the walker's answer: the leaf
+   // PTE (megapage for a 4 MiB leaf) or a page/access fault.
+   typedef struct packed {
+      logic valid;
+      logic [31:0] va;
+      logic [21:0] root_ppn;
+   } walk_req_t;
+   typedef struct packed {
+      logic valid;
+      logic [31:0] pte;
+      logic megapage;
+      logic page_fault;
+      logic access_fault;
+   } walk_rsp_t;
+
+   // Sv32 leaf permission check (PTE bits 7:0 = D A G U X W R V), including Svade:
+   // A clear, or D clear on a store, faults so software can update the PTE.
+   function automatic logic sv32_permitted(
+      input logic [7:0] flags,
+      input logic user,
+      input logic sum,
+      input logic mxr,
+      input logic fetch,
+      input logic store
+   );
+      logic privilege_ok, access_ok;
+      privilege_ok = user ? flags[4] : (!flags[4] || (!fetch && sum));
+      access_ok =
+         fetch ? flags[3]
+         : store ? flags[2]
+         : (flags[1] || (mxr && flags[3]));
+      return privilege_ok && access_ok && flags[6] && !(store && !flags[7]);
+   endfunction
 
    // Wishbone termination outcome reported by riscv_wishbone_driver with each
    // response. detail = {cycles waited in the bus cycle (saturating), Stall, Rty,
@@ -58,6 +139,7 @@ package riscv_pkg;
    localparam logic [7:0] RAS_UNIT_LSU_BUS = 8'd2;  // LSU Wishbone driver
    localparam logic [7:0] RAS_UNIT_EXU = 8'd3;  // EXU issue and completion checks
    localparam logic [7:0] RAS_UNIT_LSU = 8'd4;  // LSU sequencer
+   localparam logic [7:0] RAS_UNIT_PTW_BUS = 8'd5;  // Page-table walker Wishbone driver
    // Bus driver sites 1-4 equal the BUS_* status of the failed termination.
    localparam logic [7:0] RAS_SITE_BUS_SPURIOUS = 8'd5;  // Termination with no cycle
    localparam logic [7:0] RAS_SITE_BUS_STATE = 8'd6;  // Illegal driver FSM state
@@ -178,6 +260,7 @@ package riscv_pkg;
       logic REMU;
       logic SB;
       logic SC_W;
+      logic SFENCE_VMA;
       logic SH;
       logic SLL;
       logic SLLI;
@@ -187,6 +270,7 @@ package riscv_pkg;
       logic SLTU;
       logic SRA;
       logic SRAI;
+      logic SRET;
       logic SRL;
       logic SRLI;
       logic SUB;
@@ -197,12 +281,14 @@ package riscv_pkg;
       logic ILLEGAL;
    } op;
 
-   // Fetched instruction; fault marks a bus error at fault_addr (data is then zero)
-   // and fault_error the failed termination.
+   // Fetched instruction; fault marks a fetch fault at fault_addr (data is then
+   // zero): an instruction page fault if fault_page, otherwise an access fault with
+   // fault_error the failed termination.
    typedef struct packed {
       logic [31:0] addr;
       logic [31:0] data;
       logic        fault;
+      logic        fault_page;
       bus_error_t  fault_error;
       logic [31:0] fault_addr;
    } ifu_t;
@@ -223,6 +309,7 @@ package riscv_pkg;
       logic [4:0]   rs2;
       logic [31:0]  immed;
       logic         fault;
+      logic         fault_page;
       bus_error_t   fault_error;
       logic [31:0]  fault_addr;
    } idu_t;

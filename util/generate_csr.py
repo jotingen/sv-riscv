@@ -205,9 +205,10 @@ def generate(config_path, opcodes, udb):
     addresses = load_addresses(opcodes)
     standard = {name: impl or {} for name, impl in (config.get("csrs") or {}).items()}
     alias_impl = {name: impl for name, impl in standard.items() if "alias" in impl}
+    view_impl = {name: impl for name, impl in standard.items() if "view" in impl}
     csrs = [
         standard_csr(name, impl, addresses, udb)
-        for name, impl in standard.items() if name not in alias_impl
+        for name, impl in standard.items() if name not in alias_impl and name not in view_impl
     ]
     custom = [custom_csr(name, impl or {}, addresses) for name, impl in (config.get("custom") or {}).items()]
     implemented = csrs + custom
@@ -223,7 +224,43 @@ def generate(config_path, opcodes, udb):
         if (addresses[name] >> 10) != 3:
             raise CsrError(f"{name}: aliases must use a read-only CSR address")
         aliases.append({"name": name, "address": addresses[name], "target": impl["alias"]})
+    by_name = {csr["name"]: csr for csr in implemented}
+    views = []
+    for name, impl in view_impl.items():
+        if set(impl) - {"view", "fields"}:
+            raise CsrError(f"{name}: view CSRs take only view and fields")
+        target = by_name.get(impl["view"])
+        if target is None:
+            raise CsrError(f"{name}: view target {impl['view']!r} is not implemented")
+        view = standard_csr(name, {}, addresses, udb)
+        target_fields = {field["name"]: field for field in target["fields"]}
+        rmask = wmask = 0
+        for field_name, field_impl in (impl.get("fields") or {}).items():
+            field_impl = field_impl or {}
+            if set(field_impl) - {"access"}:
+                raise CsrError(f"{name}.{field_name}: view fields take only access")
+            mine = next((f for f in view["fields"] if f["name"] == field_name), None)
+            theirs = target_fields.get(field_name)
+            if mine is None or theirs is None or (mine["hi"], mine["lo"]) != (theirs["hi"], theirs["lo"]):
+                raise CsrError(f"{name}.{field_name}: not a field of both {name} and {target['name']}")
+            bits = ((1 << (mine["hi"] - mine["lo"] + 1)) - 1) << mine["lo"]
+            rmask |= bits
+            access = field_impl.get("access", "ro")
+            if access == "rw":
+                if (theirs["mask"] << theirs["lo"]) & bits != bits:
+                    raise CsrError(f"{name}.{field_name}: target field is not writable")
+                wmask |= bits
+            elif access != "ro":
+                raise CsrError(f"{name}.{field_name}: access must be ro or rw")
+        views.append({
+            "name": name, "address": addresses[name], "target": target,
+            "priv": view["priv"], "rmask": rmask, "wmask": wmask,
+        })
     seen = {alias["address"]: alias["name"] for alias in aliases}
+    for view in views:
+        if view["address"] in seen:
+            raise CsrError(f"{view['name']} and {seen[view['address']]} share an address")
+        seen[view["address"]] = view["name"]
     for csr in implemented:
         if csr["address"] in seen:
             raise CsrError(f"{csr['name']} and {seen[csr['address']]} share an address")
@@ -280,6 +317,12 @@ def generate(config_path, opcodes, udb):
         out.append(f"   localparam logic [31:0] CSR_{csr['name'].upper()}_RESET = {hex32(csr['reset'])};")
         out.append(f"   localparam logic [31:0] CSR_{csr['name'].upper()}_WMASK = {hex32(csr['wmask'])};")
 
+    for view in views:
+        out.append("")
+        out.append(f"   // {view['name']}: masked view of {view['target']['name']} (no storage).")
+        out.append(f"   localparam logic [31:0] CSR_{view['name'].upper()}_RMASK = {hex32(view['rmask'])};")
+        out.append(f"   localparam logic [31:0] CSR_{view['name'].upper()}_WMASK = {hex32(view['wmask'])};")
+
     out.append("")
     out.append("   typedef struct packed {")
     for csr in implemented:
@@ -300,7 +343,7 @@ def generate(config_path, opcodes, udb):
     out.append("   );")
     out.append("      logic implemented;")
     out.append("      case (addr)")
-    for csr in implemented + aliases:
+    for csr in implemented + aliases + views:
         out.append(f"         CSR_ADDR_{csr['name'].upper()}: implemented = 1'b1;")
     out.append("         default: implemented = 1'b0;")
     out.append("      endcase")
@@ -319,6 +362,9 @@ def generate(config_path, opcodes, udb):
         out.append(f"         CSR_ADDR_{csr['name'].upper()}: return regs.{member(csr['name'])};")
     for alias in aliases:
         out.append(f"         CSR_ADDR_{alias['name'].upper()}: return regs.{member(alias['target'])};")
+    for view in views:
+        upper = view["name"].upper()
+        out.append(f"         CSR_ADDR_{upper}: return regs.{member(view['target']['name'])} & CSR_{upper}_RMASK;")
     out.append("         default: return '0;")
     out.append("      endcase")
     out.append("   endfunction")
@@ -350,6 +396,13 @@ def generate(config_path, opcodes, udb):
             out.append(f"            if (!({legal}))")
             out.append(f"               next.{name}.{field['name']} = regs.{name}.{field['name']};")
         out.append("         end")
+    for view in views:
+        if not view["wmask"]:
+            continue
+        name, upper = member(view["target"]["name"]), view["name"].upper()
+        out.append(f"         CSR_ADDR_{upper}:")
+        out.append(f"            next.{name} = (regs.{name} & ~CSR_{upper}_WMASK)")
+        out.append(f"               | (value & CSR_{upper}_WMASK);")
     out.append("         default: ;")
     out.append("      endcase")
     out.append("      return next;")

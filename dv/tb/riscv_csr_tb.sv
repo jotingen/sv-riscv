@@ -9,6 +9,7 @@ module riscv_csr_tb;
    logic reset = 1;
    riscv_pkg::trap_t trap = '0;
    logic mret = 0;
+   logic sret = 0;
    logic retire = 0;
    logic csr_write_en = 0;
    logic [11:0] csr_write_addr = '0;
@@ -18,6 +19,7 @@ module riscv_csr_tb;
    logic irq_external = 0;
    logic [63:0] mtime = '0;
    riscv_pkg::csr_t csr;
+   logic [1:0] priv;
    csr_regs_t regs;
 
    riscv_csr dut (.*);
@@ -29,16 +31,17 @@ module riscv_csr_tb;
 
    initial begin
       regs = CSR_RESET;
-      check(csr_read(regs, CSR_ADDR_MISA) == 32'h4000_1105, "misa reset is not RV32IMAC");
+      check(csr_read(regs, CSR_ADDR_MISA) == 32'h4014_1105, "misa reset is not RV32IMAC with S/U");
       check(regs.mstatus.MPP == 2'b11, "mstatus.MPP is not machine mode");
       check(csr_read(regs, CSR_ADDR_MSTATUS) == 32'h0000_1800, "mstatus reset value");
-      check(csr_read(regs, CSR_ADDR_SATP) == '0, "unimplemented CSR reads nonzero");
+      check(csr_read(regs, CSR_ADDR_SATP) == '0, "satp did not reset to Bare");
 
       check(csr_access_legal(CSR_ADDR_MSCRATCH, 2'b11, 1'b1), "mscratch write rejected");
       check(csr_access_legal(CSR_ADDR_MHARTID, 2'b11, 1'b0), "mhartid read rejected");
       check(!csr_access_legal(CSR_ADDR_MHARTID, 2'b11, 1'b1), "read-only CSR write accepted");
       check(!csr_access_legal(CSR_ADDR_MSCRATCH, 2'b00, 1'b0), "user access to M CSR accepted");
-      check(!csr_access_legal(CSR_ADDR_SSTATUS, 2'b11, 1'b0), "unimplemented CSR accepted");
+      check(csr_access_legal(CSR_ADDR_SSTATUS, 2'b01, 1'b0), "supervisor sstatus read rejected");
+      check(!csr_access_legal(CSR_ADDR_SSTATUS, 2'b00, 1'b0), "user sstatus read accepted");
 
       check(csr_access_legal(CSR_ADDR_CYCLE, 2'b11, 1'b0), "cycle read rejected");
       check(!csr_access_legal(CSR_ADDR_CYCLE, 2'b11, 1'b1), "cycle alias write accepted");
@@ -47,9 +50,9 @@ module riscv_csr_tb;
       regs = csr_write(regs, CSR_ADDR_MCYCLE, 32'h1234_5678);
       check(csr_read(regs, CSR_ADDR_CYCLE) == 32'h1234_5678, "cycle alias read");
       regs = csr_write(regs, CSR_ADDR_MIP, '1);
-      check(csr_read(regs, CSR_ADDR_MIP) == '0, "mip pending bits are software writable");
+      check(csr_read(regs, CSR_ADDR_MIP) == 32'h0000_0222, "wrong mip software-writable bits");
       regs = csr_write(regs, CSR_ADDR_MIE, '1);
-      check(csr_read(regs, CSR_ADDR_MIE) == 32'h0000_0888, "mie writable bits");
+      check(csr_read(regs, CSR_ADDR_MIE) == 32'h0000_0aaa, "mie writable bits");
       regs = CSR_RESET;
       regs = csr_write(regs, CSR_ADDR_MSCRATCH, 32'hDEAD_BEEF);
       check(regs.mscratch == 32'hDEAD_BEEF, "mscratch write");
@@ -58,7 +61,7 @@ module riscv_csr_tb;
       regs = csr_write(regs, CSR_ADDR_MISA, '0);
       check(regs.misa == CSR_MISA_RESET, "misa is writable");
       regs = csr_write(regs, CSR_ADDR_MSTATUS, '1);
-      check(regs.mstatus == 32'h0000_1888, "mstatus writable bits");
+      check(regs.mstatus == 32'h007e_19aa, "mstatus writable bits");
       regs = csr_write(regs, CSR_ADDR_MTVEC, 32'h0000_1001);
       check(regs.mtvec.BASE == 30'h400 && regs.mtvec.MODE == 2'd1, "mtvec vectored write");
       regs = csr_write(regs, CSR_ADDR_MTVEC, 32'h0000_2002);
@@ -87,15 +90,12 @@ module riscv_csr_tb;
       @(negedge clock);
       trap = '0;
       check(!csr.mstatus.MPIE && !csr.mstatus.MIE, "nested trap mstatus");
-      // mret is held for two cycles: the first restores MIE = 0 from the nested stack,
-      // the second restores MIE = 1.
       mret = 1;
       @(negedge clock);
       check(!csr.mstatus.MIE && csr.mstatus.MPIE, "MRET with MPIE clear");
-      @(negedge clock);
-      check(csr.mstatus.MIE && csr.mstatus.MPIE, "MRET with MPIE set");
       mret = 0;
-      check(csr.mepc == 32'h0 && csr.mstatus.MPP == 2'b11, "MRET changed mepc or MPP");
+      check(csr.mepc == 32'h0 && csr.mstatus.MPP == riscv_pkg::PRIV_U &&
+         priv == riscv_pkg::PRIV_M, "MRET mepc or privilege");
 
       // Counters: mcycle every clock, minstret on retire, both inhibited by mcountinhibit.
       begin

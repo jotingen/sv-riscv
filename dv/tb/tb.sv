@@ -15,6 +15,7 @@ module tb ();
    logic irq_software = 0;
    logic irq_timer = 0;
    logic irq_external = 0;
+   logic irq_supervisor_external = 0;
    logic [63:0] mtime = '0;
    riscv_pkg::ras_error_t ras_error;
    wishbone_pkg::bus_req_t [1:0] bus_req;

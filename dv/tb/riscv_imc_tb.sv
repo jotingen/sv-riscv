@@ -12,7 +12,14 @@ module riscv_imc_tb;
    riscv_pkg::csr_t csr;
    riscv_pkg::trap_t trap;
    riscv_pkg::ras_error_t ras_error;
-   logic mret, retire, csr_write_en;
+   logic mret, sret, sfence, retire, csr_write_en;
+   logic [1:0] priv;
+   logic irq_supervisor_external = 0;
+   // Machine-mode only: data translation is off and no walks are requested.
+   riscv_pkg::mmu_ctx_t lsu_mmu = '0;
+   logic tlb_flush = 0, lsu_walk_ready = 0;
+   riscv_pkg::walk_req_t lsu_walk_req;
+   riscv_pkg::walk_rsp_t lsu_walk_rsp = '0;
    logic [11:0] csr_write_addr;
    logic [31:0] csr_write_data;
    logic irq_software = 0, irq_timer = 0, irq_external = 0;
@@ -233,7 +240,9 @@ module riscv_imc_tb;
       input logic [31:0] value = 0
    );
       logic [31:0] old_pc;
+      logic [1:0] old_priv;
       old_pc = pc;
+      old_priv = priv;
       if (cause >= 0) events.expect_trap(cause, pc, value);
       register_ras();
       @(negedge clock);
@@ -253,7 +262,7 @@ module riscv_imc_tb;
       if (rvfi_valid != 1 || rvfi[0].order != retired || rvfi[0].insn != insn ||
           rvfi[0].pc_rdata != pc || rvfi[0].pc_wdata != next_pc ||
           rvfi[0].rd_addr != rd || rvfi[0].rd_wdata != data ||
-          rvfi[0].trap != (cause >= 0) || rvfi[0].mode != 3 ||
+          rvfi[0].trap != (cause >= 0) || rvfi[0].mode != old_priv ||
           rvfi[0].intr != expect_intr)
          $fatal(1, "instruction %h pc=%h rd=%0d data=%h next=%h trap=%b",
                 insn, pc, rvfi[0].rd_addr, rvfi[0].rd_wdata,
@@ -429,8 +438,24 @@ module riscv_imc_tb;
       // Traps: mtvec is still 0, so each trapping instruction jumps to address 0.
       run_insn('h00000073, 0, 0, 0, 11, 0);
       run_insn('h30200073, 0, 0, csr.mepc);          // MRET to the ECALL
-      if (!mret_seen || !csr.mstatus.MPIE || csr.mstatus.MIE || csr.mstatus.MPP != 3)
+      // MRET returns to MPP (M, from the ECALL trap) and sets MPP to U.
+      if (!mret_seen || !csr.mstatus.MPIE || csr.mstatus.MIE || csr.mstatus.MPP != 0
+          || priv != riscv_pkg::PRIV_M)
          $fatal(1, "MRET mstatus update");
+      // SRET from M returns to S (sstatus.SPP); SFENCE.VMA is legal in S; ECALL
+      // from S traps back to M with cause 9.
+      run_insn(i(0, 8, 0, 'h100), 8, 'h100, pc+4);
+      run_insn(csr_op(2, 0, 8, 'h100), 0, 0, pc+4);         // set sstatus.SPP
+      run_insn('h10200073, 0, 0, csr.sepc);                 // SRET
+      if (priv != riscv_pkg::PRIV_S || csr.mstatus.SPP || !csr.mstatus.SPIE)
+         $fatal(1, "SRET privilege/sstatus update");
+      run_insn('h12000073, 0, 0, pc+4);                     // SFENCE.VMA
+      run_insn('h00000073, 0, 0, 0, 9, 0);                  // ECALL from S
+      if (priv != riscv_pkg::PRIV_M || csr.mstatus.MPP != riscv_pkg::PRIV_S)
+         $fatal(1, "S-mode ECALL privilege update");
+      run_insn('h00002437, 8, 'h2000, pc+4);                // LUI x8, 2
+      run_insn(i(0, 8, 8, -'h800), 8, 'h1800, pc+4);
+      run_insn(csr_op(2, 0, 8, 'h300), 0, 0, pc+4);         // mstatus.MPP = M
       run_insn('h00100073, 0, 0, 0, 3, pc);
       run_insn('h9002, 0, 0, 0, 3, pc);             // C.EBREAK
       run_insn('h0000, 0, 0, 0, 2, 0);              // reserved C.ADDI4SPN
@@ -471,11 +496,11 @@ module riscv_imc_tb;
       fork
          run_insn(i(2, 5, 10, 1, 3), 0, 0, 0, riscv_pkg::CAUSE_HARDWARE_ERROR, 'h124);
          begin
-            wait (execute.riscv_exu_lsu.state == 2 && execute.riscv_exu_lsu.bus_driver.state == 1);
+            wait (execute.riscv_exu_lsu.state == 2 && execute.riscv_exu_lsu.mmu_port.bus_driver.state == 1);
             #1;
-            force execute.riscv_exu_lsu.bus_driver.state = 2'd0;
+            force execute.riscv_exu_lsu.mmu_port.bus_driver.state = 2'd0;
             step();
-            release execute.riscv_exu_lsu.bus_driver.state;
+            release execute.riscv_exu_lsu.mmu_port.bus_driver.state;
          end
       join
       response_error = 0;
@@ -542,9 +567,9 @@ module riscv_imc_tb;
       run_insn(csr_op(2, 5, 0, 'h340), 5, 'h1c, pc+4);        // CSRR
       if (csr.mscratch != 'h1c) $fatal(1, "mscratch after Zicsr sequence");
       run_insn(csr_op(2, 5, 0, 'hf14), 5, 0, pc+4);           // mhartid
-      run_insn(csr_op(2, 5, 0, 'h301), 5, 'h40001105, pc+4);  // misa RV32IMAC
+      run_insn(csr_op(2, 5, 0, 'h301), 5, 'h40141105, pc+4);  // misa RV32IMAC, S, U
       run_insn(csr_op(1, 0, 6, 'hf14), 0, 0, 0, 2, csr_op(1, 0, 6, 'hf14));
-      run_insn(csr_op(2, 5, 0, 'h100), 0, 0, 0, 2, csr_op(2, 5, 0, 'h100));
+      run_insn(csr_op(2, 5, 0, 'h5c0), 0, 0, 0, 2, csr_op(2, 5, 0, 'h5c0)); // unimplemented
       run_insn(csr_op(5, 0, 1, 'hc00), 0, 0, 0, 2, csr_op(5, 0, 1, 'hc00));
       // Counters: inhibit, write, and read back through the user aliases.
       run_insn(csr_op(5, 0, 5, 'h320), 0, 0, pc+4);           // mcountinhibit = CY|IR

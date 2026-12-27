@@ -1,6 +1,7 @@
 // Little-endian byte, halfword, and word accesses over aligned Wishbone beats, plus
 // RV32A LR/SC and AMO word operations. AMOs issue a read beat followed by a write
 // beat; the core is single-hart and serialized, so no other hart can interleave.
+// Addresses are virtual: riscv_mmu_port translates each beat under Sv32.
 module riscv_exu_lsu #(
    parameter int BUS_TIMEOUT = 1024
 ) (
@@ -9,6 +10,11 @@ module riscv_exu_lsu #(
    input wishbone_pkg::bus_rsp_t bus_rsp,
    output wishbone_pkg::bus_req_t bus_req,
    output logic bus_fault,
+   input riscv_pkg::mmu_ctx_t mmu,
+   input logic tlb_flush,
+   output riscv_pkg::walk_req_t walk_req,
+   input logic walk_ready,
+   input riscv_pkg::walk_rsp_t walk_rsp,
    input logic idu_vld,
    input riscv_pkg::idu_t idu,
    input logic [31:0] rs1_data,
@@ -44,7 +50,7 @@ module riscv_exu_lsu #(
    logic reservation_valid;
    logic [31:0] reservation_addr;
    logic [31:0] access_addr, shifted_data, load_result, amo_result, result;
-   logic req_ack, rsp_vld, rsp_err, driver_idle;
+   logic req_ack, rsp_vld, rsp_err, rsp_page_fault, driver_idle;
    riscv_pkg::bus_error_t rsp_error;
    logic [31:0] rsp_addr, rsp_data;
 
@@ -103,21 +109,27 @@ module riscv_exu_lsu #(
       if (pending_idu.op.AMOMAXU_W) amo_result = rsp_data > pending_rs2 ? rsp_data : pending_rs2;
    end
 
-   riscv_wishbone_driver #(
+   // LR checks load permission; SC and both AMO beats need store permission.
+   riscv_mmu_port #(
       .TIMEOUT(BUS_TIMEOUT),
-      .UNIT(riscv_pkg::RAS_UNIT_LSU_BUS)
-   ) bus_driver (
+      .UNIT(riscv_pkg::RAS_UNIT_LSU_BUS),
+      .FETCH(1'b0)
+   ) mmu_port (
       .clock(clock),
       .reset(reset),
       .flush(1'b0),
+      .mmu(mmu),
+      .tlb_flush(tlb_flush),
       .req_vld(state == REQUEST),
       .req_rnw(!pending_write),
+      .req_store(pending_writes_memory),
       .req_addr({pending_addr[31:2], 2'b00}),
       .req_data(pending_wdata),
       .req_sel(pending_sel),
       .req_ack(req_ack),
       .rsp_vld(rsp_vld),
       .rsp_err(rsp_err),
+      .rsp_page_fault(rsp_page_fault),
       .rsp_error(rsp_error),
       .rsp_addr(rsp_addr),
       .rsp_data(rsp_data),
@@ -125,6 +137,9 @@ module riscv_exu_lsu #(
       .idle(driver_idle),
       .fault(bus_fault),
       .ras_error(bus_ras_error),
+      .walk_req(walk_req),
+      .walk_ready(walk_ready),
+      .walk_rsp(walk_rsp),
       .bus_req(bus_req),
       .bus_rsp(bus_rsp)
    );
@@ -197,7 +212,13 @@ module riscv_exu_lsu #(
             end
             REQUEST: if (req_ack) state <= WAIT_RESPONSE;
             WAIT_RESPONSE: if (rsp_vld) begin
-               if (rsp_err) begin
+               if (rsp_page_fault) begin
+                  pending_trap.valid <= 1'b1;
+                  pending_trap.pc <= pending_idu.addr;
+                  pending_trap.cause <= pending_writes_memory ? 32'd15 : 32'd13;
+                  pending_trap.value <= pending_addr;
+                  state <= COMPLETE;
+               end else if (rsp_err) begin
                   pending_trap.valid <= 1'b1;
                   pending_trap.pc <= pending_idu.addr;
                   pending_trap.cause <= pending_writes_memory ? 32'd7 : 32'd5;

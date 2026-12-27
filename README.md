@@ -1,9 +1,8 @@
 <!-- Project overview, verification guidance, and known implementation gaps. -->
 # RISC-V core
 
-This is a 32-bit machine-mode core implementing RV32IMAC with Zicsr and
-Zifencei, plus `MRET` and `WFI`, machine interrupts, and a CLINT. Supervisor/user
-modes, the Sv32 MMU, and system integration remain unfinished.
+This is a 32-bit RV32IMAC core with Zicsr, Zifencei, machine, supervisor and user
+privilege modes, Sv32 translation, and a CLINT.
 The active design has separate
 instruction and data Wishbone ports in `riscv_top`, using `bus_req_t` and
 `bus_rsp_t` from `rtl\wishbone_pkg.svh`. Their field widths and ordering
@@ -70,18 +69,19 @@ and reserved compressed/RV64 shift encodings are rejected.
 
 Illegal instructions (including illegal CSR accesses), `ECALL`,
 `EBREAK`/`C.EBREAK`, instruction access faults, misaligned data accesses, and
-data access faults retire as synchronous traps, suppressing register writeback
-and redirecting to the base of `mtvec`. Trap retirement records `mepc`,
-`mcause`, and `mtval`, and stacks `mstatus.MIE` into `MPIE`. Execution is
-machine-mode only (`mstatus.MPP` is fixed at M). `MRET` returns to `mepc`,
-restoring `MIE` from `MPIE` and setting `MPIE`. The core resets to
-`RESET_PC` (`0x200`).
+data access faults and page faults retire as synchronous traps and suppress
+register writeback. Traps go to `mtvec`, or to `stvec` for traps delegated
+from S/U mode. The receiving mode records the EPC, cause and trap value and
+stacks its interrupt enable. `MRET` and `SRET` restore the saved privilege and
+interrupt enable. Reset starts in machine mode at `RESET_PC` (`0x200`).
 
 Implemented CSRs are the machine information registers, `misa`, `mstatus`/
 `mstatush`, `mtvec` (direct and vectored modes), `mie`, `mip`, `mscratch`,
 `mepc`, `mcause`, `mtval`, `mcountinhibit`, the 64-bit `mcycle`/`minstret`
 counters, and the read-only `cycle`, `instret`, and `time` views. `time`
-mirrors the `mtime` input.
+mirrors the `mtime` input. Supervisor CSRs include the trap registers,
+`sstatus`, `sie`, `sip`, and `satp`; delegation and counter enables are
+controlled through `medeleg`, `mideleg`, `mcounteren` and `scounteren`.
 
 Machine software, timer, and external interrupts come from the `irq_software`,
 `irq_timer`, and `irq_external` inputs of `riscv_top` and appear in `mip`.
@@ -329,20 +329,22 @@ are in `dv\sim\riscv-tests`.
 .\util\run-riscv-tests.ps1 -Suite rv32ua -Test lrsc
 `
 
-The default suites are `rv32ui`, `rv32um`, `rv32ua`, `rv32uc`, and `rv32mi`.
-All 73 run tests pass. Five are skipped because they need features this core
-omits: `rv32ui-ma_data` (hardware misaligned accesses), `rv32mi-breakpoint`
-(Sdtrig), `rv32mi-zicntr` (`mcounteren`/U-mode), `rv32mi-instret_overflow`,
-and `rv32mi-pmpaddr` (PMP). The `u` tests run in machine mode because user
-mode is absent.
+The default suites are `rv32ui`, `rv32um`, `rv32ua`, `rv32uc`, `rv32mi`, and
+`rv32si`. The runner skips tests for hardware misaligned accesses, Sdtrig,
+counter overflow extensions, and PMP. These are physical-environment tests;
+the directed `riscv_sv32_tb` separately exercises S/U-mode instruction fetches
+and loads, remapping with `SFENCE.VMA`, and delegated page faults.
 
 The DE10-Nano regressions depend on its complete board system, peripherals,
 firmware and toolchain; they are not standalone CPU tests for this core.
 
 ## Known gaps
 
-- Supervisor/user modes, `SRET`, delegation (`medeleg`/`mideleg`),
-  `mcounteren`, `SFENCE.VMA`, the Sv32 MMU, and PMP are absent.
+- Sv32 supports 4 KiB and 4 MiB pages using separate 8-entry instruction and
+  data TLBs and a shared page-table walker. `SFENCE.VMA` and `satp` writes flush
+  both TLBs in full; there are no ASIDs. Svade faults on unset accessed/dirty
+  bits rather than updating PTEs in hardware. The physical bus is limited to
+  32 bits; PMP is not implemented.
 - Misaligned loads and stores trap; firmware (for example OpenSBI) must emulate
   them.
 - AMOs are not bus-locked, and there is no PLIC or debug/trigger support.
@@ -351,8 +353,8 @@ firmware and toolchain; they are not standalone CPU tests for this core.
   detection (Smdbltrp), and RERI signals reach the hart only through
   `irq_external` (no AIA).
 - Full architectural certification, formal proofs, and Linux boot have not
-  been established. The core runs compiled firmware in the DE10-Nano SoC and
-  meets timing there at 50 MHz on a Cyclone V (Quartus 25.1 Lite).
+  been established. The pre-MMU core ran compiled firmware in the DE10-Nano
+  SoC and met timing at 50 MHz on a Cyclone V (Quartus 25.1 Lite).
 
 ## Linux requirements
 
@@ -376,4 +378,5 @@ memory, and platform support. See `RISCV_M_MODE`, `RISCV_SBI`, and `MMU` in
 [Kconfig](https://github.com/torvalds/linux/blob/master/arch/riscv/Kconfig).
 Neither Linux configuration has been booted on this core. The NOMMU M-mode
 route mainly needs a platform (RAM, UART, devicetree) around the existing CLINT;
-the MMU route additionally needs S/U modes, delegation, `SFENCE.VMA`, and Sv32.
+the MMU route additionally needs an SBI firmware and supervisor interrupt
+delivery at the platform level.

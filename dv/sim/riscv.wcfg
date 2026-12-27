@@ -66,27 +66,27 @@
          <obj_property name="ElementShortName">flush_addr[31:0]</obj_property>
          <obj_property name="ObjectShortName">flush_addr[31:0]</obj_property>
       </wvobject>
-      <wvobject fp_name="/tb/DUT/riscv_ifu/bus_driver/state" type="array">
+      <wvobject fp_name="/tb/DUT/riscv_ifu/mmu_port/bus_driver/state" type="array">
          <obj_property name="ElementShortName">state</obj_property>
          <obj_property name="ObjectShortName">state</obj_property>
       </wvobject>
-      <wvobject fp_name="/tb/DUT/riscv_ifu/bus_driver/accepted" type="logic">
+      <wvobject fp_name="/tb/DUT/riscv_ifu/mmu_port/bus_driver/accepted" type="logic">
          <obj_property name="ElementShortName">accepted</obj_property>
          <obj_property name="ObjectShortName">accepted</obj_property>
       </wvobject>
-      <wvobject fp_name="/tb/DUT/riscv_ifu/bus_driver/discarded" type="logic">
+      <wvobject fp_name="/tb/DUT/riscv_ifu/mmu_port/bus_driver/discarded" type="logic">
          <obj_property name="ElementShortName">discarded</obj_property>
          <obj_property name="ObjectShortName">discarded</obj_property>
       </wvobject>
-      <wvobject fp_name="/tb/DUT/riscv_ifu/bus_driver/rsp_vld" type="logic">
+      <wvobject fp_name="/tb/DUT/riscv_ifu/mmu_port/bus_driver/rsp_vld" type="logic">
          <obj_property name="ElementShortName">rsp_vld</obj_property>
          <obj_property name="ObjectShortName">rsp_vld</obj_property>
       </wvobject>
-      <wvobject fp_name="/tb/DUT/riscv_ifu/bus_driver/rsp_addr" type="array">
+      <wvobject fp_name="/tb/DUT/riscv_ifu/mmu_port/bus_driver/rsp_addr" type="array">
          <obj_property name="ElementShortName">rsp_addr[31:0]</obj_property>
          <obj_property name="ObjectShortName">rsp_addr[31:0]</obj_property>
       </wvobject>
-      <wvobject fp_name="/tb/DUT/riscv_ifu/bus_driver/rsp_data" type="array">
+      <wvobject fp_name="/tb/DUT/riscv_ifu/mmu_port/bus_driver/rsp_data" type="array">
          <obj_property name="ElementShortName">rsp_data[31:0]</obj_property>
          <obj_property name="ObjectShortName">rsp_data[31:0]</obj_property>
       </wvobject>
@@ -265,7 +265,7 @@
             <obj_property name="ElementShortName">state[1:0]</obj_property>
             <obj_property name="ObjectShortName">state[1:0]</obj_property>
          </wvobject>
-         <wvobject fp_name="/tb/DUT/riscv_exu/riscv_exu_lsu/bus_driver/req_vld" type="logic">
+         <wvobject fp_name="/tb/DUT/riscv_exu/riscv_exu_lsu/mmu_port/bus_driver/req_vld" type="logic">
             <obj_property name="ElementShortName">req_vld</obj_property>
             <obj_property name="ObjectShortName">req_vld</obj_property>
          </wvobject>
@@ -277,7 +277,7 @@
             <obj_property name="ElementShortName">rsp_vld</obj_property>
             <obj_property name="ObjectShortName">rsp_vld</obj_property>
          </wvobject>
-         <wvobject fp_name="/tb/DUT/riscv_exu/riscv_exu_lsu/bus_driver/rsp_ack" type="logic">
+         <wvobject fp_name="/tb/DUT/riscv_exu/riscv_exu_lsu/mmu_port/bus_driver/rsp_ack" type="logic">
             <obj_property name="ElementShortName">rsp_ack</obj_property>
             <obj_property name="ObjectShortName">rsp_ack</obj_property>
          </wvobject>

@@ -12,6 +12,11 @@ module riscv_ifu_wishbone_tb;
    logic bus_fault, ifu_vld;
    riscv_pkg::ifu_t ifu;
    riscv_pkg::ras_error_t ras_error;
+   // Translation is off (bare): the stage passes requests straight through.
+   riscv_pkg::mmu_ctx_t mmu = '0;
+   logic tlb_flush = 0, walk_ready = 0;
+   riscv_pkg::walk_req_t walk_req;
+   riscv_pkg::walk_rsp_t walk_rsp = '0;
    int requests = 0;
    // Fetch errors never consumed (flushed or discarded) are logged as UEDs.
    int ued_events = 0;

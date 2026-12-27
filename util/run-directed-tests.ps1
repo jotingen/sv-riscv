@@ -12,6 +12,8 @@ param(
       'riscv_csr_tb',
       'riscv_clint_tb',
       'riscv_reri_tb',
+      'riscv_sv32_walk_tb',
+      'riscv_sv32_tb',
       'randomized',
       'randomized_compile'
    )]
@@ -33,7 +35,9 @@ $tests = @(
    'riscv_idu_tb',
    'riscv_csr_tb',
    'riscv_clint_tb',
-   'riscv_reri_tb'
+   'riscv_reri_tb',
+   'riscv_sv32_walk_tb',
+   'riscv_sv32_tb'
 )
 
 if ($PSBoundParameters.ContainsKey('Seed') -and $Test -ne 'randomized') {

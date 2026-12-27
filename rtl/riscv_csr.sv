@@ -1,5 +1,6 @@
-// Machine CSR state from the generated riscv_csr_pkg layout: software writes from
-// Zicsr instructions, trap entry, MRET, counters, and interrupt-pending inputs.
+// CSR state from the generated riscv_csr_pkg layout plus the current privilege
+// level: software writes from Zicsr instructions, M/S trap entry with delegation,
+// MRET/SRET, counters, and interrupt-pending inputs.
 import riscv_pkg::*;
 
 module riscv_csr (
@@ -7,6 +8,7 @@ module riscv_csr (
    input logic reset,
    input riscv_pkg::trap_t trap,
    input logic mret,
+   input logic sret,
    input logic retire,
    input logic csr_write_en,
    input logic [11:0] csr_write_addr,
@@ -16,12 +18,15 @@ module riscv_csr (
    input logic irq_external,
    input logic [63:0] mtime,
 
-   output riscv_pkg::csr_t csr
+   output riscv_pkg::csr_t csr,
+   output logic [1:0] priv
 );
    riscv_pkg::csr_t next;
+   logic [1:0] priv_next;
 
    always_comb begin
       next = csr;
+      priv_next = priv;
       if (!csr.mcountinhibit.CY)
          {next.mcycleh.COUNT, next.mcycle.COUNT} = {csr.mcycleh.COUNT, csr.mcycle.COUNT} + 1'b1;
       if (retire && !csr.mcountinhibit.IR)
@@ -32,16 +37,34 @@ module riscv_csr (
       next.mip.MTIP = irq_timer;
       next.mip.MEIP = irq_external;
 
-      if (trap.valid) begin
+      if (trap.valid && riscv_pkg::trap_to_s(csr, priv, trap.cause)) begin
+         next.sepc = {trap.pc[31:1], 1'b0};
+         next.scause = trap.cause;
+         next.stval = trap.value;
+         next.mstatus.SPP = priv[0];
+         next.mstatus.SPIE = csr.mstatus.SIE;
+         next.mstatus.SIE = 1'b0;
+         priv_next = riscv_pkg::PRIV_S;
+      end else if (trap.valid) begin
          next.mepc = {trap.pc[31:1], 1'b0};
          next.mcause = trap.cause;
          next.mtval = trap.value;
+         next.mstatus.MPP = priv;
          next.mstatus.MPIE = csr.mstatus.MIE;
          next.mstatus.MIE = 1'b0;
+         priv_next = riscv_pkg::PRIV_M;
       end else if (mret) begin
-         // MPP is fixed at M, which is also the least-privileged supported mode.
+         priv_next = csr.mstatus.MPP;
          next.mstatus.MIE = csr.mstatus.MPIE;
          next.mstatus.MPIE = 1'b1;
+         next.mstatus.MPP = riscv_pkg::PRIV_U;
+         if (csr.mstatus.MPP != riscv_pkg::PRIV_M) next.mstatus.MPRV = 1'b0;
+      end else if (sret) begin
+         priv_next = {1'b0, csr.mstatus.SPP};
+         next.mstatus.SIE = csr.mstatus.SPIE;
+         next.mstatus.SPIE = 1'b1;
+         next.mstatus.SPP = 1'b0;
+         next.mstatus.MPRV = 1'b0;
       end else if (csr_write_en) begin
          // Software writes override the same-cycle counter increment.
          next = riscv_csr_pkg::csr_write(next, csr_write_addr, csr_write_data);
@@ -49,7 +72,12 @@ module riscv_csr (
    end
 
    always_ff @(posedge clock) begin
-      if (reset) csr <= riscv_csr_pkg::CSR_RESET;
-      else csr <= next;
+      if (reset) begin
+         csr <= riscv_csr_pkg::CSR_RESET;
+         priv <= riscv_pkg::PRIV_M;
+      end else begin
+         csr <= next;
+         priv <= priv_next;
+      end
    end
 endmodule : riscv_csr

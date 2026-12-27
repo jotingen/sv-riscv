@@ -1,5 +1,5 @@
 param(
-   [string[]]$Suite = @('rv32ui', 'rv32um', 'rv32ua', 'rv32uc', 'rv32mi'),
+   [string[]]$Suite = @('rv32ui', 'rv32um', 'rv32ua', 'rv32uc', 'rv32mi', 'rv32si'),
    [string]$Test = '*',
    [string]$Gcc = $env:RISCV_GCC
 )
@@ -11,12 +11,11 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $testsRoot = Join-Path $root 'vendor\riscv-tests'
 
-# Tests that need features this machine-mode-only core does not implement.
+# Tests that need features the core does not implement.
 $skip = @{
    'rv32mi-breakpoint' = 'Sdtrig trigger module'
    'rv32mi-instret_overflow' = 'Smcntrpmf/hpm counter overflow'
    'rv32mi-pmpaddr' = 'PMP'
-   'rv32mi-zicntr' = 'U/S-mode counter enables (mcounteren/scounteren)'
    'rv32ui-ma_data' = 'hardware misaligned loads/stores (the core traps; firmware emulates)'
 }
 
@@ -108,10 +107,22 @@ foreach ($suiteName in $Suite) {
       $id = "$suiteName-$name"
       $elf = Join-Path $buildDir "$id.elf"
       $hex = Join-Path $buildDir "$id.hex"
+      $testIncludes = @()
+      if ($id -eq 'rv32si-dirty') {
+         # The test constructs a megapage PTE using DRAM_BASE, while this
+         # harness links and backs RAM at zero instead of 0x80000000.
+         $dramHeader = Join-Path $buildDir 'dirty-dram-base.h'
+         @'
+#include "../encoding.h"
+#undef DRAM_BASE
+#define DRAM_BASE 0
+'@ | Set-Content -Encoding ascii $dramHeader
+         $testIncludes = @('-include', $dramHeader)
+      }
       & $Gcc "-march=$march" '-mabi=ilp32' '-static' '-mcmodel=medany' '-fvisibility=hidden' `
          '-nostdlib' '-nostartfiles' `
          "-I$(Join-Path $testsRoot 'env\p')" "-I$(Join-Path $testsRoot 'isa\macros\scalar')" `
-         "-T$linkScript" (Join-Path $testsRoot "isa\$suiteName\$name.S") '-o' $elf
+         @testIncludes "-T$linkScript" (Join-Path $testsRoot "isa\$suiteName\$name.S") '-o' $elf
       if ($LASTEXITCODE -ne 0) { throw "Failed to build $id" }
       & $objcopy '-O' 'verilog' $elf $hex
       if ($LASTEXITCODE -ne 0) { throw "Failed to convert $id" }

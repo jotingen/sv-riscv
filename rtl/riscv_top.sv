@@ -1,6 +1,8 @@
 // Top-level core connecting the pipeline, register file, and Wishbone ports.
 // BUS_TIMEOUT: cycles a Wishbone cycle may wait for Ack/Err/Rty before it is
 // aborted with an access fault (0 disables; max 4096).
+// Fetch and data accesses are translated by Sv32 TLBs (riscv_mmu_port) that share
+// one page-table walker (riscv_ptw); PTE reads use the data bus.
 module riscv_top #(
    parameter int BUS_TIMEOUT = 1024
 ) (
@@ -16,6 +18,8 @@ module riscv_top #(
    input logic irq_software,
    input logic irq_timer,
    input logic irq_external,
+   // Supervisor external interrupt (sip.SEIP), e.g. a PLIC S-mode context.
+   input logic irq_supervisor_external,
    input logic [63:0] mtime,
    output riscv_pkg::ras_error_t ras_error,
    output logic [riscv_pkg::REGISTER_PORTS-1:0] rvfi_valid,
@@ -23,7 +27,16 @@ module riscv_top #(
 );
    riscv_pkg::csr_t csr;
    riscv_pkg::trap_t trap;
-   logic mret, retire;
+   logic mret, sret, sfence, retire;
+   logic [1:0] priv, data_priv;
+   riscv_pkg::mmu_ctx_t ifu_mmu, lsu_mmu;
+   logic tlb_flush;
+   riscv_pkg::walk_req_t ifu_walk_req, lsu_walk_req;
+   riscv_pkg::walk_rsp_t ifu_walk_rsp, lsu_walk_rsp;
+   logic ifu_walk_ready, lsu_walk_ready;
+   wishbone_pkg::bus_req_t lsu_bus_req;
+   wishbone_pkg::bus_rsp_t lsu_bus_rsp;
+   logic lsu_bus_fault, ptw_bus_fault;
    logic csr_write_en;
    logic [11:0] csr_write_addr;
    logic [31:0] csr_write_data;
@@ -37,16 +50,34 @@ module riscv_top #(
    logic flush;
    logic [31:0] flush_addr;
    logic [63:0] flush_seq;
-   riscv_pkg::ras_error_t ifu_ras, exu_ras;
+   riscv_pkg::ras_error_t ifu_ras, exu_ras, ptw_ras;
 
    // One RERI event per cycle; the most severe wins and a dropped one sets lost.
-   assign ras_error = riscv_pkg::ras_merge(exu_ras, ifu_ras);
+   assign ras_error = riscv_pkg::ras_merge(riscv_pkg::ras_merge(exu_ras, ifu_ras), ptw_ras);
+   assign bus_data_fault = lsu_bus_fault || ptw_bus_fault;
+
+   // Translation contexts. Fetch translates in S and U; data accesses use MPP as
+   // their privilege when mstatus.MPRV is set in M-mode. Any satp write flushes the
+   // TLBs, as does SFENCE.VMA (always a full flush: ASIDs are not implemented).
+   always_comb begin
+      data_priv = csr.mstatus.MPRV && priv == riscv_pkg::PRIV_M ? csr.mstatus.MPP : priv;
+      ifu_mmu.translate = csr.satp.MODE && priv != riscv_pkg::PRIV_M;
+      ifu_mmu.user = priv == riscv_pkg::PRIV_U;
+      ifu_mmu.sum = csr.mstatus.SUM;
+      ifu_mmu.mxr = csr.mstatus.MXR;
+      ifu_mmu.root_ppn = csr.satp.PPN;
+      lsu_mmu = ifu_mmu;
+      lsu_mmu.translate = csr.satp.MODE && data_priv != riscv_pkg::PRIV_M;
+      lsu_mmu.user = data_priv == riscv_pkg::PRIV_U;
+      tlb_flush = sfence || (csr_write_en && csr_write_addr == riscv_csr_pkg::CSR_ADDR_SATP);
+   end
 
    riscv_csr riscv_csr (
       .clock(clock),
       .reset(reset),
       .trap(trap),
       .mret(mret),
+      .sret(sret),
       .retire(retire),
       .csr_write_en(csr_write_en),
       .csr_write_addr(csr_write_addr),
@@ -55,7 +86,8 @@ module riscv_top #(
       .irq_timer(irq_timer),
       .irq_external(irq_external),
       .mtime(mtime),
-      .csr(csr)
+      .csr(csr),
+      .priv(priv)
    );
 
    // The register file is read with the decoded (registered) IDU operands, so
@@ -81,6 +113,11 @@ module riscv_top #(
       .bus_req(bus_inst_req),
       .bus_fault(bus_inst_fault),
       .ras_error(ifu_ras),
+      .mmu(ifu_mmu),
+      .tlb_flush(tlb_flush),
+      .walk_req(ifu_walk_req),
+      .walk_ready(ifu_walk_ready),
+      .walk_rsp(ifu_walk_rsp),
       .ifu_ready(ifu_ready),
       .flush(flush),
       .flush_addr(flush_addr),
@@ -104,13 +141,22 @@ module riscv_top #(
    ) riscv_exu (
       .clock(clock),
       .reset(reset),
-      .bus_rsp(bus_data_rsp),
-      .bus_req(bus_data_req),
-      .bus_fault(bus_data_fault),
+      .bus_rsp(lsu_bus_rsp),
+      .bus_req(lsu_bus_req),
+      .bus_fault(lsu_bus_fault),
       .csr(csr),
+      .priv(priv),
+      .irq_supervisor_external(irq_supervisor_external),
+      .lsu_mmu(lsu_mmu),
+      .tlb_flush(tlb_flush),
+      .lsu_walk_req(lsu_walk_req),
+      .lsu_walk_ready(lsu_walk_ready),
+      .lsu_walk_rsp(lsu_walk_rsp),
       .trap(trap),
       .ras_error(exu_ras),
       .mret(mret),
+      .sret(sret),
+      .sfence(sfence),
       .retire(retire),
       .csr_write_en(csr_write_en),
       .csr_write_addr(csr_write_addr),
@@ -129,5 +175,23 @@ module riscv_top #(
       .flush_seq(flush_seq),
       .rvfi_valid(rvfi_valid),
       .rvfi(rvfi)
+   );
+   riscv_ptw #(
+      .BUS_TIMEOUT(BUS_TIMEOUT)
+   ) riscv_ptw (
+      .clock(clock),
+      .reset(reset),
+      .ifu_walk_req(ifu_walk_req),
+      .ifu_walk_ready(ifu_walk_ready),
+      .ifu_walk_rsp(ifu_walk_rsp),
+      .lsu_walk_req(lsu_walk_req),
+      .lsu_walk_ready(lsu_walk_ready),
+      .lsu_walk_rsp(lsu_walk_rsp),
+      .lsu_bus_req(lsu_bus_req),
+      .lsu_bus_rsp(lsu_bus_rsp),
+      .bus_req(bus_data_req),
+      .bus_rsp(bus_data_rsp),
+      .bus_fault(ptw_bus_fault),
+      .ras_error(ptw_ras)
    );
 endmodule : riscv_top

@@ -31,7 +31,7 @@ for inst, inst_fields in isa.items():
     # print(inst_fields)
     # print(inst_fields["extension"])
     # print(inst)
-    extension_matched = inst in ["mret", "wfi"]
+    extension_matched = inst in ["mret", "sret", "sfence_vma", "wfi"]
     for extension in inst_fields["extension"]:
         if (
             extension.endswith("rv_zicsr")
