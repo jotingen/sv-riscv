@@ -2,13 +2,22 @@
 // memory behind both Wishbone ports and finishes when the program writes tohost.
 // Plusargs: +hex=<file> +tohost=<hex address> [+entry=<hex address>] [+name=<test>]
 // [+timeout=<cycles>] [+trace]. An entry point away from RESET_PC gets a JAL trampoline.
+// Bare-metal programs can use +console=<hex address> and +strict-traps.
 `timescale 1ns / 1ps
 
-module riscv_tests_tb;
+module riscv_tests_tb
+`ifdef EXTERNAL_CLOCK
+   (input logic clock)
+`endif
+   ;
    localparam int MEMORY_BYTES = 1 << 18;
 
+`ifndef EXTERNAL_CLOCK
    logic clock = 0;
+   always #5 clock = ~clock;
+`endif
    logic reset = 1;
+   bit reset_edge_seen = 0;
    wishbone_pkg::bus_req_t bus_inst_req, bus_data_req;
    wishbone_pkg::bus_rsp_t bus_inst_rsp, bus_data_rsp;
    wishbone_pkg::bus_req_t bus_req [2];
@@ -26,6 +35,8 @@ module riscv_tests_tb;
 
    logic [7:0] memory [0:MEMORY_BYTES-1];
    logic [31:0] tohost;
+   logic [31:0] console;
+   bit console_enabled;
    logic [31:0] entry = riscv_pkg::RESET_PC;
    logic [31:0] offset, jump;
    string hex, name;
@@ -46,7 +57,13 @@ module riscv_tests_tb;
    assign bus_req[1] = bus_inst_req;
    assign bus_data_rsp = bus_rsp[0];
    assign bus_inst_rsp = bus_rsp[1];
-   always #5 clock = ~clock;
+
+   always @(negedge clock) begin
+      if (reset_edge_seen)
+         reset <= 0;
+      else
+         reset_edge_seen <= 1;
+   end
 
    function automatic logic mapped(input logic [31:0] addr);
       return addr < MEMORY_BYTES;
@@ -59,8 +76,8 @@ module riscv_tests_tb;
          events.check(name);
          $display("riscv_tests_tb %s passed (%0d retirements, %0d cycles)", name, retired, cycles);
          $finish;
-      end
-      $fatal(1, "%s failed: test %0d (tohost=%h)", name, value >> 1, value);
+      end else
+         $fatal(1, "%s failed: test %0d (tohost=%h)", name, value >> 1, value);
    endtask
 
    always @(posedge clock) begin
@@ -87,9 +104,13 @@ module riscv_tests_tb;
                   end
                   if (port == 0 && bus_req[port].We && base == tohost && bus_req[port].Data != 0)
                      finish_test(bus_req[port].Data);
+                  if (console_enabled && port == 0 && bus_req[port].We &&
+                      base == console && bus_req[port].Sel[0])
+                     $write("%c", bus_req[port].Data[7:0]);
                end
             end
-         end         mtime <= mtime + 1;
+         end
+         mtime <= mtime + 1;
          cycles++;
          if (rvfi_valid[0]) begin
             retired++;
@@ -103,10 +124,11 @@ module riscv_tests_tb;
    end
 
    initial begin
-      events.allow_traps = 1;
+      events.allow_traps = !$test$plusargs("strict-traps");
       foreach (memory[n]) memory[n] = 0;
       if (!$value$plusargs("hex=%s", hex)) $fatal(1, "missing +hex=<file>");
       if (!$value$plusargs("tohost=%h", tohost)) $fatal(1, "missing +tohost=<address>");
+      console_enabled = $value$plusargs("console=%h", console);
       if (!$value$plusargs("name=%s", name)) name = hex;
       void'($value$plusargs("timeout=%d", timeout));
       trace = $test$plusargs("trace");
@@ -119,7 +141,5 @@ module riscv_tests_tb;
          jump = {offset[20], offset[10:1], offset[11], offset[19:12], 5'd0, 7'h6f};
          for (int lane = 0; lane < 4; lane++) memory[riscv_pkg::RESET_PC + lane] = jump[8*lane+:8];
       end
-      repeat (2) @(posedge clock);
-      reset = 0;
    end
 endmodule

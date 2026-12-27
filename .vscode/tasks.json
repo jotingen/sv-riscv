@@ -1,7 +1,49 @@
-// Decoder generation and Questa verification tasks.
+// Decoder generation, verification, and benchmark tasks.
 {
    "version": "2.0.0",
    "tasks": [
+      {
+         "label": "Build: CPU simulator (Verilator)",
+         "type": "process",
+         "command": "python",
+         "args": ["${workspaceFolder}\\util\\run-coremark.py", "--build-simulator"],
+         "group": "build",
+         "problemMatcher": []
+      },
+      {
+         "label": "CoreMark: Performance smoke (1 iteration)",
+         "type": "process",
+         "command": "python",
+         "args": ["${workspaceFolder}\\util\\run-coremark.py"],
+         "group": "test",
+         "problemMatcher": []
+      },
+      {
+         "label": "CoreMark: Validation smoke (1 iteration)",
+         "type": "process",
+         "command": "python",
+         "args": ["${workspaceFolder}\\util\\run-coremark.py", "--mode", "validation"],
+         "group": "test",
+         "problemMatcher": []
+      },
+      {
+         "label": "CoreMark: Performance full run (750 iterations)",
+         "type": "process",
+         "command": "python",
+         "args": ["${workspaceFolder}\\util\\run-coremark.py", "--mode", "performance",
+                  "--iterations", "750", "--cycles", "1100000000"],
+         "group": "test",
+         "problemMatcher": []
+      },
+      {
+         "label": "CoreMark: Validation full run (750 iterations)",
+         "type": "process",
+         "command": "python",
+         "args": ["${workspaceFolder}\\util\\run-coremark.py", "--mode", "validation",
+                  "--iterations", "750", "--cycles", "1100000000"],
+         "group": "test",
+         "problemMatcher": []
+      },
       {
          "label": "Generate instruction decoder",
          "type": "process",

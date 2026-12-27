@@ -338,6 +338,53 @@ and loads, remapping with `SFENCE.VMA`, and delegated page faults.
 The DE10-Nano regressions depend on its complete board system, peripherals,
 firmware and toolchain; they are not standalone CPU tests for this core.
 
+### CoreMark in the simulator
+
+[`util\run-coremark.py`](util/run-coremark.py) builds unmodified
+[EEMBC CoreMark](https://github.com/eembc/coremark) at the pinned revision
+`96a71e474305e2ba177bcc5427a46f5429582bc8`. It runs the image directly from
+the reset vector on `riscv_top` in Verilator, with one M-mode context, Sv32
+inactive, and a shared 256 KiB zero-wait-state Wishbone memory. No firmware,
+OS, board model, or Questa license is needed. `rdtime` advances once per
+simulated core cycle; scores are not based on wall-clock time.
+
+Use Python 3.10+, Git, GNU Make, a host GCC/MinGW C++ compiler, and bare-metal
+RISC-V GCC with RV32 newlib (such as xPack RISC-V GCC). Put the host C++
+compiler on `PATH` or set `CXX`, and put the RISC-V compiler on `PATH` or set
+`RISCV_GCC`. The runner also searches standard Windows xPack install paths
+for RISC-V GCC and Make, and uses Git for Windows' `sh.exe` if no shell is
+on `PATH`.
+
+With Verilator on `PATH`, skip the install command. Otherwise on Windows:
+
+```powershell
+python -m pip install --target dv\sim\coremark\verilator-tool verilator==5.54.0
+python util\run-coremark.py --build-simulator
+python util\run-coremark.py
+python util\run-coremark.py --mode validation
+```
+
+VS Code provides **Build: CPU simulator (Verilator)** and **CoreMark**
+tasks for both performance and validation. Each smoke task runs one
+iteration. Each full-run task runs 750 iterations with a 1.1-billion-cycle
+budget and is estimated to take about 21 minutes. The first run fetches
+CoreMark; `--source` can reuse a clean checkout at the pinned revision.
+Images and logs are in `dv\sim\coremark`. Use `--iterations` and `--cycles`
+to extend a run. Both seed sets must match reference CRCs, and a reportable
+score requires at least 10 guest seconds (one billion cycles at the harness's
+100 MHz). Smoke runs report preliminary values only.
+
+#### CoreMark results by design
+
+| Design hash | Design features | CoreMark results | CoreMark/MHz |
+| --- | --- | --- | --- |
+| `378a746` | RV32IMAC with Sv32; bare core, zero-wait-state Wishbone RAM, 100 MHz simulated | Performance: 73.402 guest iter/s (1 iteration), 73.405 (3 iterations). Validation: 73.404 guest iter/s (1 iteration). Both seed sets matched reference CRCs. | 0.734 (preliminary) |
+
+The baseline used Verilator 5.054 and xPack GCC 15.2.0 with
+`-O2 -march=rv32imc_zicsr -mabi=ilp32`. CoreMark/MHz is performance
+iterations multiplied by one million and divided by measured core cycles.
+This is not an FPGA timing result or a DE10-Nano board score.
+
 ## Known gaps
 
 - Sv32 supports 4 KiB and 4 MiB pages using separate 8-entry instruction and
