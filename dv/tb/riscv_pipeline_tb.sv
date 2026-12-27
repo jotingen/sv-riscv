@@ -17,7 +17,6 @@ module riscv_pipeline_tb;
    riscv_pkg::rvfi_t [riscv_pkg::REGISTER_PORTS-1:0] rvfi;
    logic [15:0] rvfi_errcode;
    integer retired = 0;
-   logic retired_last_cycle = 0;
    integer data_delay = 0;
    integer data_requests = 0;
 
@@ -83,7 +82,6 @@ module riscv_pipeline_tb;
    endfunction
 
    always_ff @(posedge clock) begin
-      retired_last_cycle <= !reset && rvfi_valid[0];
       if (reset) begin
          bus_inst_rsp <= '0;
          bus_data_rsp <= '0;
@@ -167,9 +165,9 @@ module riscv_pipeline_tb;
                      $fatal(1, "trap handler fetch/CSR state");
                end
                18: begin
-                  if (!retired_last_cycle || rvfi[0].pc_rdata != 2 || rvfi[0].intr ||
+                  if (rvfi[0].pc_rdata != 2 || rvfi[0].intr ||
                       rvfi[0].rs1_rdata != 1 || rvfi[0].rd_addr != 12 || rvfi[0].rd_wdata != 2)
-                     $fatal(1, "consecutive ALU retirement/forwarding");
+                     $fatal(1, "dependent compressed ALU result");
                   events.check("riscv_pipeline_tb");
                   $display("riscv_pipeline_tb passed");
                   $finish;

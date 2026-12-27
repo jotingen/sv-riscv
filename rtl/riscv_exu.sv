@@ -6,17 +6,18 @@
 //    register at dispatch; a committed map is updated at retirement, which frees
 //    the previous mapping. A flush restores the speculative map from the committed
 //    one and the free list from the committed registers. Physical register 0 is x0.
-//  - Operands are read from the PRF through the speculative map. ALU instructions
-//    dispatch into an IQ_DEPTH-entry issue queue without waiting for their
-//    operands; each cycle the oldest queued ALU instruction whose physical sources
-//    are ready issues to the ALU, or else a dispatching ALU instruction with ready
-//    operands executes directly. ALU instructions therefore execute out of order.
-//    Every other instruction dispatches only once its operands are ready.
-//  - Control results complete at dispatch, ALU results when they execute, and
-//    mul/div and LSU results in their physical register later, so independent
-//    instructions keep dispatching behind them.
-//  - Only one LSU operation and one mul/div operation are in flight. The LSU waits
-//    for older mul/div results, so every memory access is non-speculative.
+//  - Rename (riscv_exu_rename) maps sources and allocates the destination,
+//    issue (riscv_exu_issue) selects ready operations, register read
+//    (riscv_exu_read) captures operands, and execute (riscv_exu_execute) runs
+//    the functional units. There are ALU_UNITS ALU lanes, each issuing one of
+//    the oldest ready ALU operations to its own ALU, plus one ordered lane that
+//    issues control, load/store, and mul/div operations in program order to a
+//    free unit among LSU_UNITS LSUs and MD_UNITS mul/div units.
+//  - Every unit instance completes through its own writeback port carrying the
+//    ROB tag and physical destination, so units finish independently.
+//  - Each mul/div unit has at most one operation in flight; one memory access is
+//    in flight at a time. A memory access waits for older mul/div results, so
+//    every memory access is non-speculative.
 //  - Branches and jumps that redirect, and every other control operation (CSRs,
 //    fences, traps, WFI, xRET), stop dispatch until they retire; non-branch control
 //    operations also wait for an empty ROB.
@@ -27,7 +28,12 @@ module riscv_exu #(
    parameter int ROB_DEPTH = 16,
    // At least 32 + ROB_DEPTH, so a full ROB never waits for a free register.
    parameter int PHYS_REGS = 48,
-   parameter int IQ_DEPTH = 8
+   parameter int IQ_DEPTH = 8,
+   // Functional unit instances; each gets its own issue lane (ALU) or is
+   // started from the ordered lane (LSU, mul/div), and its own writeback port.
+   parameter int ALU_UNITS = 1,
+   parameter int LSU_UNITS = 1,
+   parameter int MD_UNITS = 1
 ) (
    input logic clock,
    input logic reset,
@@ -69,6 +75,36 @@ module riscv_exu #(
    localparam int PTAG_BITS = $clog2(PHYS_REGS);
    typedef logic [TAG_BITS-1:0] tag_t;
    typedef logic [PTAG_BITS-1:0] ptag_t;
+   typedef enum logic [1:0] { UNIT_ALU, UNIT_CTL, UNIT_LSU, UNIT_MD } unit_t;
+   typedef struct packed {
+      riscv_pkg::idu_t idu;
+      unit_t unit_sel;
+      logic serial_ctl;
+      tag_t tag;
+      ptag_t pd;
+   } uop_t;
+   typedef struct packed {
+      uop_t uop;
+      logic [31:0] rs1, rs2;
+   } execute_t;
+   // One tagged writeback port per unit instance. data_only marks a result that
+   // only adds rd_wdata to the RVFI record captured at launch (mul/div).
+   typedef struct packed {
+      logic valid;
+      logic data_only;
+      tag_t tag;
+      ptag_t pd;
+      logic [31:0] data;
+      riscv_pkg::rvfi_t rvfi;
+   } writeback_t;
+   localparam int WB_ALU = 0;
+   localparam int WB_CTL = WB_ALU + ALU_UNITS;
+   localparam int WB_LSU = WB_CTL + 1;
+   localparam int WB_MD = WB_LSU + LSU_UNITS;
+   localparam int WB_PORTS = WB_MD + MD_UNITS;
+   localparam int LSU_SEL_BITS = LSU_UNITS > 1 ? $clog2(LSU_UNITS) : 1;
+   localparam int MD_SEL_BITS = MD_UNITS > 1 ? $clog2(MD_UNITS) : 1;
+   writeback_t wb[WB_PORTS];
 
    // ROB entries, head (oldest) to tail (next free). rob_lost marks a mul/div or
    // LSU operation whose unit went idle without a result (rob_md tells which).
@@ -79,11 +115,9 @@ module riscv_exu #(
    logic [4:0] rob_rd[ROB_DEPTH];
    ptag_t rob_pd[ROB_DEPTH], rob_old_pd[ROB_DEPTH];
    riscv_pkg::rvfi_t rob_rvfi[ROB_DEPTH];
-   // Physical registers, speculative and committed rename maps, the free list, and
-   // the physical registers named by the committed map.
+   // Physical register data and scoreboard shared by all issue lanes.
    logic [31:0] prf[PHYS_REGS];
-   logic [PHYS_REGS-1:0] prf_ready, free, cused;
-   ptag_t map[32], cmap[32];
+   logic [PHYS_REGS-1:0] prf_ready;
    // Trap, redirect, and CSR effects of the one ROB entry that may have them (the
    // in-flight LSU operation or a control operation), or of a pending interrupt or
    // Hardware Error trap. spec_block stops dispatch until that entry retires.
@@ -97,48 +131,55 @@ module riscv_exu #(
    logic [31:0] spec_flush_addr, spec_csr_write_data;
    logic [63:0] spec_flush_seq;
    logic [11:0] spec_csr_write_addr;
-   // ROB entries waiting for the mul/div unit and the LSU, and their destinations.
-   logic md_valid, lsu_valid;
-   tag_t md_tag, lsu_tag;
-   ptag_t md_pd, lsu_pd;
-   // ALU issue queue, oldest first and compacted (iq_valid is contiguous from 0).
-   localparam int IQ_BITS = $clog2(IQ_DEPTH);
-   logic [IQ_DEPTH-1:0] iq_valid, iq_ready;
-   riscv_pkg::idu_t iq_idu[IQ_DEPTH];
-   tag_t iq_tag[IQ_DEPTH];
-   ptag_t iq_pd[IQ_DEPTH], iq_ps1[IQ_DEPTH], iq_ps2[IQ_DEPTH];
-   logic iq_issue, iq_insert, iq_full, alu_direct;
-   logic [IQ_BITS-1:0] iq_sel;
-   logic [IQ_BITS:0] iq_count, iq_slot;
-   // The ALU operation this cycle: the selected queue entry or a direct dispatch.
-   riscv_pkg::idu_t alu_idu;
-   logic [31:0] alu_rs1, alu_rs2;
-   tag_t alu_tag;
-   ptag_t alu_pd;
+   // ROB entries waiting for each mul/div unit and LSU, and their destinations.
+   logic [MD_UNITS-1:0] md_valid, md_free;
+   logic [LSU_UNITS-1:0] lsu_valid, lsu_free;
+   tag_t md_tag[MD_UNITS], lsu_tag[LSU_UNITS];
+   ptag_t md_pd[MD_UNITS], lsu_pd[LSU_UNITS];
+   logic [MD_SEL_BITS-1:0] md_sel;
+   logic [LSU_SEL_BITS-1:0] lsu_sel;
+   uop_t renamed, ordered;
+   ptag_t renamed_pd, renamed_ps1, renamed_ps2;
+   logic ordered_pending, control_pending, alu_ready, ordered_ready, ordered_lane_free;
+   logic [3:0] ordered_eligible;
+   // Lanes 0..ALU_UNITS-1 issue to the ALUs; the last lane is the ordered lane.
+   localparam int ORDERED_LANE = ALU_UNITS, ISSUE_LANES = ALU_UNITS + 1;
+   localparam int UOP_BITS = $bits(uop_t);
+   logic [ISSUE_LANES-1:0] read_valid, exec_valid;
+   uop_t read_uop[ISSUE_LANES];
+   logic [UOP_BITS + 2*PTAG_BITS-1:0] read_packet[ISSUE_LANES];
+   logic [UOP_BITS-1:0] read_payload[ISSUE_LANES], exec_payload[ISSUE_LANES];
+   ptag_t read_ps1[ISSUE_LANES], read_ps2[ISSUE_LANES];
+   logic [31:0] exec_rs1[ISSUE_LANES], exec_rs2[ISSUE_LANES];
+   execute_t exec[ISSUE_LANES];
+   execute_t ordered_exec;
 
-   logic alu_vld, ctl_vld, lsu_vld, md_vld;
+   logic ctl_vld;
+   logic [ALU_UNITS-1:0] alu_vld, alu_exec_valid;
+   logic [LSU_UNITS-1:0] lsu_vld, lsu_done, lsu_busy, lsu_rvfi_valid;
+   logic [MD_UNITS-1:0] md_vld, md_done, md_busy;
    logic alu_supported, ctl_supported, lsu_supported, md_supported, is_branch, is_system;
-   logic alu_done, ctl_done, lsu_done, lsu_busy, md_done, md_busy;
-   logic [31:0] md_result;
-   logic alu_write_en, ctl_write_en, lsu_write_en;
-   logic [4:0] alu_write, ctl_write, lsu_write;
-   logic [31:0] alu_data, ctl_data, lsu_data;
-   logic alu_rvfi_valid, ctl_rvfi_valid, lsu_rvfi_valid;
-   riscv_pkg::rvfi_t alu_rvfi, ctl_rvfi, lsu_rvfi, issue_rvfi;
+   logic [31:0] md_result[MD_UNITS], lsu_data[LSU_UNITS], alu_data[ALU_UNITS];
+   logic [31:0] ctl_data;
+   riscv_pkg::rvfi_t alu_rvfi[ALU_UNITS], lsu_rvfi[LSU_UNITS];
+   riscv_pkg::rvfi_t ctl_rvfi, issue_rvfi;
+   riscv_pkg::idu_t alu_idu[ALU_UNITS];
+   logic [31:0] alu_rs1[ALU_UNITS], alu_rs2[ALU_UNITS];
+   ptag_t alu_early_pd[ALU_UNITS];
    logic ctl_flush, ctl_special;
    logic [31:0] ctl_flush_addr;
    logic [63:0] ctl_flush_seq;
-   riscv_pkg::trap_t ctl_trap, lsu_trap;
-   riscv_pkg::ras_error_t ctl_ras, lsu_ras, lsu_bus_ras, hw_ras, lost_ras, ras_out;
+   riscv_pkg::trap_t ctl_trap, lsu_trap[LSU_UNITS];
+   riscv_pkg::ras_error_t lsu_ras[LSU_UNITS];
+   riscv_pkg::ras_error_t ctl_ras, lsu_bus_ras, hw_ras, lost_ras, ras_out;
    logic ctl_mret, ctl_sret, ctl_sfence;
    logic ctl_csr_write_en;
    logic [11:0] ctl_csr_write_addr;
    logic [31:0] ctl_csr_write_data;
 
    logic rob_empty, rob_full, dispatch, class_ready, irq_block;
-   logic rs1_ready, rs2_ready, alloc_valid;
-   ptag_t rs1_ptag, rs2_ptag, alloc_tag, dispatch_pd;
-   logic [31:0] op_rs1, op_rs2;
+   logic alloc_valid;
+   ptag_t old_pd;
    // Retirement view of the head entry.
    logic retire_valid, head_special, ret_flush, ret_mret, ret_sret, ret_sfence, ret_csr_write_en;
    logic commit;
@@ -162,6 +203,51 @@ module riscv_exu #(
    // the ROB and takes a precise Hardware Error trap (cause 19) instead of executing.
    logic [$bits(riscv_pkg::op)-1:0] op_bits;
    logic op_onehot, op_supported, decode_bad;
+
+   assign ordered_exec = exec[ORDERED_LANE];
+   genvar lane;
+   generate
+      for (lane = 0; lane < ISSUE_LANES; lane = lane + 1) begin : g_lane
+         assign {read_payload[lane], read_ps1[lane], read_ps2[lane]} = read_packet[lane];
+         assign read_uop[lane] = read_payload[lane];
+         assign exec[lane] = {exec_payload[lane], exec_rs1[lane], exec_rs2[lane]};
+      end
+      for (lane = 0; lane < ALU_UNITS; lane = lane + 1) begin : g_alu_lane
+         assign alu_exec_valid[lane] = exec_valid[lane];
+         assign alu_idu[lane] = exec[lane].uop.idu;
+         assign alu_rs1[lane] = exec[lane].rs1;
+         assign alu_rs2[lane] = exec[lane].rs2;
+         assign alu_early_pd[lane] = exec[lane].uop.pd;
+      end
+   endgenerate
+
+   always_comb begin
+      // The ordered lane starts the first free instance of the unit it needs.
+      md_free = ~md_busy & ~md_valid;
+      lsu_free = ~lsu_busy & ~lsu_valid;
+      md_sel = '0;
+      for (int u = MD_UNITS - 1; u >= 0; u--) begin
+         if (md_free[u]) md_sel = MD_SEL_BITS'(u);
+      end
+      lsu_sel = '0;
+      for (int u = LSU_UNITS - 1; u >= 0; u--) begin
+         if (lsu_free[u]) lsu_sel = LSU_SEL_BITS'(u);
+      end
+      // LSU requests cannot pass older control, LSU, or mul/div operations.
+      ordered_lane_free =
+          ~read_valid[ORDERED_LANE]
+         & ~exec_valid[ORDERED_LANE]
+         & ~spec_block
+         & ~lost_block;
+      ordered_eligible[UNIT_ALU] = 1'b0;
+      ordered_eligible[UNIT_CTL] = ordered_lane_free && !spec_valid;
+      ordered_eligible[UNIT_LSU] = ordered_lane_free && |lsu_free && !spec_valid && !(|md_valid);
+      ordered_eligible[UNIT_MD] = ordered_lane_free && |md_free;
+      control_pending =
+           (ordered_pending && ordered.unit_sel == UNIT_CTL)
+         | (read_valid[ORDERED_LANE] && read_uop[ORDERED_LANE].unit_sel == UNIT_CTL)
+         | (exec_valid[ORDERED_LANE] && ordered_exec.uop.unit_sel == UNIT_CTL);
+   end
 
    always_comb begin
       alu_supported =
@@ -254,7 +340,6 @@ module riscv_exu #(
          priv == riscv_pkg::PRIV_M || (priv == riscv_pkg::PRIV_S && !csr.mstatus.TW);
       wfi_wait = idu.op.WFI && !idu.fault && wfi_legal && !irq_any;
 
-      rob_empty = count == 0;
       rob_full = count == ROB_DEPTH;
       // A pending interrupt stops dispatch (except a presented WFI, which retires
       // first so mepc points past it) and is taken once the ROB has drained.
@@ -312,95 +397,69 @@ module riscv_exu #(
          && idu_vld
          && !op_supported;
 
-      // Operands come from the PRF through the speculative map. Physical register 0
-      // is x0: never allocated, always ready, and always zero.
-      rs1_ptag = map[idu.rs1];
-      rs2_ptag = map[idu.rs2];
-      rs1_ready = prf_ready[rs1_ptag];
-      rs2_ready = prf_ready[rs2_ptag];
-      op_rs1 = prf[rs1_ptag];
-      op_rs2 = prf[rs2_ptag];
-      // The lowest free physical register renames a nonzero destination.
-      alloc_valid = 1'b0;
-      alloc_tag = '0;
-      for (int i = PHYS_REGS - 1; i > 0; i--) begin
-         if (free[i]) begin
-            alloc_valid = 1'b1;
-            alloc_tag = ptag_t'(i);
-         end
-      end
-      dispatch_pd = idu.rd != 0 ? alloc_tag : '0;
+      renamed.idu = idu;
+      renamed.unit_sel = alu_supported ? UNIT_ALU : ctl_supported ? UNIT_CTL
+                       : lsu_supported ? UNIT_LSU : UNIT_MD;
+      renamed.serial_ctl = is_system;
+      renamed.tag = tail;
+      renamed.pd = renamed_pd;
 
-      // Queued ALU operations wake up when both physical sources are ready; the
-      // oldest ready one issues.
-      iq_issue = 1'b0;
-      iq_sel = '0;
-      iq_count = '0;
-      for (int i = IQ_DEPTH - 1; i >= 0; i--) begin
-         iq_ready[i] = iq_valid[i] && prf_ready[iq_ps1[i]] && prf_ready[iq_ps2[i]];
-         if (iq_ready[i]) begin
-            iq_issue = 1'b1;
-            iq_sel = IQ_BITS'(i);
-         end
-         iq_count = iq_count + (IQ_BITS + 1)'(iq_valid[i]);
-      end
-      iq_full = iq_valid[IQ_DEPTH-1];
-
-      // Per-unit dispatch rules (see the header). An ALU operation needs a queue
-      // slot unless it executes directly.
       class_ready =
-           (alu_supported && (!iq_full || iq_issue || (rs1_ready && rs2_ready)))
-         | (md_supported && !md_busy && !md_valid)
-         | (lsu_supported && !lsu_busy && !spec_valid && !md_valid)
-         | (is_branch && !spec_valid)
-         | (is_system && rob_empty && !wfi_wait);
+           (alu_supported && alu_ready)
+         | (!alu_supported && ordered_ready
+            && (!is_system || (rob_empty && !wfi_wait)));
       idu_ready =
            !reset
          && !int_pending
          && !spec_block
          && !lost_block
+         && !control_pending
          && !rob_full
          && (idu.rd == 0 || alloc_valid)
          && !hw_ras.valid
          && !irq_block
-         && (alu_supported || (rs1_ready && rs2_ready))
          && class_ready;
       dispatch = idu_vld && idu_ready;
-      alu_direct = dispatch && alu_supported && !iq_issue && rs1_ready && rs2_ready;
-      iq_insert = dispatch && alu_supported && !alu_direct;
-      iq_slot = iq_count - (iq_issue ? 1'b1 : 1'b0);
-      alu_vld = iq_issue || alu_direct;
-      alu_idu = iq_issue ? iq_idu[iq_sel] : idu;
-      alu_rs1 = iq_issue ? prf[iq_ps1[iq_sel]] : op_rs1;
-      alu_rs2 = iq_issue ? prf[iq_ps2[iq_sel]] : op_rs2;
-      alu_tag = iq_issue ? iq_tag[iq_sel] : tail;
-      alu_pd = iq_issue ? iq_pd[iq_sel] : dispatch_pd;
-      ctl_vld = dispatch && ctl_supported;
-      lsu_vld = dispatch && lsu_supported;
-      md_vld = dispatch && md_supported;
-      // Control operations with any architectural effect own the special record.
-      ctl_special =
-           is_system
-         | ctl_flush
-         | ctl_trap.valid
-         | ctl_mret
-         | ctl_sret
-         | ctl_sfence
-         | ctl_csr_write_en;
+   end
 
-      // Retirement record for a multi-cycle operation, captured at dispatch; the
-      // LSU replaces it on completion and mul/div fills in rd_wdata.
-      issue_rvfi = '0;
-      issue_rvfi.order = idu.seq;
-      issue_rvfi.insn = idu.data;
-      issue_rvfi.rs1_addr = idu.rs1;
-      issue_rvfi.rs2_addr = idu.rs2;
-      issue_rvfi.rs1_rdata = op_rs1;
-      issue_rvfi.rs2_rdata = op_rs2;
-      issue_rvfi.rd_addr = idu.rd;
-      issue_rvfi.pc_rdata = idu.addr;
-      issue_rvfi.pc_wdata = idu.addr_next;
+   always_comb begin
+      for (int u = 0; u < ALU_UNITS; u++) begin
+         wb[WB_ALU+u] = '0;
+         wb[WB_ALU+u].valid = alu_vld[u];
+         wb[WB_ALU+u].tag = exec[u].uop.tag;
+         wb[WB_ALU+u].pd = exec[u].uop.pd;
+         wb[WB_ALU+u].data = alu_data[u];
+         wb[WB_ALU+u].rvfi = alu_rvfi[u];
+      end
+      wb[WB_CTL] = '0;
+      wb[WB_CTL].valid = ctl_vld;
+      wb[WB_CTL].tag = ordered_exec.uop.tag;
+      wb[WB_CTL].pd = ordered_exec.uop.pd;
+      wb[WB_CTL].data = ctl_data;
+      wb[WB_CTL].rvfi = ctl_rvfi;
+      for (int u = 0; u < LSU_UNITS; u++) begin
+         wb[WB_LSU+u] = '0;
+         wb[WB_LSU+u].valid = lsu_valid[u] && lsu_done[u] && lsu_rvfi_valid[u];
+         wb[WB_LSU+u].tag = lsu_tag[u];
+         wb[WB_LSU+u].pd = lsu_pd[u];
+         wb[WB_LSU+u].data = lsu_data[u];
+         wb[WB_LSU+u].rvfi = lsu_rvfi[u];
+         if (lsu_trap[u].valid)
+            wb[WB_LSU+u].rvfi.pc_wdata = riscv_pkg::trap_vector(csr, priv, lsu_trap[u].cause);
+      end
+      for (int u = 0; u < MD_UNITS; u++) begin
+         wb[WB_MD+u] = '0;
+         wb[WB_MD+u].valid = md_valid[u] && md_done[u];
+         wb[WB_MD+u].data_only = 1'b1;
+         wb[WB_MD+u].tag = md_tag[u];
+         wb[WB_MD+u].pd = md_pd[u];
+         wb[WB_MD+u].data = md_result[u];
+         wb[WB_MD+u].rvfi.rd_wdata = md_pd[u] != 0 ? md_result[u] : 32'b0;
+      end
+   end
 
+   always_comb begin
+      rob_empty = count == 0;
       // Head retirement. A lost unit result retires as a Hardware Error trap at
       // that instruction (mtval = 0) that writes no register.
       head_special = spec_valid && spec_tag == head;
@@ -478,104 +537,55 @@ module riscv_exu #(
       csr_write_data = spec_csr_write_data;
    end
 
-   riscv_exu_alu alu (
-      .clock(clock),
-      .reset(reset),
-      .vld(alu_vld),
-      .idu(alu_idu),
-      .rs1_data(alu_rs1),
-      .rs2_data(alu_rs2),
-      .register_write_en(alu_write_en),
-      .register_write(alu_write),
-      .register_write_data(alu_data),
-      .done(alu_done),
-      .rvfi_valid(alu_rvfi_valid),
-      .rvfi(alu_rvfi)
+   riscv_exu_rename #(.PHYS_REGS(PHYS_REGS)) rename_stage (
+      .clock(clock), .reset(reset), .flush(flush), .dispatch(dispatch), .commit(commit),
+      .rd(idu.rd), .rs1(idu.rs1), .rs2(idu.rs2),
+      .commit_rd(rob_rd[head]), .commit_pd(rob_pd[head]), .commit_old_pd(rob_old_pd[head]),
+      .alloc_valid(alloc_valid), .old_pd(old_pd), .pd(renamed_pd), .ps1(renamed_ps1), .ps2(renamed_ps2)
    );
-   riscv_exu_ctl ctl (
-      .clock(clock),
-      .reset(reset),
-      .csr(csr),
-      .priv(priv),
-      .seip_external(irq_supervisor_external),
-      .vld(ctl_vld),
-      .idu(idu),
-      .rs1_data(op_rs1),
-      .rs2_data(op_rs2),
-      .register_write_en(ctl_write_en),
-      .register_write(ctl_write),
-      .register_write_data(ctl_data),
-      .done(ctl_done),
-      .flush(ctl_flush),
-      .flush_addr(ctl_flush_addr),
-      .flush_seq(ctl_flush_seq),
-      .rvfi_valid(ctl_rvfi_valid),
-      .rvfi(ctl_rvfi),
-      .trap(ctl_trap),
-      .ras_error(ctl_ras),
-      .mret(ctl_mret),
-      .sret(ctl_sret),
-      .sfence(ctl_sfence),
-      .csr_write_en(ctl_csr_write_en),
-      .csr_write_addr(ctl_csr_write_addr),
-      .csr_write_data(ctl_csr_write_data)
+   riscv_exu_issue #(
+      .PHYS_REGS(PHYS_REGS), .IQ_DEPTH(IQ_DEPTH), .ALU_UNITS(ALU_UNITS), .PAYLOAD_BITS(UOP_BITS)
+   ) issue_stage (
+      .clock(clock), .reset(reset), .flush(flush), .renamed({renamed, renamed_ps1, renamed_ps2}),
+      .dispatch(dispatch), .to_alu(alu_supported), .alu_ready(alu_ready), .ordered_ready(ordered_ready),
+      .prf_ready(prf_ready), .early_valid(alu_exec_valid), .early_pd(alu_early_pd),
+      .ordered_eligible(ordered_eligible[ordered.unit_sel]), .ordered_pending(ordered_pending), .ordered(ordered),
+      .read_valid(read_valid), .read_uop(read_packet)
    );
-   riscv_exu_lsu #(
-      .BUS_TIMEOUT(BUS_TIMEOUT)
-   ) riscv_exu_lsu (
-      .clock(clock),
-      .reset(reset),
-      .bus_rsp(bus_rsp),
-      .bus_req(bus_req),
-      .bus_fault(bus_fault),
-      .mmu(lsu_mmu),
-      .tlb_flush(tlb_flush),
-      .walk_req(lsu_walk_req),
-      .walk_ready(lsu_walk_ready),
-      .walk_rsp(lsu_walk_rsp),
-      .idu_vld(lsu_vld),
-      .idu(idu),
-      .rs1_data(op_rs1),
-      .rs2_data(op_rs2),
-      .reservation_clear(trap.valid || mret || sret || tlb_flush),
-      .register_write_en(lsu_write_en),
-      .register_write(lsu_write),
-      .register_write_data(lsu_data),
-      .busy(lsu_busy),
-      .done(lsu_done),
-      .rvfi_valid(lsu_rvfi_valid),
-      .rvfi(lsu_rvfi),
-      .trap(lsu_trap),
-      .ras_error(lsu_ras),
-      .bus_ras_error(lsu_bus_ras)
+   riscv_exu_read #(
+      .PHYS_REGS(PHYS_REGS), .LANES(ISSUE_LANES), .UOP_BITS(UOP_BITS)
+   ) read_stage (
+      .clock(clock), .reset(reset), .flush(flush), .prf(prf),
+      .read_valid(read_valid), .read_uop(read_payload), .ps1(read_ps1), .ps2(read_ps2),
+      .exec_valid(exec_valid), .exec_uop(exec_payload), .rs1(exec_rs1), .rs2(exec_rs2)
    );
-   riscv_exu_muldiv muldiv (
-      .clock(clock),
-      .reset(reset),
-      .start(md_vld),
-      .op(idu.op),
-      .rs1_data(op_rs1),
-      .rs2_data(op_rs2),
-      .busy(md_busy),
-      .done(md_done),
-      .result(md_result)
+   riscv_exu_execute #(
+      .BUS_TIMEOUT(BUS_TIMEOUT),
+      .ALU_UNITS(ALU_UNITS), .LSU_UNITS(LSU_UNITS), .MD_UNITS(MD_UNITS),
+      .CTL_UNIT(int'(UNIT_CTL)), .LSU_UNIT(int'(UNIT_LSU)), .MD_UNIT(int'(UNIT_MD))
+   ) exec_stage (
+      .clock(clock), .reset(reset), .flush(flush),
+      .alu_valid(alu_exec_valid), .alu_idu(alu_idu), .alu_rs1(alu_rs1), .alu_rs2(alu_rs2),
+      .ordered_valid(exec_valid[ORDERED_LANE]),
+      .ordered_idu(ordered_exec.uop.idu), .ordered_rs1(ordered_exec.rs1), .ordered_rs2(ordered_exec.rs2),
+      .ordered_unit(ordered_exec.uop.unit_sel), .serial_ctl(ordered_exec.uop.serial_ctl),
+      .lsu_sel(lsu_sel), .md_sel(md_sel),
+      .csr(csr), .priv(priv), .irq_supervisor_external(irq_supervisor_external),
+      .reservation_clear(trap.valid || mret || sret || tlb_flush), .tlb_flush(tlb_flush),
+      .lsu_mmu(lsu_mmu), .bus_rsp(bus_rsp), .bus_req(bus_req), .bus_fault(bus_fault),
+      .lsu_walk_req(lsu_walk_req), .lsu_walk_ready(lsu_walk_ready), .lsu_walk_rsp(lsu_walk_rsp),
+      .alu_vld(alu_vld), .alu_data(alu_data), .alu_rvfi(alu_rvfi),
+      .ctl_vld(ctl_vld), .ctl_data(ctl_data), .ctl_rvfi(ctl_rvfi),
+      .ctl_special(ctl_special), .ctl_flush(ctl_flush),
+      .ctl_mret(ctl_mret), .ctl_sret(ctl_sret), .ctl_sfence(ctl_sfence), .ctl_csr_write_en(ctl_csr_write_en),
+      .ctl_csr_write_addr(ctl_csr_write_addr), .ctl_csr_write_data(ctl_csr_write_data),
+      .ctl_flush_addr(ctl_flush_addr), .ctl_flush_seq(ctl_flush_seq),
+      .ctl_trap(ctl_trap), .ctl_ras(ctl_ras), .launch_rvfi(issue_rvfi),
+      .lsu_start(lsu_vld), .lsu_done(lsu_done), .lsu_busy(lsu_busy), .lsu_rvfi_valid(lsu_rvfi_valid),
+      .lsu_data(lsu_data), .lsu_rvfi(lsu_rvfi), .lsu_trap(lsu_trap), .lsu_ras(lsu_ras),
+      .lsu_bus_ras(lsu_bus_ras),
+      .md_start(md_vld), .md_done(md_done), .md_busy(md_busy), .md_result(md_result)
    );
-
-   // Unused unit outputs: results are tracked by ROB tag and physical register.
-   logic unused;
-   assign unused =
-        alu_done
-      ^ ctl_done
-      ^ ctl_rvfi_valid
-      ^ alu_rvfi_valid
-      ^ alu_write_en
-      ^ ctl_write_en
-      ^ lsu_write_en
-      ^ (|alu_write)
-      ^ (|ctl_write)
-      ^ (|lsu_write)
-      ^ (|ctl_flush_addr)
-      ^ (|ctl_flush_seq);
 
    always_ff @(posedge clock) begin
       if (reset) begin
@@ -586,16 +596,8 @@ module riscv_exu #(
          rob_alloc <= '0;
          rob_lost <= '0;
          rob_md <= '0;
-         for (int i = 0; i < PHYS_REGS; i++) begin
-            prf[i] <= '0;
-            free[i] <= i >= 32;
-            cused[i] <= i < 32;
-         end
+         for (int i = 0; i < PHYS_REGS; i++) prf[i] <= '0;
          prf_ready <= '1;
-         for (int i = 0; i < 32; i++) begin
-            map[i] <= ptag_t'(i);
-            cmap[i] <= ptag_t'(i);
-         end
          spec_valid <= 1'b0;
          spec_block <= 1'b0;
          lost_block <= 1'b0;
@@ -612,13 +614,16 @@ module riscv_exu #(
          spec_csr_write_addr <= '0;
          spec_csr_write_data <= '0;
          int_pending <= 1'b0;
-         md_valid <= 1'b0;
-         md_tag <= '0;
-         md_pd <= '0;
-         lsu_valid <= 1'b0;
-         lsu_tag <= '0;
-         lsu_pd <= '0;
-         iq_valid <= '0;
+         md_valid <= '0;
+         lsu_valid <= '0;
+         for (int u = 0; u < MD_UNITS; u++) begin
+            md_tag[u] <= '0;
+            md_pd[u] <= '0;
+         end
+         for (int u = 0; u < LSU_UNITS; u++) begin
+            lsu_tag[u] <= '0;
+            lsu_pd[u] <= '0;
+         end
          handler_pending <= 1'b0;
          next_pc <= riscv_pkg::RESET_PC;
          next_seq <= '0;
@@ -626,65 +631,46 @@ module riscv_exu #(
          issue_seq <= '0;
       end else begin
          // Mul/div completion; a unit that goes idle without a result is lost.
-         if (md_valid && md_done) begin
-            rob_done[md_tag] <= 1'b1;
-            if (md_pd != 0) begin
-               prf[md_pd] <= md_result;
-               prf_ready[md_pd] <= 1'b1;
+         for (int u = 0; u < MD_UNITS; u++) begin
+            if (md_valid[u] && md_done[u]) begin
+               md_valid[u] <= 1'b0;
+            end else if (md_valid[u] && !md_busy[u]) begin
+               rob_done[md_tag[u]] <= 1'b1;
+               rob_lost[md_tag[u]] <= 1'b1;
+               rob_rvfi[md_tag[u]].trap <= 1'b1;
+               rob_rvfi[md_tag[u]].rd_addr <= '0;
+               rob_rvfi[md_tag[u]].rd_wdata <= '0;
+               rob_rvfi[md_tag[u]].pc_wdata <=
+                  riscv_pkg::trap_vector(csr, priv, riscv_pkg::CAUSE_HARDWARE_ERROR);
+               lost_block <= 1'b1;
+               md_valid[u] <= 1'b0;
             end
-            rob_rvfi[md_tag].rd_wdata <= rob_rd[md_tag] != 0 ? md_result : 32'b0;
-            md_valid <= 1'b0;
-         end else if (md_valid && !md_busy) begin
-            rob_done[md_tag] <= 1'b1;
-            rob_lost[md_tag] <= 1'b1;
-            rob_rvfi[md_tag].trap <= 1'b1;
-            rob_rvfi[md_tag].rd_addr <= '0;
-            rob_rvfi[md_tag].rd_wdata <= '0;
-            rob_rvfi[md_tag].pc_wdata <=
-               riscv_pkg::trap_vector(csr, priv, riscv_pkg::CAUSE_HARDWARE_ERROR);
-            lost_block <= 1'b1;
-            md_valid <= 1'b0;
          end
          // LSU completion. The LSU reports traps without a redirect, so a data trap
          // builds the flush to the trap vector here.
-         if (lsu_valid && lsu_done && lsu_rvfi_valid) begin
-            rob_done[lsu_tag] <= 1'b1;
-            if (lsu_pd != 0) begin
-               prf[lsu_pd] <= lsu_data;
-               prf_ready[lsu_pd] <= 1'b1;
+         for (int u = 0; u < LSU_UNITS; u++) begin
+            if (lsu_valid[u] && lsu_done[u] && lsu_rvfi_valid[u]) begin
+               if (lsu_trap[u].valid) spec_block <= 1'b1;
+               spec_trap <= lsu_trap[u];
+               spec_ras <= lsu_ras[u];
+               spec_flush <= lsu_trap[u].valid;
+               spec_flush_addr <= riscv_pkg::trap_vector(csr, priv, lsu_trap[u].cause);
+               spec_flush_seq <= lsu_rvfi[u].order + 1'b1;
+               lsu_valid[u] <= 1'b0;
+            end else if (lsu_valid[u] && !lsu_busy[u] && !lsu_done[u]) begin
+               rob_done[lsu_tag[u]] <= 1'b1;
+               rob_lost[lsu_tag[u]] <= 1'b1;
+               rob_rvfi[lsu_tag[u]].trap <= 1'b1;
+               rob_rvfi[lsu_tag[u]].rd_addr <= '0;
+               rob_rvfi[lsu_tag[u]].pc_wdata <=
+                  riscv_pkg::trap_vector(csr, priv, riscv_pkg::CAUSE_HARDWARE_ERROR);
+               lost_block <= 1'b1;
+               lsu_valid[u] <= 1'b0;
             end
-            rob_rvfi[lsu_tag] <= lsu_rvfi;
-            if (lsu_trap.valid) begin
-               rob_rvfi[lsu_tag].pc_wdata <= riscv_pkg::trap_vector(csr, priv, lsu_trap.cause);
-               spec_block <= 1'b1;
-            end
-            spec_trap <= lsu_trap;
-            spec_ras <= lsu_ras;
-            spec_flush <= lsu_trap.valid;
-            spec_flush_addr <= riscv_pkg::trap_vector(csr, priv, lsu_trap.cause);
-            spec_flush_seq <= lsu_rvfi.order + 1'b1;
-            lsu_valid <= 1'b0;
-         end else if (lsu_valid && !lsu_busy && !lsu_done) begin
-            rob_done[lsu_tag] <= 1'b1;
-            rob_lost[lsu_tag] <= 1'b1;
-            rob_rvfi[lsu_tag].trap <= 1'b1;
-            rob_rvfi[lsu_tag].rd_addr <= '0;
-            rob_rvfi[lsu_tag].pc_wdata <=
-               riscv_pkg::trap_vector(csr, priv, riscv_pkg::CAUSE_HARDWARE_ERROR);
-            lost_block <= 1'b1;
-            lsu_valid <= 1'b0;
          end
 
-         // Retirement frees the head and commits its renaming, releasing the physical
-         // register it replaced (never the one dispatch allocates below).
          if (retire_valid) begin
             head <= head + 1'b1;
-            if (commit) begin
-               cmap[rob_rd[head]] <= rob_pd[head];
-               cused[rob_pd[head]] <= 1'b1;
-               cused[rob_old_pd[head]] <= 1'b0;
-               free[rob_old_pd[head]] <= 1'b1;
-            end
             if (head_special) begin
                spec_valid <= 1'b0;
                spec_block <= 1'b0;
@@ -694,73 +680,40 @@ module riscv_exu #(
             next_seq <= ret_rvfi.order + 1'b1;
          end
 
-         // The issued queue entry leaves; younger entries move down one slot. A
-         // dispatch below inserts behind them.
-         if (iq_issue) begin
-            for (int i = 0; i < IQ_DEPTH; i++) begin
-               if (i >= iq_sel) begin
-                  if (i + 1 < IQ_DEPTH) begin
-                     iq_valid[i] <= iq_valid[i+1];
-                     iq_idu[i] <= iq_idu[i+1];
-                     iq_tag[i] <= iq_tag[i+1];
-                     iq_pd[i] <= iq_pd[i+1];
-                     iq_ps1[i] <= iq_ps1[i+1];
-                     iq_ps2[i] <= iq_ps2[i+1];
-                  end else begin
-                     iq_valid[i] <= 1'b0;
-                  end
-               end
-            end
-         end
-
          if (dispatch) begin
             tail <= tail + 1'b1;
             issue_pc <= idu.addr_next;
             issue_seq <= idu.seq + 1'b1;
-            rob_done[tail] <= ctl_vld;
+            rob_done[tail] <= 1'b0;
             rob_lost[tail] <= 1'b0;
-            rob_md[tail] <= md_vld;
+            rob_md[tail] <= md_supported;
             rob_rd[tail] <= idu.rd;
             rob_alloc[tail] <= idu.rd != 0;
-            rob_pd[tail] <= dispatch_pd;
-            rob_old_pd[tail] <= map[idu.rd];
-            rob_rvfi[tail] <= issue_rvfi;
-            if (idu.rd != 0) begin
-               map[idu.rd] <= alloc_tag;
-               free[alloc_tag] <= 1'b0;
-               prf_ready[alloc_tag] <= ctl_vld;
-               prf[alloc_tag] <= ctl_data;
-            end
-            if (iq_insert) begin
-               iq_valid[iq_slot[IQ_BITS-1:0]] <= 1'b1;
-               iq_idu[iq_slot[IQ_BITS-1:0]] <= idu;
-               iq_tag[iq_slot[IQ_BITS-1:0]] <= tail;
-               iq_pd[iq_slot[IQ_BITS-1:0]] <= dispatch_pd;
-               iq_ps1[iq_slot[IQ_BITS-1:0]] <= rs1_ptag;
-               iq_ps2[iq_slot[IQ_BITS-1:0]] <= rs2_ptag;
-            end
-            if (ctl_vld) begin
-               rob_rvfi[tail] <= ctl_rvfi;
-               if (ctl_special) begin
-                  spec_valid <= 1'b1;
-                  spec_block <= 1'b1;
-                  spec_tag <= tail;
-                  spec_trap <= ctl_trap;
-                  spec_ras <= ctl_ras;
-                  spec_flush <= ctl_flush;
-                  spec_flush_addr <= ctl_flush_addr;
-                  spec_flush_seq <= ctl_flush_seq;
-                  spec_mret <= ctl_mret;
-                  spec_sret <= ctl_sret;
-                  spec_sfence <= ctl_sfence;
-                  spec_csr_write_en <= ctl_csr_write_en;
-                  spec_csr_write_addr <= ctl_csr_write_addr;
-                  spec_csr_write_data <= ctl_csr_write_data;
-               end
-            end
-            if (lsu_vld) begin
+            rob_pd[tail] <= renamed.pd;
+            rob_old_pd[tail] <= old_pd;
+            if (renamed.pd != 0) prf_ready[renamed.pd] <= 1'b0;
+         end
+
+         if (ctl_vld && ctl_special) begin
+            spec_valid <= 1'b1;
+            spec_block <= 1'b1;
+            spec_tag <= ordered_exec.uop.tag;
+            spec_trap <= ctl_trap;
+            spec_ras <= ctl_ras;
+            spec_flush <= ctl_flush;
+            spec_flush_addr <= ctl_flush_addr;
+            spec_flush_seq <= ctl_flush_seq;
+            spec_mret <= ctl_mret;
+            spec_sret <= ctl_sret;
+            spec_sfence <= ctl_sfence;
+            spec_csr_write_en <= ctl_csr_write_en;
+            spec_csr_write_addr <= ctl_csr_write_addr;
+            spec_csr_write_data <= ctl_csr_write_data;
+         end
+         for (int u = 0; u < LSU_UNITS; u++) begin
+            if (lsu_vld[u]) begin
                spec_valid <= 1'b1;
-               spec_tag <= tail;
+               spec_tag <= ordered_exec.uop.tag;
                spec_trap <= '0;
                spec_ras <= '0;
                spec_flush <= 1'b0;
@@ -768,48 +721,47 @@ module riscv_exu #(
                spec_sret <= 1'b0;
                spec_sfence <= 1'b0;
                spec_csr_write_en <= 1'b0;
-               lsu_valid <= 1'b1;
-               lsu_tag <= tail;
-               lsu_pd <= dispatch_pd;
-            end
-            if (md_vld) begin
-               md_valid <= 1'b1;
-               md_tag <= tail;
-               md_pd <= dispatch_pd;
+               lsu_valid[u] <= 1'b1;
+               lsu_tag[u] <= ordered_exec.uop.tag;
+               lsu_pd[u] <= ordered_exec.uop.pd;
+               rob_rvfi[ordered_exec.uop.tag] <= issue_rvfi;
             end
          end
-         // ALU result, from the queue or a direct dispatch (which it overrides above).
-         if (alu_vld) begin
-            rob_done[alu_tag] <= 1'b1;
-            rob_rvfi[alu_tag] <= alu_rvfi;
-            if (alu_pd != 0) begin
-               prf[alu_pd] <= alu_data;
-               prf_ready[alu_pd] <= 1'b1;
+         for (int u = 0; u < MD_UNITS; u++) begin
+            if (md_vld[u]) begin
+               md_valid[u] <= 1'b1;
+               md_tag[u] <= ordered_exec.uop.tag;
+               md_pd[u] <= ordered_exec.uop.pd;
+               rob_rvfi[ordered_exec.uop.tag] <= issue_rvfi;
+            end
+         end
+         // Live completions own distinct ROB slots and physical destinations.
+         for (int port = 0; port < WB_PORTS; port++) begin
+            if (wb[port].valid && !flush) begin
+               rob_done[wb[port].tag] <= 1'b1;
+               if (wb[port].data_only) begin
+                  rob_rvfi[wb[port].tag].rd_wdata <= wb[port].rvfi.rd_wdata;
+               end else begin
+                  rob_rvfi[wb[port].tag] <= wb[port].rvfi;
+               end
+               if (wb[port].pd != 0) begin
+                  prf[wb[port].pd] <= wb[port].data;
+                  prf_ready[wb[port].pd] <= 1'b1;
+               end
             end
          end
          count <= count + (dispatch ? 1'b1 : 1'b0) - (retire_valid ? 1'b1 : 1'b0);
 
-         // A retiring trap or redirect discards every younger entry and their
-         // renamings: the speculative map and free list return to the committed state
-         // (including this retirement's commit). Dispatch is blocked whenever one is
-         // pending, so nothing dispatches this cycle.
+         // The stages discard younger work on the same edge as the ROB.
          if (retire_valid && ret_flush) begin
             head <= '0;
             tail <= '0;
             count <= '0;
-            for (int i = 0; i < 32; i++) map[i] <= cmap[i];
-            free <= ~cused;
-            if (commit) begin
-               map[rob_rd[head]] <= rob_pd[head];
-               free[rob_pd[head]] <= 1'b0;
-               free[rob_old_pd[head]] <= 1'b1;
-            end
             spec_valid <= 1'b0;
             spec_block <= 1'b0;
             lost_block <= 1'b0;
-            md_valid <= 1'b0;
-            lsu_valid <= 1'b0;
-            iq_valid <= '0;
+            md_valid <= '0;
+            lsu_valid <= '0;
             issue_pc <= ret_flush_addr;
             issue_seq <= ret_flush_seq;
          end

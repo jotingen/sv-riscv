@@ -2,12 +2,14 @@
 // divide waits in the issue queue while a younger independent one executes, a slow
 // load fills the ROB with younger completed ALU ops (backpressure, wraparound, and 16
 // in-flight renamings of x4), retirement stays in program order, and a faulting load
-// squashes the younger divide behind it, whose late result must not reach the physical
-// registers the trap handler reallocates. The free list is checked every cycle.
+// squashes the younger divide and its queued dependent ALU op. The late divide result
+// must not reach the physical registers the trap handler reallocates.
 `timescale 1ns / 1ps
 module riscv_rob_tb;
    localparam int ADDS = 24;
    localparam logic [31:0] ADDS_END = 'h218 + 4 * ADDS;
+   localparam logic [31:0] SQUASHED_DIV = ADDS_END + 8;
+   localparam logic [31:0] SQUASHED_ADD = ADDS_END + 12;
    logic clock = 0;
    logic reset = 1;
    wishbone_pkg::bus_req_t bus_inst_req, bus_data_req;
@@ -29,6 +31,8 @@ module riscv_rob_tb;
    logic squashed_seen = 0;
    logic late_md_seen = 0;
    logic x9_executed = 0;
+   logic add_queued = 0;
+   logic flushed = 0;
    integer in_flight;
 
    riscv_top dut (.*);
@@ -58,7 +62,8 @@ module riscv_rob_tb;
          32'h214: instruction = 32'h00002303;   // lw x6,0(x0) (slow)
          ADDS_END: instruction = 32'h004302b3;  // add x5,x6,x4
          ADDS_END + 4: instruction = 32'h00402303;  // lw x6,4(x0) (bus error)
-         ADDS_END + 8: instruction = 32'h0220c3b3;  // div x7,x1,x2 (squashed)
+         SQUASHED_DIV: instruction = 32'h0220c3b3;  // div x7,x1,x2 (squashed)
+         SQUASHED_ADD: instruction = 32'h00138793;  // addi x15,x7,1 (squashed)
          default: instruction = 32'h00000013;
       endcase
    endfunction
@@ -79,22 +84,32 @@ module riscv_rob_tb;
          end
          if (dut.riscv_exu.count > max_count) max_count <= dut.riscv_exu.count;
          if (dut.riscv_exu.md_done && !dut.riscv_exu.md_valid) late_md_seen <= 1;
-         if (dut.riscv_exu.alu_vld && dut.riscv_exu.alu_idu.addr == 'h210) x9_executed <= 1;
-         if (dut.riscv_exu.alu_vld && dut.riscv_exu.alu_idu.addr == 'h20c && !x9_executed)
+         if (dut.riscv_exu.wb[dut.riscv_exu.WB_ALU].valid && dut.riscv_exu.wb[dut.riscv_exu.WB_ALU].rvfi.pc_rdata == 'h210) x9_executed <= 1;
+         if (dut.riscv_exu.wb[dut.riscv_exu.WB_ALU].valid && dut.riscv_exu.wb[dut.riscv_exu.WB_ALU].rvfi.pc_rdata == 'h20c && !x9_executed)
             $fatal(1, "the independent ALU op did not execute ahead of the dependent one");
+         if (dut.riscv_exu.wb[dut.riscv_exu.WB_ALU].valid && dut.riscv_exu.wb[dut.riscv_exu.WB_ALU].rvfi.pc_rdata == SQUASHED_ADD)
+            $fatal(1, "squashed ALU op executed");
+         if (dut.riscv_exu.dispatch && dut.riscv_exu.renamed.idu.addr == SQUASHED_ADD)
+            add_queued <= 1;
+         if (flushed && (dut.riscv_exu.issue_stage.iq_valid != 0 || dut.riscv_exu.ordered_pending
+                         || dut.riscv_exu.read_valid != 0 || dut.riscv_exu.exec_valid != 0))
+            $fatal(1, "execution pipeline did not clear after flush");
+         flushed <= dut.riscv_exu.flush;
          // Every physical register is x0, committed, renamed by a ROB entry, or free.
          in_flight = 0;
          for (int k = 0; k < dut.riscv_exu.count; k++)
             in_flight += 32'(dut.riscv_exu.rob_alloc[4'(dut.riscv_exu.head + k)]);
-         if ($countones(dut.riscv_exu.free) != dut.riscv_exu.PHYS_REGS - 32 - in_flight)
-            $fatal(1, "free list leak: %0d free, %0d renamed", $countones(dut.riscv_exu.free), in_flight);
-         if (dut.riscv_exu.prf[0] != 0 || dut.riscv_exu.free[0]) $fatal(1, "x0 physical register");
+         if ($countones(dut.riscv_exu.rename_stage.free) != dut.riscv_exu.PHYS_REGS - 32 - in_flight)
+            $fatal(1, "free list leak: %0d free, %0d renamed",
+                   $countones(dut.riscv_exu.rename_stage.free), in_flight);
+         if (dut.riscv_exu.prf[0] != 0 || dut.riscv_exu.rename_stage.free[0])
+            $fatal(1, "x0 physical register");
          if (bus_data_req.Cyc && bus_data_req.Stb && data_delay == 0) begin
             data_requests <= data_requests + 1;
             data_delay <= 1;
          end
-         // The first load answers after 100 cycles; the second faults after 8.
-         if (data_delay > 0 && data_delay < (data_requests == 1 ? 100 : 8)) begin
+         // Leave time to launch the younger divide and queue its dependent ALU op.
+         if (data_delay > 0 && data_delay < (data_requests == 1 ? 100 : 10)) begin
             data_delay <= data_delay + 1;
             if (data_requests == 2 && dut.riscv_exu.count > 1) squashed_seen <= 1;
          end else if (data_delay != 0) begin
@@ -127,15 +142,18 @@ module riscv_rob_tb;
                if (rvfi[0].pc_rdata != ADDS_END + 4 || !rvfi[0].trap || rvfi[0].rd_addr != 0)
                   $fatal(1, "load access fault");
                if (!squashed_seen) $fatal(1, "nothing dispatched behind the faulting load");
+               if (!add_queued || !dut.riscv_exu.md_valid)
+                  $fatal(1, "expected a queued ALU op and an outstanding divide at the flush");
             end else if (retired > 7 + ADDS) begin
-               if (rvfi[0].pc_rdata == ADDS_END + 8) $fatal(1, "squashed divide retired");
+               if (rvfi[0].pc_rdata == SQUASHED_DIV || rvfi[0].pc_rdata == SQUASHED_ADD)
+                  $fatal(1, "squashed instruction retired");
                if (retired == 8 + ADDS && (rvfi[0].pc_rdata != 0 || rvfi[0].rd_addr != 8))
                   $fatal(1, "trap handler");
                if (rvfi[0].pc_rdata == 'h48) begin
                   if (rvfi[0].rd_addr != 13 || rvfi[0].rd_wdata != 10)
                      $fatal(1, "registers renamed after the flush were corrupted");
                   if (!late_md_seen) $fatal(1, "the squashed divide did not finish after the flush");
-                  if (dut.riscv_exu.prf[dut.riscv_exu.cmap[7]] != 0)
+                  if (dut.riscv_exu.prf[dut.riscv_exu.rename_stage.cmap[7]] != 0)
                      $fatal(1, "squashed write reached x7");
                   events.check("riscv_rob_tb");
                   $display("riscv_rob_tb passed");

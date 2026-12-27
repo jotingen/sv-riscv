@@ -491,13 +491,13 @@ module riscv_imc_tb;
       fork
          run_insn(i(2, 5, 10, 1, 3), 0, 0, 0, riscv_pkg::CAUSE_HARDWARE_ERROR, 'h124);
          begin
-            wait (execute.riscv_exu_lsu.state == 2 && execute.riscv_exu_lsu.mmu_port.bus_driver.state == 1);
+            wait (execute.exec_stage.g_lsu[0].lsu.state == 2 && execute.exec_stage.g_lsu[0].lsu.mmu_port.bus_driver.state == 1);
             #1;
             /* verilator lint_off ENUMVALUE */
-            force execute.riscv_exu_lsu.mmu_port.bus_driver.state = 2'd0;
+            force execute.exec_stage.g_lsu[0].lsu.mmu_port.bus_driver.state = 2'd0;
             /* verilator lint_on ENUMVALUE */
             step();
-            release execute.riscv_exu_lsu.mmu_port.bus_driver.state;
+            release execute.exec_stage.g_lsu[0].lsu.mmu_port.bus_driver.state;
          end
       join
       response_error = 0;
@@ -512,13 +512,13 @@ module riscv_imc_tb;
       fork
          run_insn(rr(1, 4, 5, 10, 11), 0, 0, 0, riscv_pkg::CAUSE_HARDWARE_ERROR, 0);
          begin
-            wait (execute.muldiv.state == 2);
+            wait (execute.exec_stage.g_md[0].muldiv.state == 2);
             #1;
             /* verilator lint_off ENUMVALUE */
-            force execute.muldiv.state = 2'd0;
+            force execute.exec_stage.g_md[0].muldiv.state = 2'd0;
             /* verilator lint_on ENUMVALUE */
             step();
-            release execute.muldiv.state;
+            release execute.exec_stage.g_md[0].muldiv.state;
          end
       join
       run_insn(rr(1, 0, 5, 10, 11), 5, -37248, pc+4);        // MUL 0x123 * -128
@@ -667,7 +667,7 @@ module riscv_imc_tb;
       run_insn(i(0, 7, 0, 7), 7, 7, pc+4);
       fork
          begin
-            wait (execute.muldiv.state == 2);
+            wait (execute.exec_stage.g_md[0].muldiv.state == 2);
             irq_software <= 1;
          end
          begin
