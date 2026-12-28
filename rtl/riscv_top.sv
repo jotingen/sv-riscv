@@ -59,9 +59,12 @@ module riscv_top #(
    riscv_pkg::br_update_t br_update;
    riscv_pkg::ras_error_t ifu_ras, exu_ras, ptw_ras;
 
+   // Error aggregation
    // One RERI event per cycle; the most severe wins and a dropped one sets lost.
    assign ras_error = riscv_pkg::ras_merge(riscv_pkg::ras_merge(exu_ras, ifu_ras), ptw_ras);
    assign bus_data_fault = lsu_bus_fault || ptw_bus_fault;
+
+   // Address translation and frontend invalidation
    assign br_invalidate =
         tlb_flush
       | (  retire
@@ -72,19 +75,22 @@ module riscv_top #(
    // Translation contexts. Fetch translates in S and U; data accesses use MPP as
    // their privilege when mstatus.MPRV is set in M-mode. Any satp write flushes the
    // TLBs, as does SFENCE.VMA (always a full flush: ASIDs are not implemented).
-   always_comb begin
-      data_priv = csr.mstatus.MPRV && priv == riscv_pkg::PRIV_M ? csr.mstatus.MPP : priv;
-      ifu_mmu.translate = csr.satp.MODE && priv != riscv_pkg::PRIV_M;
-      ifu_mmu.user = priv == riscv_pkg::PRIV_U;
-      ifu_mmu.sum = csr.mstatus.SUM;
-      ifu_mmu.mxr = csr.mstatus.MXR;
-      ifu_mmu.root_ppn = csr.satp.PPN;
-      lsu_mmu = ifu_mmu;
-      lsu_mmu.translate = csr.satp.MODE && data_priv != riscv_pkg::PRIV_M;
-      lsu_mmu.user = data_priv == riscv_pkg::PRIV_U;
-      tlb_flush = sfence || (csr_write_en && csr_write_addr == riscv_csr_pkg::CSR_ADDR_SATP);
-   end
+   assign data_priv = csr.mstatus.MPRV && priv == riscv_pkg::PRIV_M ? csr.mstatus.MPP : priv;
+   assign ifu_mmu.translate = csr.satp.MODE && priv != riscv_pkg::PRIV_M;
+   assign ifu_mmu.user = priv == riscv_pkg::PRIV_U;
+   assign ifu_mmu.sum = csr.mstatus.SUM;
+   assign ifu_mmu.mxr = csr.mstatus.MXR;
+   assign ifu_mmu.root_ppn = csr.satp.PPN;
+   assign lsu_mmu.translate = csr.satp.MODE && data_priv != riscv_pkg::PRIV_M;
+   assign lsu_mmu.user = data_priv == riscv_pkg::PRIV_U;
+   assign lsu_mmu.sum = ifu_mmu.sum;
+   assign lsu_mmu.mxr = ifu_mmu.mxr;
+   assign lsu_mmu.root_ppn = ifu_mmu.root_ppn;
+   assign tlb_flush = sfence || (csr_write_en && csr_write_addr == riscv_csr_pkg::CSR_ADDR_SATP);
 
+   // ---------------------------
+   // Privilege and pipeline units
+   // ---------------------------
    riscv_csr riscv_csr (
       .clock(clock),
       .reset(reset),
@@ -177,6 +183,7 @@ module riscv_top #(
       .rvfi_valid(rvfi_valid),
       .rvfi(rvfi)
    );
+   // Shared data bus and page-table walker
    riscv_ptw #(
       .BUS_TIMEOUT(BUS_TIMEOUT)
    ) riscv_ptw (

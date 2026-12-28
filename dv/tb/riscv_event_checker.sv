@@ -38,6 +38,7 @@ module riscv_event_checker #(
    bit hung = 0;
    bit checked = 0;
 
+   // Expected event setup
    function automatic void expect_trap(input logic [31:0] cause, input logic [31:0] pc,
                                        input logic [31:0] value = 0);
       expected_traps.push_back('{cause, pc, value});
@@ -61,6 +62,7 @@ module riscv_event_checker #(
       return $sformatf("%s %0d pc=%h tval=%h", kind, cause[30:0], pc, value);
    endfunction
 
+   // Trap and RAS scoreboard
    always @(posedge clock) begin
       if (reset) begin
          idle <= 0;
@@ -104,6 +106,7 @@ module riscv_event_checker #(
       end
    end
 
+   // Diagnostics and end-of-test checks
    function automatic void report();
       $display("Event summary: %0d retirements, %0d traps (%0d interrupts), %0d RERI events%s",
                retirements, traps, interrupts, ras_events, hung ? ", HUNG" : "");

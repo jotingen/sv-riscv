@@ -40,6 +40,7 @@ module riscv_exu_lsu_tb;
    // The effective address is rs1 (addr + 4) plus immed (-4). Non-misaligned accesses are
    // stalled for three cycles, then answered with 0x80ff7f01 so each byte lane exercises a
    // different sign/zero extension; result is the expected rd value.
+   // Load and store transactions
    task automatic access(
       input integer kind,
       input logic [31:0] addr,
@@ -85,8 +86,8 @@ module riscv_exu_lsu_tb;
       rs2_data = 0;
       if (!misaligned) begin
          step();
-         if (!bus_req.Cyc || !bus_req.Stb || bus_req.We != store ||
-             bus_req.Adr != (addr & ~32'd3) || bus_req.Sel != sel)
+         if (!bus_req.Cyc || !bus_req.Stb || bus_req.We != store
+            || bus_req.Adr != (addr & ~32'd3) || bus_req.Sel != sel)
             $fatal(1, "request kind=%0d addr=%h req=%h", kind, addr, bus_req);
          if (store && bus_req.Data != (32'ha5bcdeef << (8 * addr[1:0])))
             $fatal(1, "incorrect shifted store data");
@@ -111,28 +112,28 @@ module riscv_exu_lsu_tb;
          if (misaligned && bus_req.Cyc) $fatal(1, "misaligned request reached bus");
          step();
       end
-      if (!rvfi_valid || rvfi.order != sequence_number ||
-          rvfi.rs1_rdata != addr + 4 || rvfi.pc_rdata != 'h200)
+      if (!rvfi_valid || rvfi.order != sequence_number
+         || rvfi.rs1_rdata != addr + 4 || rvfi.pc_rdata != 'h200)
          $fatal(1, "retirement metadata");
       if (misaligned || error != 0) begin
-         if (!trap.valid || trap.cause != expected_cause || trap.value != addr ||
-             trap.pc != 'h200 || !rvfi.trap || register_write_en ||
-             rvfi.mem_rmask != 0 || rvfi.mem_wmask != 0)
+         if (!trap.valid || trap.cause != expected_cause || trap.value != addr
+            || trap.pc != 'h200 || !rvfi.trap || register_write_en
+            || rvfi.mem_rmask != 0 || rvfi.mem_wmask != 0)
             $fatal(1, "incorrect access trap kind=%0d cause=%0d", kind, trap.cause);
       end else begin
-         if (trap.valid || rvfi.trap || rvfi.mem_addr != (addr & ~32'd3) ||
-             rvfi.mem_rmask != (store ? 0 : sel) ||
-             rvfi.mem_wmask != (store ? sel : 0))
+         if (trap.valid || rvfi.trap || rvfi.mem_addr != (addr & ~32'd3)
+            || rvfi.mem_rmask != (store ? 0 : sel)
+            || rvfi.mem_wmask != (store ? sel : 0))
             $fatal(1, "incorrect memory retirement");
          if (store) begin
-            if (register_write_en || rvfi.rd_addr != 0 ||
-                rvfi.mem_wdata != (32'ha5bcdeef << (8 * addr[1:0])))
+            if (register_write_en || rvfi.rd_addr != 0
+               || rvfi.mem_wdata != (32'ha5bcdeef << (8 * addr[1:0])))
                $fatal(1, "store writeback");
          end else if (zero_rd) begin
             if (register_write_en || rvfi.rd_addr != 0 || rvfi.rd_wdata != 0)
                $fatal(1, "load into x0");
-         end else if (!register_write_en || register_write != 3 ||
-                      register_write_data != result || rvfi.rd_wdata != result)
+         end else if (!register_write_en || register_write != 3
+                     || register_write_data != result || rvfi.rd_wdata != result)
             $fatal(1, "load kind=%0d addr=%h got=%h expected=%h",
                    kind, addr, register_write_data, result);
       end
@@ -164,6 +165,7 @@ module riscv_exu_lsu_tb;
    // op: 0 LR, 1 SC, 2 SWAP, 3 ADD, 4 XOR, 5 AND, 6 OR, 7 MIN, 8 MAX, 9 MINU, 10 MAXU.
    // expected_beats counts bus strobes: LR 1, successful SC 1, failed SC 0, AMO 2 (read
    // then write). expected_cause >= 0 expects a trap with mtval = addr.
+   // Atomic transactions and reservation checks
    task automatic atomic(
       input integer op,
       input logic [31:0] addr,
@@ -207,7 +209,7 @@ module riscv_exu_lsu_tb;
             $fatal(1, "atomic op=%0d trap cause=%0d", op, trap.cause);
       end else begin
          if (trap.valid || !register_write_en || register_write != 3
-             || register_write_data != expected_rd || rvfi.rd_wdata != expected_rd)
+            || register_write_data != expected_rd || rvfi.rd_wdata != expected_rd)
             $fatal(1, "atomic op=%0d rd=%h expected=%h", op, register_write_data, expected_rd);
          if (op >= 2 && (rvfi.mem_rmask != 15 || rvfi.mem_wmask != 15))
             $fatal(1, "AMO rvfi masks");
@@ -263,6 +265,7 @@ module riscv_exu_lsu_tb;
       bus_rsp = '0;
    endtask
 
+   // Directed access sequence
    initial begin
       bus_rsp = '0;
       idu = '0;

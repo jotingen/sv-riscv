@@ -61,6 +61,9 @@ module riscv_tests_tb
       .clock(clock), .reset(reset), .trap(dut.trap), .ras_error(ras_error),
       .retire_valid(rvfi_valid[0]), .retire_pc(rvfi[0].pc_rdata)
    );
+   // ------------------------
+   // Test memory and host I/O
+   // ------------------------
    assign bus_req[0] = bus_data_req;
    assign bus_req[1] = bus_inst_req;
    assign bus_data_rsp = bus_rsp[0];
@@ -119,8 +122,8 @@ module riscv_tests_tb
                   end
                   if (port == 0 && bus_req[port].We && base == tohost && bus_req[port].Data != 0)
                      finish_test(bus_req[port].Data);
-                  if (console_enabled && port == 0 && bus_req[port].We &&
-                      base == console && bus_req[port].Sel[0])
+                  if (console_enabled && port == 0 && bus_req[port].We
+                     && base == console && bus_req[port].Sel[0])
                      $write("%c", bus_req[port].Data[7:0]);
                end
             end
@@ -155,12 +158,14 @@ module riscv_tests_tb
    longint unsigned iq_backlog = 0;
    logic refilling = 0;
 
+   // Performance counters and report
    function automatic logic prof_available(input int src);
       logic available;
       available = dut.riscv_exu.prf_ready[src];
       for (int u = 0; u < dut.riscv_exu.ALU_UNITS; u++)
-         available |= dut.riscv_exu.issue_stage.early_valid[u]
-                   && int'(dut.riscv_exu.issue_stage.early_pd[u]) == src;
+         available |=
+              dut.riscv_exu.issue_stage.early_valid[u]
+            && int'(dut.riscv_exu.issue_stage.early_pd[u]) == src;
       return available;
    endfunction
 
@@ -186,9 +191,9 @@ module riscv_tests_tb
          else prof[S_OTHER]++;
 
          if (dut.riscv_exu.ordered_pending
-             && !dut.riscv_exu.issue_stage.select_valid[dut.riscv_exu.ORDERED_LANE]) begin
+            &&!dut.riscv_exu.issue_stage.select_valid[dut.riscv_exu.ORDERED_LANE]) begin
             if (dut.riscv_exu.read_valid[dut.riscv_exu.ORDERED_LANE]
-                || dut.riscv_exu.exec_valid[dut.riscv_exu.ORDERED_LANE]) begin
+               || dut.riscv_exu.exec_valid[dut.riscv_exu.ORDERED_LANE]) begin
                if (dut.riscv_exu.ordered.unit_sel != 2) prof[O_LANE]++;
                else if (!dut.riscv_exu.mem_ready) prof[O_MEM_QUEUE]++;
                else prof[O_OPERANDS]++;
@@ -197,7 +202,7 @@ module riscv_tests_tb
             else if (dut.riscv_exu.ordered.unit_sel == 3 && dut.riscv_exu.md_free == 0)
                prof[O_UNIT_BUSY]++;
             else if (dut.riscv_exu.spec_valid || dut.riscv_exu.spec_block || dut.riscv_exu.mem_fault_valid
-                || (dut.riscv_exu.ordered.unit_sel == 1 && dut.riscv_exu.mem_pending)) prof[O_SPEC]++;
+               || (dut.riscv_exu.ordered.unit_sel == 1 && dut.riscv_exu.mem_pending)) prof[O_SPEC]++;
             else prof[O_OPERANDS]++;
          end
          if (dut.riscv_exu.mem_pending) prof[U_LSU_BUSY]++;
@@ -220,27 +225,28 @@ module riscv_tests_tb
          ready = 0;
          for (int i = 0; i < dut.riscv_exu.IQ_DEPTH; i++)
             if (dut.riscv_exu.issue_stage.iq_valid[i]
-                && prof_available(int'(dut.riscv_exu.issue_stage.iq[i].ps1))
-                && prof_available(int'(dut.riscv_exu.issue_stage.iq[i].ps2))) ready++;
+               && prof_available(int'(dut.riscv_exu.issue_stage.iq[i].ps1))
+               && prof_available(int'(dut.riscv_exu.issue_stage.iq[i].ps2))) ready++;
          ready_hist[ready > 3 ? 3 : ready]++;
          if (ready > dut.riscv_exu.ALU_UNITS) iq_backlog += ready - dut.riscv_exu.ALU_UNITS;
       end
    end
 
    task automatic print_profile();
-      string names[P_COUNT] = '{
-         "dispatch ALU", "dispatch branch/jump", "dispatch system/CSR", "dispatch load/store",
-         "dispatch mul/div", "stall: frontend empty", "stall: interrupt/hw error",
-         "stall: ROB full", "stall: control op in issue/read/execute",
-         "stall: control/LSU effect until retire", "stall: free list", "stall: ALU queue full",
-         "stall: ordered slot occupied", "stall: system op waits for empty ROB", "stall: other",
-         "ordered wait: lane busy", "ordered wait: older memory/control in flight",
-         "ordered wait: unit busy", "ordered wait: memory queue full", "ordered wait: operands",
-         "memory work pending cycles", "mul/div busy cycles", "ALU result cycles",
-         "flushes (redirects/traps at retirement)", "frontend empty: refilling after flush",
-         "frontend empty: steady state", "fetch request cycles (Cyc&Stb)", "fetch beats acknowledged",
-         "branches/jumps resolved", "branch/jump prediction misses"
-      };
+      string names[P_COUNT] =
+         '{
+            "dispatch ALU", "dispatch branch/jump", "dispatch system/CSR", "dispatch load/store",
+            "dispatch mul/div", "stall: frontend empty", "stall: interrupt/hw error",
+            "stall: ROB full", "stall: control op in issue/read/execute",
+            "stall: control/LSU effect until retire", "stall: free list", "stall: ALU queue full",
+            "stall: ordered slot occupied", "stall: system op waits for empty ROB", "stall: other",
+            "ordered wait: lane busy", "ordered wait: older memory/control in flight",
+            "ordered wait: unit busy", "ordered wait: memory queue full", "ordered wait: operands",
+            "memory work pending cycles", "mul/div busy cycles", "ALU result cycles",
+            "flushes (redirects/traps at retirement)", "frontend empty: refilling after flush",
+            "frontend empty: steady state", "fetch request cycles (Cyc&Stb)", "fetch beats acknowledged",
+            "branches/jumps resolved", "branch/jump prediction misses"
+         };
       $display("EXU profile (%0d cycles, ALU_UNITS=%0d MD_UNITS=%0d):", cycles,
                dut.riscv_exu.ALU_UNITS, dut.riscv_exu.MD_UNITS);
       for (int p = 0; p < P_COUNT; p++)
@@ -250,6 +256,7 @@ module riscv_tests_tb
       $display("  ready ALU ops left waiting for an ALU lane (op-cycles): %0d", iq_backlog);
    endtask
 
+   // Test image loading and run control
    initial begin
       events.allow_traps = !$test$plusargs("strict-traps");
       foreach (memory[n]) memory[n] = 0;

@@ -29,11 +29,13 @@ module riscv_sv32_walk (
    logic upper_level;
    logic leaf, invalid;
 
+   // Handshakes and PTE classification
    assign req_ready = state == IDLE && !reset;
    assign pte_req_valid = state == ISSUE && !reset;
    assign leaf = pte[1] || pte[3]; // R or X
    assign invalid = !pte[0] || (!pte[1] && pte[2]); // !V or W without R
 
+   // Walk sequencing and fault priority
    always_ff @(posedge clock) begin
       if (reset) begin
          state <= IDLE;

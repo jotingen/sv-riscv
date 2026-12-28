@@ -98,6 +98,7 @@ module riscv_exu_execute #(
    riscv_pkg::rvfi_t lsu_rvfi;
    riscv_pkg::trap_t lsu_trap;
 
+   // Ordered issue and control result
    assign ordered_go = ordered_valid && !flush;
    assign ctl_wb_valid = ordered_valid && int'(ordered_unit) == CTL_UNIT;
    assign ctl_vld = ctl_wb_valid && !flush;
@@ -110,6 +111,7 @@ module riscv_exu_execute #(
       | ctl_sfence
       | ctl_csr_write_en;
 
+   // Shared RVFI record for launch and memory completion
    function automatic riscv_pkg::rvfi_t launch_record(
       input riscv_pkg::idu_t idu, input logic [31:0] rs1, rs2
    );
@@ -128,36 +130,42 @@ module riscv_exu_execute #(
    endfunction
    assign launch_rvfi = launch_record(ordered_idu, ordered_rs1, ordered_rs2);
 
+   // ------------------------------
+   // Memory queue intake and issue
+   // ------------------------------
+   logic [31:0] byte_addr, word_addr;
+   logic in_ram;
+
    // Reserve queue space for operations already in read and execute.
    assign mem_ready =
-        (  mem_count
+      (  mem_count
          + mem_count_t'(mem_read_inflight)
          + mem_count_t'(ordered_valid && int'(ordered_unit) == LSU_UNIT)
-        ) < mem_count_t'(MEM_DEPTH);
+      ) < mem_count_t'(MEM_DEPTH);
    assign mem_push = ordered_go && int'(ordered_unit) == LSU_UNIT;
    assign mem_pending = mem_count != 0 || serial_active || ram_busy;
 
-   always_comb begin
-      logic [31:0] word_addr;
-      logic in_ram;
-      incoming.tag = ordered_tag;
-      incoming.pd = ordered_pd;
-      incoming.idu = ordered_idu;
-      incoming.rs1 = ordered_rs1;
-      incoming.rs2 = ordered_rs2;
-      incoming.addr = ordered_rs1 + ordered_idu.immed;
-      incoming.sel = riscv_pkg::mem_byte_select(incoming.addr[1:0], ordered_idu.op);
-      word_addr = {incoming.addr[31:2], 2'b00};
-      in_ram =
-           (RAM_BYTES >= 4)
-         & ~lsu_mmu.translate
-         & (word_addr >= RAM_BASE)
-         & (word_addr - RAM_BASE <= RAM_BYTES - 4)
-         & ~riscv_pkg::mem_misaligned(incoming.addr[1:0], ordered_idu.op);
-      incoming.ram_load = in_ram && (ordered_idu.op.LB || ordered_idu.op.LBU
-         || ordered_idu.op.LH || ordered_idu.op.LHU || ordered_idu.op.LW);
-      incoming.ram_store = in_ram && (ordered_idu.op.SB || ordered_idu.op.SH || ordered_idu.op.SW);
-   end
+   assign incoming.tag = ordered_tag;
+   assign incoming.pd = ordered_pd;
+   assign incoming.idu = ordered_idu;
+   assign incoming.rs1 = ordered_rs1;
+   assign incoming.rs2 = ordered_rs2;
+   assign byte_addr = ordered_rs1 + ordered_idu.immed;
+   assign incoming.addr = byte_addr;
+   assign incoming.sel = riscv_pkg::mem_byte_select(byte_addr[1:0], ordered_idu.op);
+   assign word_addr = {byte_addr[31:2], 2'b00};
+   assign in_ram =
+        (RAM_BYTES >= 4)
+      & ~lsu_mmu.translate
+      & (word_addr >= RAM_BASE)
+      & (word_addr - RAM_BASE <= RAM_BYTES - 4)
+      & ~riscv_pkg::mem_misaligned(byte_addr[1:0], ordered_idu.op);
+   assign incoming.ram_load =
+        in_ram
+      && (  ordered_idu.op.LB || ordered_idu.op.LBU
+         || ordered_idu.op.LH || ordered_idu.op.LHU || ordered_idu.op.LW
+         );
+   assign incoming.ram_store = in_ram && (ordered_idu.op.SB || ordered_idu.op.SH || ordered_idu.op.SW);
 
    always_comb begin
       ram_pick = 1'b0;
@@ -167,7 +175,8 @@ module riscv_exu_execute #(
          logic overlap;
          overlap = 1'b0;
          for (int j = 0; j < i; j++) begin
-            overlap |= mem_queue[j].addr[31:2] == mem_queue[i].addr[31:2]
+            overlap |=
+                 mem_queue[j].addr[31:2] == mem_queue[i].addr[31:2]
                && (|(mem_queue[j].sel & mem_queue[i].sel));
          end
          if (i < mem_count) begin
@@ -197,14 +206,31 @@ module riscv_exu_execute #(
       end
    end
 
+   // Memory queue and serial LSU state
+   always_ff @(posedge clock) begin
+      if (reset || flush) mem_count <= '0;
+      else mem_count <= mem_count + mem_count_t'(mem_push) - mem_count_t'(mem_pop);
+      for (int i = 0; i < MEM_DEPTH; i++) mem_queue[i] <= mem_queue_next[i];
+      if (reset) serial_active <= 1'b0;
+      else if (serial_start) begin
+         serial_active <= 1'b1;
+         serial_entry <= mem_queue[0];
+      end else if (mem_valid || mem_lost) serial_active <= 1'b0;
+   end
+
+   // -----------------
+   // Memory completion
+   // -----------------
+   assign mem_lost = serial_active && !lsu_busy && !lsu_done;
+   // The RAM read pipeline and the serial LSU never overlap, so the owner is
+   // selected from registered state rather than the (flush-gated) response.
+   assign mem_tag = ram_busy ? ram_result.tag : serial_entry.tag;
+   assign mem_pd = ram_busy ? ram_result.pd : serial_entry.pd;
    always_comb begin
       mem_valid = serial_active && lsu_done && lsu_rvfi_valid;
-      mem_lost = serial_active && !lsu_busy && !lsu_done;
-      // The RAM read pipeline and the serial LSU never overlap, so the owner is
-      // selected from registered state rather than the (flush-gated) response.
-      mem_tag = ram_busy ? ram_result.tag : serial_entry.tag;
-      mem_pd = ram_busy ? ram_result.pd : serial_entry.pd;
-      mem_rvfi = mem_lost ? launch_record(serial_entry.idu, serial_entry.rs1, serial_entry.rs2)
+      mem_rvfi =
+           mem_lost
+         ? launch_record(serial_entry.idu, serial_entry.rs1, serial_entry.rs2)
          : lsu_rvfi;
       mem_trap = lsu_trap;
       mem_ras = lsu_ras;
@@ -234,6 +260,7 @@ module riscv_exu_execute #(
       end
    end
 
+   // RAM read pipeline
    generate
       if (RAM_BYTES >= 4) begin : g_ram
          riscv_ram_reads #(.TOKEN_BITS($bits(memory_t)), .TIMEOUT(BUS_TIMEOUT)) reads (
@@ -257,6 +284,7 @@ module riscv_exu_execute #(
       end
    endgenerate
 
+   // Arithmetic units
    genvar u;
    generate
       for (u = 0; u < ALU_UNITS; u = u + 1) begin : g_alu
@@ -302,17 +330,7 @@ module riscv_exu_execute #(
       end
    endgenerate
 
-   always_ff @(posedge clock) begin
-      if (reset || flush) mem_count <= '0;
-      else mem_count <= mem_count + mem_count_t'(mem_push) - mem_count_t'(mem_pop);
-      for (int i = 0; i < MEM_DEPTH; i++) mem_queue[i] <= mem_queue_next[i];
-      if (reset) serial_active <= 1'b0;
-      else if (serial_start) begin
-         serial_active <= 1'b1;
-         serial_entry <= mem_queue[0];
-      end else if (mem_valid || mem_lost) serial_active <= 1'b0;
-   end
-
+   // Serial LSU and bus selection
    // Atomics must share the same reservation and translated/MMIO accesses stay
    // on the serial LSU. Only the read pipeline can have concurrent bus requests.
    assign ram_bus_rsp = ram_busy ? bus_rsp : '0;
@@ -331,6 +349,7 @@ module riscv_exu_execute #(
       .trap(lsu_trap), .ras_error(lsu_ras), .bus_ras_error(lsu_serial_bus_ras)
    );
 
+   // Control unit
    riscv_exu_ctl ctl (
       .clock(clock),
       .reset(reset),

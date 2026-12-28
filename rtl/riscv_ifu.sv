@@ -66,6 +66,9 @@ module riscv_ifu #(
    logic [31:0] feed_addr, feed_data, lookup_pc;
    riscv_pkg::bus_error_t feed_error;
 
+   // --------------------
+   // Fetch head and redirects
+   // --------------------
    assign req_vld = !reset && !flush;
    assign compressed = buffer_data[0][1:0] != 2'b11;
    assign insn = compressed ? {16'b0, buffer_data[0]} : {buffer_data[1], buffer_data[0]};
@@ -95,6 +98,7 @@ module riscv_ifu #(
    assign ifu_present = count != 0 && (buffer_fault[0] || compressed || count >= 2);
    assign popped = ifu_present && ifu_ready ? (compressed || buffer_fault[0] ? 1 : 2) : 0;
 
+   // Word and cache-line feed
    assign line_pending = FETCH_LINES && line_valid && !line_word[2];
    assign take_line = FETCH_LINES && rsp_vld && response_line && !rsp_err && !rsp_page_fault;
    assign feed_valid = line_pending || (rsp_vld && !take_line);
@@ -104,10 +108,12 @@ module riscv_ifu #(
    assign feed_fault = !line_pending && (rsp_err || rsp_page_fault);
    assign feed_page_fault = !line_pending && rsp_page_fault;
    assign feed_error = line_pending ? '0 : rsp_error;
+   // Branch predictor
    // Predictor lookup address for the next head, independent of redirects: it is
    // exact whenever the next cycle's head is valid and not being discarded.
    assign lookup_pc =
-        popped < count ? buffer_addr[popped]
+        popped < count
+      ? buffer_addr[popped]
       : {feed_addr[31:2], feed_skip, 1'b0};
 
    generate
@@ -124,6 +130,7 @@ module riscv_ifu #(
       end
    endgenerate
 
+   // Instruction translation and bus access
    riscv_mmu_port #(
       .TIMEOUT(BUS_TIMEOUT),
       .UNIT(riscv_pkg::RAS_UNIT_IFU_BUS),
@@ -158,9 +165,12 @@ module riscv_ifu #(
       .bus_rsp(bus_rsp)
    );
 
+   // ------------------
+   // Delivery to decode
+   // ------------------
+   assign ifu_vld = !flush && !restart && ifu_present;
    always_comb begin
       ifu = '0;
-      ifu_vld = !flush && !restart && ifu_present;
       ifu.addr = buffer_addr[0];
       ifu.data = insn;
       // A faulting first halfword cannot be decoded, so report it alone. The data
@@ -175,6 +185,8 @@ module riscv_ifu #(
       end else if (ifu_present) ifu.br = prediction_held ? held_prediction : prediction;
    end
 
+   // Halfword buffer updates
+   assign ras_error = riscv_pkg::ras_merge(driver_ras, flushed_ras);
    always_comb begin
       buffer_data_next = buffer_data;
       buffer_addr_next = buffer_addr;
@@ -222,16 +234,17 @@ module riscv_ifu #(
       if ((flush || predict_redirect) && !restart) begin
          for (int i = 2; i >= 0; i--) begin
             if (i < count && i >= consumed && buffer_fault[i]) begin
-               flushed_ras_next = riscv_pkg::bus_ras(buffer_error[i], riscv_pkg::RAS_UNIT_IFU_BUS,
-                  1'b0, 1'b0, buffer_addr[i]);
+               flushed_ras_next =
+                  riscv_pkg::bus_ras(buffer_error[i], riscv_pkg::RAS_UNIT_IFU_BUS,
+                     1'b0, 1'b0, buffer_addr[i]);
             end
          end
       end
-      ras_error = riscv_pkg::ras_merge(driver_ras, flushed_ras);
    end
 
    assign rsp_ack = !flush && !fetch_redirect && !line_pending && (take_line || feed_accept);
 
+   // Registered redirects and predictor feedback
    // Retirement training and invalidation reach the predictor one cycle later,
    // off the ROB head timing path; each prediction still carries its own lookup
    // history. Invalidating retirements flush, so the restart cycle that follows
@@ -244,6 +257,7 @@ module riscv_ifu #(
       restart_addr <= flush_addr;
    end
 
+   // Fetch and retained-line state
    always_ff @(posedge clock) begin
       if (reset) begin
          pc <= riscv_pkg::RESET_PC;

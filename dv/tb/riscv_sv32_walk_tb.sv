@@ -15,6 +15,7 @@ module riscv_sv32_walk_tb;
                           U = 8'h10, A = 8'h40, D = 8'h80;
    riscv_sv32_walk dut (.*);
 
+   // Walk stimulus and response helpers
    task automatic start_walk();
       if (!req_ready) $fatal(1, "walker not idle");
       req.valid = 1;
@@ -43,9 +44,9 @@ module riscv_sv32_walk_tb;
    task automatic check_result(input logic page, access, megapage = 0,
                                input logic [31:0] leaf = 0);
       repeat (2) if (!rsp.valid) @(negedge clock);
-      if (!rsp.valid || pte_req_valid ||
-          {rsp.page_fault, rsp.access_fault} !== {page, access} ||
-          (!page && !access && {rsp.megapage, rsp.pte} !== {megapage, leaf}))
+      if (!rsp.valid || pte_req_valid
+         || {rsp.page_fault, rsp.access_fault} !== {page, access}
+         || (!page && !access && {rsp.megapage, rsp.pte} !== {megapage, leaf}))
          $fatal(1, "expected page/access=%b%b leaf=%b %h, got %b%b %b %h (valid=%b)",
                 page, access, megapage, leaf, rsp.page_fault, rsp.access_fault,
                 rsp.megapage, rsp.pte, rsp.valid);
@@ -66,6 +67,7 @@ module riscv_sv32_walk_tb;
                 flags, user, sum, mxr, fetch, store, expected);
    endtask
 
+   // Directed translation and permission cases
    initial begin
       req.va = 32'h4060_3456;
       req.root_ppn = 22'h10001;

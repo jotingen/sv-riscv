@@ -19,6 +19,7 @@ module wishbone_driver_tb;
 
    riscv_wishbone_driver #(.TIMEOUT(16)) dut (.*);
    always #5 clock = ~clock;
+   // RAS event capture
    always @(posedge clock) begin
       if (!reset && ras_error.valid) begin
          ras_count++;
@@ -39,6 +40,7 @@ module wishbone_driver_tb;
       if (condition !== 1'b1) $fatal(1, "%s", message);
    endtask
 
+   // Transaction stimulus helpers
    task automatic step();
       @(posedge clock);
       #1;
@@ -75,11 +77,13 @@ module wishbone_driver_tb;
       #1;
    endtask
 
+   // Watchdog
    initial begin
       #10000;
       $fatal(1, "test timeout");
    end
 
+   // Directed bus and error cases
    initial begin
       reset = 1;
       flush = 0;
@@ -110,7 +114,7 @@ module wishbone_driver_tb;
       step();
       check(
            bus_req.Cyc
-         && !bus_req.Stb
+         &&!bus_req.Stb
          && bus_req.Adr == held_req.Adr
          && bus_req.Data == held_req.Data
          && bus_req.Sel == held_req.Sel

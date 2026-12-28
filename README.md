@@ -356,7 +356,7 @@ The instruction coverage is split across these suites:
 | `riscv_pipeline_tb` | Actual Wishbone fetch, mixed-width calls/returns, in-order retirement, `FENCE` after a delayed store, and fetch from the trap vector. |
 | `riscv_rob_tb` | Reorder buffer, renaming, and the issue pipeline: an ALU op dependent on a divide waiting in the issue queue while a younger independent ALU op executes first, a slow load filling all 16 entries (backpressure, wraparound, and 16 in-flight renamings of one register), in-order retirement, a faulting load squashing a younger divide and its queued dependent ALU op with every issue, read, and execute stage empty after the flush, the late divide result being dropped, x0 writes, and free-list accounting every cycle. |
 | `riscv_memory_queue_tb` | Non-overlapping byte lanes bypass a buffered store, overlapping loads wait, two RAM requests are outstanding, and the oldest fault wins. Checks timeout cancellation and handler recovery. |
-| `riscv_br_tage_tb` | Standalone TAGE checks the long tagged table overriding the short table and indirect target tags and invalidation. |
+| `riscv_br_tage_tb` | Standalone TAGE checks same-edge training visibility, long/short table selection, indirect target tags and invalidation, and direct target line replay. |
 | `riscv_branch_tb` | Full-core mixed word/line replies, same-line replay, a cross-line instruction, warm loop predictions and exit recovery, stale indirect targets, and no wrong-path ALU retirement or store. |
 | `riscv_exu_lsu_tb` | Load/store widths and byte lanes, sign extension, backpressure, data traps and recovery, LR/SC reservations, all AMOs, and atomic misalignment and bus errors. |
 | `riscv_csr_tb` | Generated CSR reset values, access checks, write masks and WARL retention, aliases, `mip`/`mie`, counters and inhibit, the `time` input, and `mstatus` updates on trap entry and `MRET`. |
@@ -399,6 +399,15 @@ VCD (all signals, including internal RTL state) next to its log; open it in
 [GTKWave](https://gtkwave.sourceforge.net/) or
 [Surfer](https://surfer-project.org/). Traced models build into a separate
 `-waves` directory so normal runs stay fast.
+
+For waveform debugging, the handwritten RTL keeps intermediate decisions as
+named signals where useful; for example, `riscv_exu_ctl` exposes `branch_taken`,
+`counter_enabled`, and `csr_legal` before writeback and trap priority logic.
+Shared helpers remain functions where the waveform is clearer at the call site.
+
+In TAGE waveforms, `g_direction[0]` is the fetch lookup and `g_direction[1]`
+is the retirement lookup. Each shows the indices, tags, table hits, provider,
+and alternate selection. `lookup` holds the registered fetch result.
 
 Questa runs use `vlog.exe` on
 `PATH`, or search `C:\altera`; set `QUESTA_HOME` to select an installation

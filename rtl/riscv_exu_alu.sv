@@ -21,130 +21,117 @@ module riscv_exu_alu (
    output logic rvfi_valid,
    output riscv_pkg::rvfi_t rvfi
 );
+   logic result_ready;
+   logic active;
+
+   // --------------------
+   // ALU result selection
+   // --------------------
+   assign active = vld === 1'b1;
+   assign done = result_ready && (reset !== 1'b1);
+   assign register_write_en = done;
+   assign register_write = active ? idu.rd : '0;
+   assign rvfi_valid = active && (reset !== 1'b1);
 
    always_comb begin
-      done = '0;
-
-      register_write_en = '0;
-      register_write[4:0] = '0;
-      register_write_data[31:0] = '0;
-
-      rvfi_valid = '0;
-      rvfi = '0;
-
-      if (vld) begin
-         register_write[4:0] = idu.rd[4:0];
+      result_ready = 1'b0;
+      register_write_data = '0;
+      if (active) begin
          if (idu.op.ADD) begin
-            done = '1;
-            register_write_en = '1;
+            result_ready = 1'b1;
             register_write_data[31:0] = rs1_data[31:0] + rs2_data[31:0];
          end
          if (idu.op.ADDI) begin
-            done = '1;
-            register_write_en = '1;
+            result_ready = 1'b1;
             register_write_data[31:0] = rs1_data[31:0] + idu.immed[31:0];
          end
          if (idu.op.AND) begin
-            done = '1;
-            register_write_en = '1;
+            result_ready = 1'b1;
             register_write_data[31:0] = rs1_data[31:0] & rs2_data[31:0];
          end
          if (idu.op.ANDI) begin
-            done = '1;
-            register_write_en = '1;
+            result_ready = 1'b1;
             register_write_data[31:0] = rs1_data[31:0] & idu.immed[31:0];
          end
          if (idu.op.AUIPC) begin
-            done = '1;
-            register_write_en = '1;
+            result_ready = 1'b1;
             register_write_data[31:0] = idu.addr[31:0] + idu.immed[31:0];
          end
          if (idu.op.LUI) begin
-            done = '1;
-            register_write_en = '1;
+            result_ready = 1'b1;
             register_write_data[31:0] = idu.immed[31:0];
          end
          if (idu.op.OR) begin
-            done = '1;
-            register_write_en = '1;
+            result_ready = 1'b1;
             register_write_data[31:0] = rs1_data[31:0] | rs2_data[31:0];
          end
          if (idu.op.ORI) begin
-            done = '1;
-            register_write_en = '1;
+            result_ready = 1'b1;
             register_write_data[31:0] = rs1_data[31:0] | idu.immed[31:0];
          end
          if (idu.op.SLL) begin
-            done = '1;
-            register_write_en = '1;
+            result_ready = 1'b1;
             register_write_data[31:0] = rs1_data[31:0] << rs2_data[4:0];
          end
          if (idu.op.SLLI) begin
-            done = '1;
-            register_write_en = '1;
+            result_ready = 1'b1;
             register_write_data[31:0] = rs1_data[31:0] << idu.immed[4:0];
          end
          if (idu.op.SLT) begin
-            done = '1;
-            register_write_en = '1;
+            result_ready = 1'b1;
             register_write_data[31:1] = '0;
             register_write_data[0] = $signed(rs1_data[31:0]) < $signed(rs2_data[31:0]);
          end
          if (idu.op.SLTI) begin
-            done = '1;
-            register_write_en = '1;
+            result_ready = 1'b1;
             register_write_data[31:1] = '0;
             register_write_data[0] = $signed(rs1_data[31:0]) < $signed(idu.immed[31:0]);
          end
          if (idu.op.SLTIU) begin
-            done = '1;
-            register_write_en = '1;
+            result_ready = 1'b1;
             register_write_data[31:1] = '0;
             register_write_data[0] = rs1_data[31:0] < idu.immed[31:0];
          end
          if (idu.op.SLTU) begin
-            done = '1;
-            register_write_en = '1;
+            result_ready = 1'b1;
             register_write_data[31:1] = '0;
             register_write_data[0] = rs1_data[31:0] < rs2_data[31:0];
          end
          if (idu.op.SRA) begin
-            done = '1;
-            register_write_en = '1;
+            result_ready = 1'b1;
             register_write_data[31:0] = $signed(rs1_data[31:0]) >>> rs2_data[4:0];
          end
          if (idu.op.SRAI) begin
-            done = '1;
-            register_write_en = '1;
+            result_ready = 1'b1;
             register_write_data[31:0] = $signed(rs1_data[31:0]) >>> idu.immed[4:0];
          end
          if (idu.op.SRL) begin
-            done = '1;
-            register_write_en = '1;
+            result_ready = 1'b1;
             register_write_data[31:0] = rs1_data[31:0] >> rs2_data[4:0];
          end
          if (idu.op.SRLI) begin
-            done = '1;
-            register_write_en = '1;
+            result_ready = 1'b1;
             register_write_data[31:0] = rs1_data[31:0] >> idu.immed[4:0];
          end
          if (idu.op.SUB) begin
-            done = '1;
-            register_write_en = '1;
+            result_ready = 1'b1;
             register_write_data[31:0] = rs1_data[31:0] - rs2_data[31:0];
          end
          if (idu.op.XOR) begin
-            done = '1;
-            register_write_en = '1;
+            result_ready = 1'b1;
             register_write_data[31:0] = rs1_data[31:0] ^ rs2_data[31:0];
          end
          if (idu.op.XORI) begin
-            done = '1;
-            register_write_en = '1;
+            result_ready = 1'b1;
             register_write_data[31:0] = rs1_data[31:0] ^ idu.immed[31:0];
          end
+      end
+   end
 
-         rvfi_valid = '1;
+   // Retirement record
+   always_comb begin
+      rvfi = '0;
+      if (active) begin
          rvfi.order[63:0] = idu.seq[63:0];
          rvfi.insn[31:0] = idu.data[31:0];
          rvfi.rs1_addr[4:0] = idu.rs1[4:0];
@@ -158,14 +145,6 @@ module riscv_exu_alu (
          end
          rvfi.pc_rdata[31:0] = idu.addr[31:0];
          rvfi.pc_wdata[31:0] = idu.addr_next[31:0];
-
-      end
-
-
-      if (reset) begin
-         done = '0;
-         register_write_en = '0;
-         rvfi_valid = '0;
       end
    end
 

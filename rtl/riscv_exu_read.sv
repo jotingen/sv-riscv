@@ -12,6 +12,7 @@ module riscv_exu_read #(
    output logic [UOP_BITS-1:0] exec_uop[LANES],
    output logic [31:0] rs1[LANES], rs2[LANES]
 );
+   // Operand and payload capture
    always_ff @(posedge clock) begin
       if (reset || flush) begin
          exec_valid <= '0;

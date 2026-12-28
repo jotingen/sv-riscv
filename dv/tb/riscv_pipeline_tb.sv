@@ -56,6 +56,7 @@ module riscv_pipeline_tb;
 
    // Program image by word address. Mixed-width code from 0x228 packs halfword-aligned
    // instructions across word boundaries; the comments name each word's halves.
+   // Pipeline test program
    function automatic logic [31:0] instruction(input logic [31:0] addr);
       case (addr)
          32'h000: instruction = 32'h06054605;  // trap handler: c.li x12,1; c.addi x12,1
@@ -81,6 +82,7 @@ module riscv_pipeline_tb;
       endcase
    endfunction
 
+   // Bus responses and in-order retirement checks
    always_ff @(posedge clock) begin
       if (reset) begin
          bus_inst_rsp <= '0;
@@ -135,14 +137,14 @@ module riscv_pipeline_tb;
                7: if (rvfi[0].mem_wmask != 15 || rvfi[0].mem_wdata != 24)
                   $fatal(1, "store retirement");
                8: begin
-                  if (data_requests != 2 || bus_data_req.Cyc ||
-                      rvfi[0].insn != 'h0ff0000f || rvfi[0].trap ||
-                      rvfi[0].pc_rdata != 'h224 || rvfi[0].pc_wdata != 'h228 ||
-                      rvfi[0].rd_addr != 0 || rvfi[0].mem_rmask != 0 || rvfi[0].mem_wmask != 0)
+                  if (data_requests != 2 || bus_data_req.Cyc
+                     || rvfi[0].insn != 'h0ff0000f || rvfi[0].trap
+                     || rvfi[0].pc_rdata != 'h224 || rvfi[0].pc_wdata != 'h228
+                     || rvfi[0].rd_addr != 0 || rvfi[0].mem_rmask != 0 || rvfi[0].mem_wmask != 0)
                      $fatal(1, "FENCE did not retire after the store without side effects");
                end
-               9: if (rvfi[0].pc_rdata != 'h228 || rvfi[0].pc_wdata != 'h240 ||
-                      rvfi[0].rd_addr != 1 || rvfi[0].rd_wdata != 'h22a)
+               9: if (rvfi[0].pc_rdata != 'h228 || rvfi[0].pc_wdata != 'h240
+                     || rvfi[0].rd_addr != 1 || rvfi[0].rd_wdata != 'h22a)
                   $fatal(1, "compressed call");
                10: if (rvfi[0].pc_rdata != 'h240 || rvfi[0].pc_wdata != 'h22a || rvfi[0].rd_addr != 0)
                   $fatal(1, "compressed return");
@@ -159,14 +161,14 @@ module riscv_pipeline_tb;
                16: if (rvfi[0].pc_rdata != 'h252 || !rvfi[0].trap || rvfi[0].pc_wdata != 0)
                   $fatal(1, "system trap");
                17: begin
-                  if (rvfi[0].pc_rdata != 0 || !rvfi[0].intr ||
-                      rvfi[0].rd_addr != 12 || rvfi[0].rd_wdata != 1 ||
-                      dut.csr.mepc != 'h252 || dut.csr.mcause != 11)
+                  if (rvfi[0].pc_rdata != 0 || !rvfi[0].intr
+                     || rvfi[0].rd_addr != 12 || rvfi[0].rd_wdata != 1
+                     || dut.csr.mepc != 'h252 || dut.csr.mcause != 11)
                      $fatal(1, "trap handler fetch/CSR state");
                end
                18: begin
-                  if (rvfi[0].pc_rdata != 2 || rvfi[0].intr ||
-                      rvfi[0].rs1_rdata != 1 || rvfi[0].rd_addr != 12 || rvfi[0].rd_wdata != 2)
+                  if (rvfi[0].pc_rdata != 2 || rvfi[0].intr
+                     || rvfi[0].rs1_rdata != 1 || rvfi[0].rd_addr != 12 || rvfi[0].rd_wdata != 2)
                      $fatal(1, "dependent compressed ALU result");
                   events.check("riscv_pipeline_tb");
                   $display("riscv_pipeline_tb passed");
@@ -179,6 +181,7 @@ module riscv_pipeline_tb;
       end
    end
 
+   // Reset and watchdog
    initial begin
       // The program's only trap is the ECALL at 0x252; anything else fails the check.
       events.expect_trap(11, 'h252, 0);

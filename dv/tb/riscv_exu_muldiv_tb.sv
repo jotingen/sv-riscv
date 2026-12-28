@@ -5,10 +5,11 @@
 module riscv_exu_muldiv_tb;
    localparam int MUL_LATENCY = 2;
    localparam int DIV_LATENCY = 17;
-   localparam logic [31:0] CORNERS[12] = '{
-      32'h00000000, 32'h00000001, 32'hffffffff, 32'h00000002, 32'hfffffffe, 32'h80000000,
-      32'h7fffffff, 32'h80000001, 32'h00000007, 32'hfffffff9, 32'h00010000, 32'h87654321
-   };
+   localparam logic [31:0] CORNERS[12] =
+      '{
+         32'h00000000, 32'h00000001, 32'hffffffff, 32'h00000002, 32'hfffffffe, 32'h80000000,
+         32'h7fffffff, 32'h80000001, 32'h00000007, 32'hfffffff9, 32'h00010000, 32'h87654321
+      };
    logic clock = 0, reset = 1, start = 0;
    logic busy, done;
    riscv_pkg::op op;
@@ -18,6 +19,7 @@ module riscv_exu_muldiv_tb;
    riscv_exu_muldiv dut (.*);
    always #5 clock = ~clock;
 
+   // Operation encoding and reference model
    function automatic riscv_pkg::op op_of(input int kind);
       op_of = '0;
       case (kind)
@@ -58,6 +60,7 @@ module riscv_exu_muldiv_tb;
    // Starts one operation at a negative edge, checks busy and the exact cycle done
    // rises, and returns once the unit is idle again (a following call starts back
    // to back).
+   // Unit handshake and result checker
    task automatic run(input int kind, input logic [31:0] a, b);
       int cycles;
       op = op_of(kind);
@@ -86,6 +89,7 @@ module riscv_exu_muldiv_tb;
       if (busy || done) $fatal(1, "op %0d not idle after done", kind);
    endtask
 
+   // Corner-case and randomized operands
    initial begin
       op = '0;
       rs1_data = '0;

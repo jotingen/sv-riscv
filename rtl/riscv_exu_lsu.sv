@@ -56,6 +56,7 @@ module riscv_exu_lsu #(
 
    assign busy = state != IDLE;
 
+   // Access classification and result data
    always_comb begin
       is_lr = idu.op.LR_W;
       is_sc = idu.op.SC_W;
@@ -80,7 +81,9 @@ module riscv_exu_lsu #(
 
       // Loads extract their bytes from the word-aligned beat; SC returns 0 on
       // success and 1 on failure. AMOs return the original word in rd.
-      result = pending_sc ? {31'b0, sc_fail}
+      result =
+           pending_sc
+         ? {31'b0, sc_fail}
          : riscv_pkg::mem_load_value(response_data, pending_addr[1:0], pending_idu.op);
 
       // New memory value for an AMO, computed from the read beat's data.
@@ -97,6 +100,7 @@ module riscv_exu_lsu #(
       if (pending_idu.op.AMOMAXU_W) amo_result = rsp_data > pending_rs2 ? rsp_data : pending_rs2;
    end
 
+   // Data translation and bus access
    // LR checks load permission; SC and both AMO beats need store permission.
    riscv_mmu_port #(
       .TIMEOUT(BUS_TIMEOUT),
@@ -132,6 +136,7 @@ module riscv_exu_lsu #(
       .bus_rsp(bus_rsp)
    );
 
+   // Transaction sequencing and reservation state
    always_ff @(posedge clock) begin
       if (reset) begin
          state <= IDLE;
@@ -212,8 +217,9 @@ module riscv_exu_lsu #(
                   pending_trap.cause <= pending_writes_memory ? 32'd7 : 32'd5;
                   pending_trap.value <= pending_addr;
                   // An AMO reports the beat that failed: its read or its write.
-                  pending_ras <= riscv_pkg::bus_ras(rsp_error, riscv_pkg::RAS_UNIT_LSU_BUS, 1'b1,
-                     pending_write, pending_addr);
+                  pending_ras <=
+                     riscv_pkg::bus_ras(rsp_error, riscv_pkg::RAS_UNIT_LSU_BUS, 1'b1,
+                        pending_write, pending_addr);
                   pending_ras.pc <= pending_idu.addr;
                   pending_ras.insn <= pending_idu.data;
                   pending_ras.seq <= pending_idu.seq[31:0];
@@ -260,8 +266,8 @@ module riscv_exu_lsu #(
             COMPLETE: begin
                logic writes_rd;
                writes_rd =
-                  !pending_trap.valid
-                  && !(pending_idu.op.SB || pending_idu.op.SH || pending_idu.op.SW);
+                    !pending_trap.valid
+                  &&!(pending_idu.op.SB || pending_idu.op.SH || pending_idu.op.SW);
                register_write_en <= writes_rd && pending_idu.rd != 0;
                register_write <= writes_rd ? pending_idu.rd : 5'b0;
                register_write_data <= writes_rd ? result : 32'b0;

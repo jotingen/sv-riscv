@@ -18,6 +18,7 @@ module riscv_idu_tb;
    );
    always #5 clock = ~clock;
 
+   // RV32I reference instruction encoders
    function automatic logic [31:0] imm_insn(
       input logic [6:0] opcode, input logic [2:0] f,
       input logic [4:0] rd, rs1, input integer imm
@@ -37,6 +38,7 @@ module riscv_idu_tb;
    // Reference RV32C-to-RV32I expansion written from the spec tables. Reserved and
    // unsupported encodings return 32'hffffffff, which the reference decoder flags as
    // ILLEGAL. Most HINTs that write x0 expand to a NOP (32'h13).
+   // Reference compressed expansion
    function automatic logic [31:0] expand(input logic [15:0] h);
       logic [4:0] rd, rs1p, rs2p;
       logic [31:0] result;
@@ -140,6 +142,7 @@ module riscv_idu_tb;
       return result;
    endfunction
 
+   // Exhaustive compressed decode comparison
    initial begin
       compressed = '0;
       expanded = '0;
@@ -155,17 +158,17 @@ module riscv_idu_tb;
          expanded.data = expand(code[15:0]);
          @(posedge clock);
          #1;
-         if (!actual_valid || !reference_valid || actual.data != code ||
-             actual.addr_next != 'h102 || !$onehot(actual.op) ||
-             actual.op !== reference_idu.op)
+         if (!actual_valid || !reference_valid || actual.data != code
+            || actual.addr_next != 'h102 || !$onehot(actual.op)
+            || actual.op !== reference_idu.op)
             $fatal(1, "compressed decode %h expands to %h: actual=%h expected=%h",
                    code[15:0], expanded.data, actual.op, reference_idu.op);
          // The 32-bit SRAI immediate carries funct7 bit 0x400; only the shamt must match.
-         if (!actual.op.ILLEGAL &&
-             {actual.rd, actual.rs1, actual.rs2, actual.immed,
-              actual.rd_used, actual.rs1_used, actual.rs2_used} !==
-             {reference_idu.rd, reference_idu.rs1, reference_idu.rs2,
-              reference_idu.immed & (reference_idu.op.SRAI ? 32'd31 : 32'hffffffff),
+         if (!actual.op.ILLEGAL
+            && {actual.rd, actual.rs1, actual.rs2, actual.immed,
+               actual.rd_used, actual.rs1_used, actual.rs2_used}
+               !== {reference_idu.rd, reference_idu.rs1, reference_idu.rs2,
+               reference_idu.immed & (reference_idu.op.SRAI ? 32'd31 : 32'hffffffff),
               reference_idu.rd_used, reference_idu.rs1_used, reference_idu.rs2_used})
             $fatal(1, "compressed operands %h expand=%h actual rd/rs1/rs2/imm=%d/%d/%d/%h expected=%d/%d/%d/%h",
                    code[15:0], expanded.data, actual.rd, actual.rs1, actual.rs2, actual.immed,

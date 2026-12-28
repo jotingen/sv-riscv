@@ -10,10 +10,14 @@ module riscv_br_tage_tb;
    riscv_br_tage dut (.*);
    always #5 clock = ~clock;
 
+   // Training helpers
    task automatic train(input logic [31:0] addr,
                         input logic [11:0] hist, input logic guess, taken);
-      update = '{conditional: 1'b1, pc: addr, history: hist, predicted_taken: guess,
-                 taken: taken, default: '0};
+      update =
+         '{
+            conditional: 1'b1, pc: addr, history: hist, predicted_taken: guess,
+            taken: taken, default: '0
+         };
       @(negedge clock);
       update = '0;
    endtask
@@ -23,14 +27,17 @@ module riscv_br_tage_tb;
       @(negedge clock);
    endtask
 
+   // Direction and target prediction cases
    initial begin
       @(negedge clock);
       reset = 0;
       if (prediction.taken) $fatal(1, "cold branch should not be taken");
 
+      // Direction prediction
       // Same PC and low four history bits, opposite outcomes. The long tagged
       // entry must override the short one only at its trained history.
       train('h200, 'h000, 0, 1);
+      if (prediction.taken) $fatal(1, "lookup saw a same-edge training write");
       train('h200, 'h000, 1, 0);
       repeat (6) train('h200, 'h400, 1, 1);
       repeat (6) train('h200, 'h000, 0, 0);
@@ -40,6 +47,7 @@ module riscv_br_tage_tb;
       set_history('h000);
       if (prediction.taken) $fatal(1, "long history did not override the short entry");
 
+      // Indirect target lookup and invalidation
       insn = 32'h00010067; // jalr x0,x2,0
       update = '{indirect: 1'b1, pc: 'h200, target: 'h316, default: '0};
       @(negedge clock);
@@ -55,12 +63,22 @@ module riscv_br_tage_tb;
       @(negedge clock);
       invalidate = 0;
       if (prediction.taken) $fatal(1, "BTB survived invalidation");
+      // Direct targets and line replay
       insn = 32'h00000463; // beq x0,x0,+8
       #1;
       if (!same_line) $fatal(1, "same-line target not detected");
       pc = 'h20c;
       #1;
       if (same_line) $fatal(1, "cross-line target reported as same line");
+      insn = 32'h0000a009; // c.j +2
+      #1;
+      if (!prediction.taken || prediction.target != 'h20e || !fallthrough || !same_line)
+         $fatal(1, "compressed sequential target");
+      pc = 'h210;
+      insn = 32'h0000bffd; // c.j -2
+      #1;
+      if (!prediction.taken || prediction.target != 'h20e || fallthrough || same_line)
+         $fatal(1, "compressed backward target");
       $display("riscv_br_tage_tb passed");
       $finish;
    end

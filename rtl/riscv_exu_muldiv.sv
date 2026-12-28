@@ -52,15 +52,17 @@ module riscv_exu_muldiv #(
    logic [33:0] difference;
    logic [31:0] div_magnitude;
 
-   always_comb begin
-      accept = state == IDLE && start;
-      is_mul = op.MUL || op.MULH || op.MULHSU || op.MULHU;
-      is_rem = op.REM || op.REMU;
-      rs1_negative = (op.DIV || op.REM) && rs1_data[31];
-      rs2_negative = (op.DIV || op.REM) && rs2_data[31];
-      dividend_abs = rs1_negative ? -rs1_data : rs1_data;
-      divisor_abs = rs2_negative ? -rs2_data : rs2_data;
+   // Operation and operand selection
+   assign accept = state == IDLE && start;
+   assign is_mul = op.MUL || op.MULH || op.MULHSU || op.MULHU;
+   assign is_rem = op.REM || op.REMU;
+   assign rs1_negative = (op.DIV || op.REM) && rs1_data[31];
+   assign rs2_negative = (op.DIV || op.REM) && rs2_data[31];
+   assign dividend_abs = rs1_negative ? -rs1_data : rs1_data;
+   assign divisor_abs = rs2_negative ? -rs2_data : rs2_data;
 
+   // Unrolled division steps
+   always_comb begin
       quotient_next = quotient;
       remainder_next = remainder;
       partial = '0;
@@ -71,14 +73,18 @@ module riscv_exu_muldiv #(
          remainder_next = difference[33] ? partial[31:0] : difference[31:0];
          quotient_next = {quotient_next[30:0], !difference[33]};
       end
-
-      div_magnitude = result_rem ? remainder : quotient;
-      result = result_negate ? -div_magnitude : div_magnitude;
-      if (result_mul) result = result_high ? product[63:32] : product[31:0];
-      busy = state != IDLE;
-      done = state == DONE;
    end
 
+   // Result selection
+   assign div_magnitude = result_rem ? remainder : quotient;
+   assign busy = state != IDLE;
+   assign done = state == DONE;
+   always_comb begin
+      result = result_negate ? -div_magnitude : div_magnitude;
+      if (result_mul) result = result_high ? product[63:32] : product[31:0];
+   end
+
+   // Sequencer
    always_ff @(posedge clock) begin
       if (reset) begin
          state <= IDLE;
@@ -101,6 +107,7 @@ module riscv_exu_muldiv #(
       end
    end
 
+   // Divider and result state
    always_ff @(posedge clock) begin
       if (accept) begin
          result_mul <= is_mul;
@@ -121,6 +128,7 @@ module riscv_exu_muldiv #(
       end
    end
 
+   // Multiplier pipeline
    always_ff @(posedge clock) begin
       // Bit 32 sign-extends an operand only when the form treats it as signed
       // (MULH both, MULHSU rs1 only).

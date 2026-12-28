@@ -7,19 +7,21 @@ class instruction;
    // excludes encodings the randomized tb cannot model: stores (read-only memory), loads
    // other than the x0-relative LW built below, jumps (no controlled target), and
    // anything that traps. Branches are rare so most of the stream runs straight-line.
-   localparam int unsigned BASE_WEIGHTS[49] = '{
-      0: 0, 3: 0, 12: 0, 13: 0,                             // Illegal and stores
-      // LHU, LH, LBU, LB, JALR, JAL, FENCE, ECALL, EBREAK
-      24: 0, 25: 0, 26: 0, 27: 0, 28: 0, 29: 0, 30: 0, 31: 0, 32: 0,
-      35: 10, 36: 10, 37: 10, 38: 10, 39: 10, 40: 10,       // Branches
-      default: 100
-   };
-   localparam int unsigned COMPRESSED_WEIGHTS[27] = '{
-      // C.SWSP, C.SW, C.LWSP, C.LW, C.LI, C.JR, C.JALR, C.JAL, C.J, C.EBREAK
-      1: 0, 2: 0, 7: 0, 8: 0, 10: 0, 11: 0, 12: 0, 13: 0, 14: 0, 15: 0,
-      16: 10, 17: 10,                                      // C.BNEZ and C.BEQZ
-      default: 100
-   };
+   localparam int unsigned BASE_WEIGHTS[49] =
+      '{
+         0: 0, 3: 0, 12: 0, 13: 0,                             // Illegal and stores
+         // LHU, LH, LBU, LB, JALR, JAL, FENCE, ECALL, EBREAK
+         24: 0, 25: 0, 26: 0, 27: 0, 28: 0, 29: 0, 30: 0, 31: 0, 32: 0,
+         35: 10, 36: 10, 37: 10, 38: 10, 39: 10, 40: 10,       // Branches
+         default: 100
+      };
+   localparam int unsigned COMPRESSED_WEIGHTS[27] =
+      '{
+         // C.SWSP, C.SW, C.LWSP, C.LW, C.LI, C.JR, C.JALR, C.JAL, C.J, C.EBREAK
+         1: 0, 2: 0, 7: 0, 8: 0, 10: 0, 11: 0, 12: 0, 13: 0, 14: 0, 15: 0,
+         16: 10, 17: 10,                                      // C.BNEZ and C.BEQZ
+         default: 100
+      };
 
    // Returns an index with probability weights[i] / sum(weights).
    function int pick_weighted(input int unsigned weights[]);
@@ -39,6 +41,7 @@ class instruction;
    // overlaid with the opcode's match bits, and the draw is repeated until the generated
    // decoder recognizes it as that opcode (index 0 instead requires an undefined encoding).
    // Branches get branch_offset; LW reads a random word of the load region via x0.
+   // RV32I instruction generation
    function logic [31:0] data(input int branch_offset, input int data_words);
       int instr_op_ndx = pick_weighted(BASE_WEIGHTS);
       int attempts = 0;
@@ -250,105 +253,58 @@ class instruction;
             data[19:15] = 0;
          end
 
-      end while (!(((instr_op_ndx == 48) & riscv_decode_slli(
-         data
-      )) | ((instr_op_ndx == 47) & riscv_decode_srai(
-         data
-      )) | ((instr_op_ndx == 46) & riscv_decode_srli(
-         data
-      )) | ((instr_op_ndx == 45) & riscv_decode_add(
-         data
-      )) | ((instr_op_ndx == 44) & riscv_decode_addi(
-         data
-      )) | ((instr_op_ndx == 43) & riscv_decode_and(
-         data
-      )) | ((instr_op_ndx == 42) & riscv_decode_andi(
-         data
-      )) | ((instr_op_ndx == 41) & riscv_decode_auipc(
-         data
-      )) | ((instr_op_ndx == 40) & riscv_decode_beq(
-         data
-      )) | ((instr_op_ndx == 39) & riscv_decode_bge(
-         data
-      )) | ((instr_op_ndx == 38) & riscv_decode_bgeu(
-         data
-      )) | ((instr_op_ndx == 37) & riscv_decode_blt(
-         data
-      )) | ((instr_op_ndx == 36) & riscv_decode_bltu(
-         data
-      )) | ((instr_op_ndx == 35) & riscv_decode_bne(
-         data
-      )) | ((instr_op_ndx == 34) & riscv_decode_div(
-         data
-      )) | ((instr_op_ndx == 33) & riscv_decode_divu(
-         data
-      )) | ((instr_op_ndx == 32) & riscv_decode_ebreak(
-         data
-      )) | ((instr_op_ndx == 31) & riscv_decode_ecall(
-         data
-      )) | ((instr_op_ndx == 30) & riscv_decode_fence(
-         data
-      )) | ((instr_op_ndx == 29) & riscv_decode_jal(
-         data
-      )) | ((instr_op_ndx == 28) & riscv_decode_jalr(
-         data
-      )) | ((instr_op_ndx == 27) & riscv_decode_lb(
-         data
-      )) | ((instr_op_ndx == 26) & riscv_decode_lbu(
-         data
-      )) | ((instr_op_ndx == 25) & riscv_decode_lh(
-         data
-      )) | ((instr_op_ndx == 24) & riscv_decode_lhu(
-         data
-      )) | ((instr_op_ndx == 23) & riscv_decode_lui(
-         data
-      )) | ((instr_op_ndx == 22) & riscv_decode_lw(
-         data
-      )) | ((instr_op_ndx == 21) & riscv_decode_mul(
-         data
-      )) | ((instr_op_ndx == 20) & riscv_decode_mulh(
-         data
-      )) | ((instr_op_ndx == 19) & riscv_decode_mulhsu(
-         data
-      )) | ((instr_op_ndx == 18) & riscv_decode_mulhu(
-         data
-      )) | ((instr_op_ndx == 17) & riscv_decode_or(
-         data
-      )) | ((instr_op_ndx == 16) & riscv_decode_ori(
-         data
-      )) | ((instr_op_ndx == 15) & riscv_decode_rem(
-         data
-      )) | ((instr_op_ndx == 14) & riscv_decode_remu(
-         data
-      )) | ((instr_op_ndx == 13) & riscv_decode_sb(
-         data
-      )) | ((instr_op_ndx == 12) & riscv_decode_sh(
-         data
-      )) | ((instr_op_ndx == 11) & riscv_decode_sll(
-         data
-      )) | ((instr_op_ndx == 10) & riscv_decode_slt(
-         data
-      )) | ((instr_op_ndx == 9) & riscv_decode_slti(
-         data
-      )) | ((instr_op_ndx == 8) & riscv_decode_sltiu(
-         data
-      )) | ((instr_op_ndx == 7) & riscv_decode_sltu(
-         data
-      )) | ((instr_op_ndx == 6) & riscv_decode_sra(
-         data
-      )) | ((instr_op_ndx == 5) & riscv_decode_srl(
-         data
-      )) | ((instr_op_ndx == 4) & riscv_decode_sub(
-         data
-      )) | ((instr_op_ndx == 3) & riscv_decode_sw(
-         data
-      )) | ((instr_op_ndx == 2) & riscv_decode_xor(
-         data
-      )) | ((instr_op_ndx == 1) & riscv_decode_xori(
-         data
-      )) | ((instr_op_ndx == 0) & !riscv_decode_defined(
-         data
-      ))));
+      end while (
+           !(  ((instr_op_ndx == 48) & riscv_decode_slli(data))
+            | ((instr_op_ndx == 47) & riscv_decode_srai(data))
+            | ((instr_op_ndx == 46) & riscv_decode_srli(data))
+            | ((instr_op_ndx == 45) & riscv_decode_add(data))
+            | ((instr_op_ndx == 44) & riscv_decode_addi(data))
+            | ((instr_op_ndx == 43) & riscv_decode_and(data))
+            | ((instr_op_ndx == 42) & riscv_decode_andi(data))
+            | ((instr_op_ndx == 41) & riscv_decode_auipc(data))
+            | ((instr_op_ndx == 40) & riscv_decode_beq(data))
+            | ((instr_op_ndx == 39) & riscv_decode_bge(data))
+            | ((instr_op_ndx == 38) & riscv_decode_bgeu(data))
+            | ((instr_op_ndx == 37) & riscv_decode_blt(data))
+            | ((instr_op_ndx == 36) & riscv_decode_bltu(data))
+            | ((instr_op_ndx == 35) & riscv_decode_bne(data))
+            | ((instr_op_ndx == 34) & riscv_decode_div(data))
+            | ((instr_op_ndx == 33) & riscv_decode_divu(data))
+            | ((instr_op_ndx == 32) & riscv_decode_ebreak(data))
+            | ((instr_op_ndx == 31) & riscv_decode_ecall(data))
+            | ((instr_op_ndx == 30) & riscv_decode_fence(data))
+            | ((instr_op_ndx == 29) & riscv_decode_jal(data))
+            | ((instr_op_ndx == 28) & riscv_decode_jalr(data))
+            | ((instr_op_ndx == 27) & riscv_decode_lb(data))
+            | ((instr_op_ndx == 26) & riscv_decode_lbu(data))
+            | ((instr_op_ndx == 25) & riscv_decode_lh(data))
+            | ((instr_op_ndx == 24) & riscv_decode_lhu(data))
+            | ((instr_op_ndx == 23) & riscv_decode_lui(data))
+            | ((instr_op_ndx == 22) & riscv_decode_lw(data))
+            | ((instr_op_ndx == 21) & riscv_decode_mul(data))
+            | ((instr_op_ndx == 20) & riscv_decode_mulh(data))
+            | ((instr_op_ndx == 19) & riscv_decode_mulhsu(data))
+            | ((instr_op_ndx == 18) & riscv_decode_mulhu(data))
+            | ((instr_op_ndx == 17) & riscv_decode_or(data))
+            | ((instr_op_ndx == 16) & riscv_decode_ori(data))
+            | ((instr_op_ndx == 15) & riscv_decode_rem(data))
+            | ((instr_op_ndx == 14) & riscv_decode_remu(data))
+            | ((instr_op_ndx == 13) & riscv_decode_sb(data))
+            | ((instr_op_ndx == 12) & riscv_decode_sh(data))
+            | ((instr_op_ndx == 11) & riscv_decode_sll(data))
+            | ((instr_op_ndx == 10) & riscv_decode_slt(data))
+            | ((instr_op_ndx == 9) & riscv_decode_slti(data))
+            | ((instr_op_ndx == 8) & riscv_decode_sltiu(data))
+            | ((instr_op_ndx == 7) & riscv_decode_sltu(data))
+            | ((instr_op_ndx == 6) & riscv_decode_sra(data))
+            | ((instr_op_ndx == 5) & riscv_decode_srl(data))
+            | ((instr_op_ndx == 4) & riscv_decode_sub(data))
+            | ((instr_op_ndx == 3) & riscv_decode_sw(data))
+            | ((instr_op_ndx == 2) & riscv_decode_xor(data))
+            | ((instr_op_ndx == 1) & riscv_decode_xori(data))
+            | ((instr_op_ndx == 0) & !riscv_decode_defined(data))
+            )
+      );
       return data;
    endfunction
 
@@ -484,64 +440,40 @@ class instruction;
             6, 23: valid_operands = data[11:7] != 0;                     // C.MV/C.ADD
             default: valid_operands = 1'b1;
          endcase
-      end while (!valid_operands || !(((instr_cop_ndx == 26) & riscv_decode_c_slli(
-         data
-      )) | ((instr_cop_ndx == 25) & riscv_decode_c_srai(
-         data
-      )) | ((instr_cop_ndx == 24) & riscv_decode_c_srli(
-         data
-      )) | ((instr_cop_ndx == 23) & riscv_decode_c_add(
-         data
-      )) | ((instr_cop_ndx == 22) & riscv_decode_c_addi(
-         data
-      )) | ((instr_cop_ndx == 21) & riscv_decode_c_addi16sp(
-         data
-      )) | ((instr_cop_ndx == 20) & riscv_decode_c_addi4spn(
-         data
-      )) | ((instr_cop_ndx == 19) & riscv_decode_c_and(
-         data
-      )) | ((instr_cop_ndx == 18) & riscv_decode_c_andi(
-         data
-      )) | ((instr_cop_ndx == 17) & riscv_decode_c_beqz(
-         data
-      )) | ((instr_cop_ndx == 16) & riscv_decode_c_bnez(
-         data
-      )) | ((instr_cop_ndx == 15) & riscv_decode_c_ebreak(
-         data
-      )) | ((instr_cop_ndx == 14) & riscv_decode_c_j(
-         data
-      )) | ((instr_cop_ndx == 13) & riscv_decode_c_jal(
-         data
-      )) | ((instr_cop_ndx == 12) & riscv_decode_c_jalr(
-         data
-      )) | ((instr_cop_ndx == 11) & riscv_decode_c_jr(
-         data
-      )) | ((instr_cop_ndx == 10) & riscv_decode_c_li(
-         data
-      )) | ((instr_cop_ndx == 9) & riscv_decode_c_lui(
-         data
-      )) | ((instr_cop_ndx == 8) & riscv_decode_c_lw(
-         data
-      )) | ((instr_cop_ndx == 7) & riscv_decode_c_lwsp(
-         data
-      )) | ((instr_cop_ndx == 6) & riscv_decode_c_mv(
-         data
-      )) | ((instr_cop_ndx == 5) & riscv_decode_c_nop(
-         data
-      )) | ((instr_cop_ndx == 4) & riscv_decode_c_or(
-         data
-      )) | ((instr_cop_ndx == 3) & riscv_decode_c_sub(
-         data
-      )) | ((instr_cop_ndx == 2) & riscv_decode_c_sw(
-         data
-      )) | ((instr_cop_ndx == 1) & riscv_decode_c_swsp(
-         data
-      )) | ((instr_cop_ndx == 0) & riscv_decode_c_xor(
-         data
-      ))));
+      end while (  !valid_operands
+         ||!(  ((instr_cop_ndx == 26) & riscv_decode_c_slli(data))
+            | ((instr_cop_ndx == 25) & riscv_decode_c_srai(data))
+            | ((instr_cop_ndx == 24) & riscv_decode_c_srli(data))
+            | ((instr_cop_ndx == 23) & riscv_decode_c_add(data))
+            | ((instr_cop_ndx == 22) & riscv_decode_c_addi(data))
+            | ((instr_cop_ndx == 21) & riscv_decode_c_addi16sp(data))
+            | ((instr_cop_ndx == 20) & riscv_decode_c_addi4spn(data))
+            | ((instr_cop_ndx == 19) & riscv_decode_c_and(data))
+            | ((instr_cop_ndx == 18) & riscv_decode_c_andi(data))
+            | ((instr_cop_ndx == 17) & riscv_decode_c_beqz(data))
+            | ((instr_cop_ndx == 16) & riscv_decode_c_bnez(data))
+            | ((instr_cop_ndx == 15) & riscv_decode_c_ebreak(data))
+            | ((instr_cop_ndx == 14) & riscv_decode_c_j(data))
+            | ((instr_cop_ndx == 13) & riscv_decode_c_jal(data))
+            | ((instr_cop_ndx == 12) & riscv_decode_c_jalr(data))
+            | ((instr_cop_ndx == 11) & riscv_decode_c_jr(data))
+            | ((instr_cop_ndx == 10) & riscv_decode_c_li(data))
+            | ((instr_cop_ndx == 9) & riscv_decode_c_lui(data))
+            | ((instr_cop_ndx == 8) & riscv_decode_c_lw(data))
+            | ((instr_cop_ndx == 7) & riscv_decode_c_lwsp(data))
+            | ((instr_cop_ndx == 6) & riscv_decode_c_mv(data))
+            | ((instr_cop_ndx == 5) & riscv_decode_c_nop(data))
+            | ((instr_cop_ndx == 4) & riscv_decode_c_or(data))
+            | ((instr_cop_ndx == 3) & riscv_decode_c_sub(data))
+            | ((instr_cop_ndx == 2) & riscv_decode_c_sw(data))
+            | ((instr_cop_ndx == 1) & riscv_decode_c_swsp(data))
+            | ((instr_cop_ndx == 0) & riscv_decode_c_xor(data))
+            )
+      );
       return data[15:0];
    endfunction
 
+   // Diagnostics
    function string disasm(input [31:0] data);
 
       if (riscv_decode_add(data)) begin

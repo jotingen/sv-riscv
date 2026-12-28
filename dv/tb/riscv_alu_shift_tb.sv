@@ -16,6 +16,7 @@ module riscv_alu_shift_tb;
    riscv_exu_alu dut (.*);
    always #5 clock = ~clock;
 
+   // Result checker
    task automatic check_shift(input logic [31:0] expected);
       @(negedge clock);
       vld = 1;
@@ -25,6 +26,7 @@ module riscv_alu_shift_tb;
       vld = 0;
    endtask
 
+   // Shift stimulus
    initial begin
       idu = '0;
       idu.rs2 = 5'd1;

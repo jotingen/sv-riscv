@@ -7,6 +7,7 @@ class memory;
    logic [31:0] load_data[DATA_WORDS];
    instruction inst = new();
 
+   // Randomized program construction
    function automatic void reset(input int retirements);
       // A forward branch advances at most two groups. Leave room for fetch ahead.
       program_data = new[(2 * retirements + 4) * GROUP_HALFWORDS];
@@ -33,6 +34,7 @@ class memory;
 
    // Fetches return the two halfwords starting at addr; loads index the data region from
    // address 0 because generated LWs are x0-relative.
+   // Instruction and data reads
    function automatic logic [31:0] memory_read(input logic [31:0] addr, input bit fetch);
       int unsigned index;
       if (fetch) begin

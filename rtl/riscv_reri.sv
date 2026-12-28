@@ -67,6 +67,7 @@ module riscv_reri #(
    logic [11:0] offset;
    logic [31:0] read_data;
 
+   // Register write helper
    function automatic logic [31:0] merge(
       input logic [31:0] old,
       input logic [31:0] value,
@@ -76,11 +77,11 @@ module riscv_reri #(
       return old;
    endfunction
 
+   // Register read decode
+   assign access = bus_req.Cyc && bus_req.Stb;
+   assign write = access && bus_req.We;
+   assign offset = {bus_req.Adr[11:2], 2'b00};
    always_comb begin
-      access = bus_req.Cyc && bus_req.Stb;
-      write = access && bus_req.We;
-      offset = {bus_req.Adr[11:2], 2'b00};
-      log_error = ras_error.valid && ras_error.sev != 0 && else_en;
       case (offset)
          VENDOR: read_data = VENDOR_ID;
          IMP: read_data = IMP_ID;
@@ -100,13 +101,20 @@ module riscv_reri #(
          TIMESTAMP_HI: read_data = timestamp[63:32];
          default: read_data = '0;
       endcase
+   end
 
+   // Error record selection
+   assign log_error = ras_error.valid && ras_error.sev != 0 && else_en;
+   assign old_sev =
+        status[UEC]
+      ? riscv_pkg::RAS_UEC
+      : status[UED] ? riscv_pkg::RAS_UED
+      : status[CE] ? riscv_pkg::RAS_CE : 2'd0;
+   always_comb begin
       // Record-writing rules: a valid record is overwritten by a more severe error,
       // or by one of equal severity and higher priority. Equal severity, a dropped
       // same-cycle event (lost), or a suppressed overwrite of an equal error sets
       // mo; a more severe overwrite clears it. The class bits are sticky history.
-      old_sev = status[UEC] ? riscv_pkg::RAS_UEC : status[UED] ? riscv_pkg::RAS_UED
-         : status[CE] ? riscv_pkg::RAS_CE : 2'd0;
       new_status = status;
       if (status[V]) begin
          new_status[RDIP] = 1'b0;
@@ -142,13 +150,16 @@ module riscv_reri #(
       end
       new_status &= STATUS_MASK;
 
-      // The most severe recorded class selects the signal.
-      signal_sel = status[UEC] ? uecs : status[UED] ? ueds : status[CE] ? ces : 2'd0;
-      ras_signal_low = status[V] && signal_sel == 2'd1;
-      ras_signal_high = status[V] && signal_sel == 2'd2;
-      ras_signal_platform = status[V] && signal_sel == 2'd3;
    end
 
+   // RAS signaling
+   // The most severe recorded class selects the signal.
+   assign signal_sel = status[UEC] ? uecs : status[UED] ? ueds : status[CE] ? ces : 2'd0;
+   assign ras_signal_low = status[V] && signal_sel == 2'd1;
+   assign ras_signal_high = status[V] && signal_sel == 2'd2;
+   assign ras_signal_platform = status[V] && signal_sel == 2'd3;
+
+   // Register state and write priority
    always_ff @(posedge clock) begin
       if (reset) begin
          else_en <= 1'b1;

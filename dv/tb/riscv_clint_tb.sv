@@ -15,6 +15,7 @@ module riscv_clint_tb;
 
    // Single-beat Wishbone access: strobes for one cycle and expects ACK (or ERR when
    // expect_err) by the next negedge.
+   // Wishbone access helpers
    task automatic access(
       input logic write,
       input logic [31:0] addr,
@@ -49,6 +50,7 @@ module riscv_clint_tb;
       if (value !== expected) $fatal(1, "read %h = %h, expected %h", addr, value, expected);
    endtask
 
+   // Timer and software-interrupt stimulus
    initial begin
       logic [31:0] value;
       bus_req = '0;

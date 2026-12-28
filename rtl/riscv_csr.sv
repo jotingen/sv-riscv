@@ -24,6 +24,7 @@ module riscv_csr (
    riscv_pkg::csr_t next;
    logic [1:0] priv_next;
 
+   // Counter, interrupt, and privilege next state
    always_comb begin
       next = csr;
       priv_next = priv;
@@ -37,6 +38,7 @@ module riscv_csr (
       next.mip.MTIP = irq_timer;
       next.mip.MEIP = irq_external;
 
+      // Trap entry and return take priority over software CSR writes.
       if (trap.valid && riscv_pkg::trap_to_s(csr, priv, trap.cause)) begin
          next.sepc = {trap.pc[31:1], 1'b0};
          next.scause = trap.cause;
@@ -71,6 +73,7 @@ module riscv_csr (
       end
    end
 
+   // Architectural state
    always_ff @(posedge clock) begin
       if (reset) begin
          csr <= riscv_csr_pkg::CSR_RESET;

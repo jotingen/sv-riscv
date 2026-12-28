@@ -55,16 +55,19 @@ module riscv_wishbone_driver #(
    riscv_pkg::bus_error_t outcome;
    riscv_pkg::ras_error_t spurious, dropped, event_next;
 
-   always_comb begin
-      req_ack = !reset && !flush && state == IDLE && req_vld;
-      rsp_vld = !reset && !flush && state == RESPONSE;
-      rsp_err = response_error.status != riscv_pkg::BUS_OK;
-      rsp_error = response_error;
-      rsp_addr = address;
-      rsp_data = response_data;
-      idle = state == IDLE;
-      fault = fault_seen;
+   // ---------------------
+   // Transaction interface
+   // ---------------------
+   assign req_ack = !reset && !flush && state == IDLE && req_vld;
+   assign rsp_vld = !reset && !flush && state == RESPONSE;
+   assign rsp_err = response_error.status != riscv_pkg::BUS_OK;
+   assign rsp_error = response_error;
+   assign rsp_addr = address;
+   assign rsp_data = response_data;
+   assign idle = state == IDLE;
+   assign fault = fault_seen;
 
+   always_comb begin
       bus_req = '0;
       bus_req.Cyc = !reset && state == BUS;
       bus_req.Stb = bus_req.Cyc && !accepted;
@@ -72,15 +75,18 @@ module riscv_wishbone_driver #(
       bus_req.Adr = address;
       bus_req.Sel = select_bytes;
       bus_req.Data = data;
+   end
+   // Pipelined Wishbone allows the response in the same cycle as acceptance.
+   assign live = state == BUS && (accepted || (bus_req.Stb && !bus_rsp.Stall));
+   assign terminations = {bus_rsp.Rty, bus_rsp.Err, bus_rsp.Ack};
+   assign terminated = terminations != 0;
+   assign timed_out =
+        TIMEOUT != 0 && state == BUS && !(live && terminated)
+      && wait_count >= 12'(TIMEOUT - 1);
+   assign drop = discarded || flush;
 
-      // Pipelined Wishbone allows the response in the same cycle as acceptance.
-      live = state == BUS && (accepted || (bus_req.Stb && !bus_rsp.Stall));
-      terminations = {bus_rsp.Rty, bus_rsp.Err, bus_rsp.Ack};
-      terminated = terminations != 0;
-      timed_out = TIMEOUT != 0 && state == BUS && !(live && terminated)
-         && wait_count >= 12'(TIMEOUT - 1);
-      drop = discarded || flush;
-
+   // Response classification and RAS events
+   always_comb begin
       outcome.detail = {wait_count, bus_rsp.Stall, terminations};
       if (timed_out) outcome.status = riscv_pkg::BUS_TIMEOUT;
       else if ((terminations & (terminations - 3'd1)) != 0) outcome.status = riscv_pkg::BUS_MULTI;
@@ -123,6 +129,7 @@ module riscv_wishbone_driver #(
       end
    end
 
+   // Transaction state
    always_ff @(posedge clock) begin
       if (reset) begin
          state <= IDLE;

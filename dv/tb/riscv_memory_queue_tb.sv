@@ -15,8 +15,11 @@ module riscv_memory_queue_tb;
    localparam logic [31:0] FAULT_LOAD = 'h228;
    localparam logic [31:0] TIMEOUT_PC = 'h004;
    localparam logic [31:0] ADDRS[10] = '{0, 4, 0, 0, 20, 16, 4, 28, 32, 4};
-   localparam logic [3:0] SELECTS[10] = '{4'b0010, 4'b1111, 4'b0001, 4'b1111,
-                                         4'b1111, 4'b1111, 4'b1111, 4'b1111, 4'b1111, 4'b1111};
+   localparam logic [3:0] SELECTS[10] =
+      '{
+         4'b0010, 4'b1111, 4'b0001, 4'b1111, 4'b1111,
+         4'b1111, 4'b1111, 4'b1111, 4'b1111, 4'b1111
+      };
    wishbone_pkg::bus_req_t pending[2], stalled_req;
    int deadline[2], cycles = 0, requests = 0, traps = 0, queued = 0;
    logic [31:0] word0 = 'h12345678;
@@ -29,6 +32,7 @@ module riscv_memory_queue_tb;
    bind riscv_top riscv_assert riscv_assert_inst (.*);
    always #5 clock = ~clock;
 
+   // Memory ordering test program
    function automatic logic [31:0] load(input logic [4:0] rd, input logic [2:0] size,
                                         input logic [11:0] addr);
       return {addr, 5'd0, size, rd, 7'h03};
@@ -61,6 +65,9 @@ module riscv_memory_queue_tb;
       endcase
    endfunction
 
+   // Bus model and memory queue scoreboard
+   assign accept = bus_data_req.Cyc && bus_data_req.Stb && !bus_data_rsp.Stall;
+   assign respond = bus_data_rsp.Ack || bus_data_rsp.Err;
    always_comb begin
       bus_data_rsp = '0;
       bus_data_rsp.Stall = queued == 2 || cycles % 4 == 0;
@@ -69,8 +76,6 @@ module riscv_memory_queue_tb;
          bus_data_rsp.Ack = !bus_data_rsp.Err;
          bus_data_rsp.Data = pending[0].Adr == 0 ? word0 : 'hfeedbeef;
       end
-      accept = bus_data_req.Cyc && bus_data_req.Stb && !bus_data_rsp.Stall;
-      respond = bus_data_rsp.Ack || bus_data_rsp.Err;
    end
 
    always_ff @(posedge clock) begin
@@ -93,7 +98,7 @@ module riscv_memory_queue_tb;
          end
          if (accept) begin
             if (requests >= $size(ADDRS) || bus_data_req.Adr != ADDRS[requests]
-                || bus_data_req.Sel != SELECTS[requests] || bus_data_req.We != (requests inside {2, 5}))
+               || bus_data_req.Sel != SELECTS[requests] || bus_data_req.We != (requests inside {2, 5}))
                $fatal(1, "out-of-order or unexpected request %0d: %h", requests, bus_data_req.Adr);
             pending[queued - int'(respond)] <= bus_data_req;
             deadline[queued - int'(respond)] <= cycles + 12;
@@ -101,17 +106,17 @@ module riscv_memory_queue_tb;
             if (requests == 1 && queued == 1 && !respond) saw_overlap <= 1;
          end
          if (dut.riscv_exu.mem_valid && dut.riscv_exu.mem_trap.valid
-             && dut.riscv_exu.mem_rvfi.pc_rdata == FAULT_LOAD) saw_younger_fault <= 1;
+            && dut.riscv_exu.mem_rvfi.pc_rdata == FAULT_LOAD) saw_younger_fault <= 1;
 
          if (rvfi_valid[0]) begin
             if (rvfi[0].trap) begin
                if (traps == 0) begin
                   if (!saw_younger_fault || rvfi[0].pc_rdata != FAULT_STORE || dut.trap.cause != 7
-                      || dut.trap.value != 16 || ras_error.site != riscv_pkg::BUS_ERR)
+                     || dut.trap.value != 16 || ras_error.site != riscv_pkg::BUS_ERR)
                      $fatal(1, "older store fault must win over the completed younger load fault");
                end else if (traps == 1) begin
                   if (requests != 9 || rvfi[0].pc_rdata != TIMEOUT_PC || dut.trap.cause != 5
-                      || dut.trap.value != 28 || ras_error.site != riscv_pkg::BUS_TIMEOUT)
+                     || dut.trap.value != 28 || ras_error.site != riscv_pkg::BUS_TIMEOUT)
                      $fatal(1, "timeout must abort the second outstanding read and report the oldest");
                end else $fatal(1, "unexpected extra trap");
                traps <= traps + 1;
@@ -137,6 +142,7 @@ module riscv_memory_queue_tb;
       end
    end
 
+   // Reset and watchdog
    initial begin
       #20 reset = 0;
       #10000 $fatal(1, "memory queue timeout");

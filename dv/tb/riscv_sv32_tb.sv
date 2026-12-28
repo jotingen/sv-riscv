@@ -19,6 +19,7 @@ module riscv_sv32_tb;
 
    riscv_top #(.FETCH_LINES(1)) dut (.*);
 
+   // Translation test program
    function automatic logic [31:0] instruction(input logic [31:0] addr);
       case (addr)
          'h0200: return 'h800000b7; // lui x1,0x80000
@@ -57,6 +58,7 @@ module riscv_sv32_tb;
       endcase
    endfunction
 
+   // Physical memory responses and trap checks
    always_ff @(posedge clock) begin
       bus_inst_rsp <= '0;
       bus_data_rsp <= '0;
@@ -95,6 +97,7 @@ module riscv_sv32_tb;
       end
    end
 
+   // Reset and watchdog
    initial begin
       repeat (2) @(negedge clock);
       reset = 0;
@@ -118,13 +121,13 @@ module riscv_sv32_tb;
                   if (rvfi[0].mode != riscv_pkg::PRIV_S || dut.csr.scause != 13)
                      $fatal(1, "incorrect delegated load page fault");
                   if (!entered_handler) begin
-                     if (loads != 2 || !dut.csr.mstatus.SPP ||
-                         dut.csr.sepc != 'h40000024 || dut.csr.stval != 'h40002000)
+                     if (loads != 2 || !dut.csr.mstatus.SPP
+                        || dut.csr.sepc != 'h40000024 || dut.csr.stval != 'h40002000)
                         $fatal(1, "incorrect supervisor unmapped-page trap");
                      entered_handler = 1;
                   end else begin
-                     if (loads != 3 || dut.csr.mstatus.SPP ||
-                         dut.csr.sepc != 'h4000300c || dut.csr.stval != 'h40001000)
+                     if (loads != 3 || dut.csr.mstatus.SPP
+                        || dut.csr.sepc != 'h4000300c || dut.csr.stval != 'h40001000)
                         $fatal(1, "incorrect user protection trap");
                      $display("riscv_sv32_tb passed");
                      passed = 1;
@@ -133,8 +136,8 @@ module riscv_sv32_tb;
                   end
                end
                'h40003004: begin
-                  if (rvfi[0].trap || rvfi[0].mode != riscv_pkg::PRIV_U ||
-                      rvfi[0].rd_wdata != 'habcdef01)
+                  if (rvfi[0].trap || rvfi[0].mode != riscv_pkg::PRIV_U
+                     || rvfi[0].rd_wdata != 'habcdef01)
                      $fatal(1, "user translated load failed");
                   loads++;
                end

@@ -68,46 +68,48 @@ module riscv_mmu_port #(
    logic fault_now, walk_now;
    riscv_pkg::bus_error_t driver_rsp_error;
 
+   // -----------------
+   // TLB lookup
+   // -----------------
    always_comb begin
       hit = 1'b0;
       hit_megapage = 1'b0;
       hit_pte = '0;
       for (int i = 0; i < TLB_ENTRIES; i++) begin
          if (tlb_valid[i] && tlb_vpn[i][19:10] == req_addr[31:22]
-             && (tlb_megapage[i] || tlb_vpn[i][9:0] == req_addr[21:12])) begin
+            && (tlb_megapage[i] || tlb_vpn[i][9:0] == req_addr[21:12])) begin
             hit = 1'b1;
             hit_megapage = tlb_megapage[i];
             hit_pte = tlb_pte[i];
          end
       end
-      permitted = riscv_pkg::sv32_permitted(hit_pte[7:0], mmu.user, mmu.sum, mmu.mxr, FETCH,
-         req_store);
-      // A leaf above 4 GiB is outside the 32-bit bus: an access fault.
-      too_high = |hit_pte[31:30];
-      physical_addr =
-         hit_megapage ? {hit_pte[29:20], req_addr[21:0]} : {hit_pte[29:10], req_addr[11:0]};
-      negative_hit = negative_valid && negative_vpn == req_addr[31:12];
-
-      forward = state == IDLE && (!mmu.translate || (hit && permitted && !too_high));
-      // Faults wait for the driver to drain so responses stay in order.
-      fault_now =
-         state == IDLE && mmu.translate && req_vld && !flush && !reset && driver_idle
-         && ((hit && (!permitted || too_high)) || (!hit && negative_hit));
-      walk_now =
-         state == IDLE && mmu.translate && req_vld && !flush && !reset && !hit && !negative_hit;
-
-      req_ack = forward ? driver_req_ack : fault_now;
-      idle = state == IDLE && driver_idle;
-      rsp_vld = state == FAULT && !flush && !reset || driver_rsp_vld;
-      rsp_err = state == FAULT ? fault_access : driver_rsp_err;
-      rsp_page_fault = state == FAULT && !fault_access;
-      rsp_error = state == FAULT ? '0 : driver_rsp_error;
-      rsp_addr = request_va;
-
-      walk_req.valid = state == WALK && !walk_issued;
-      walk_req.va = walk_va;
-      walk_req.root_ppn = mmu.root_ppn;
    end
+   assign permitted = riscv_pkg::sv32_permitted(hit_pte[7:0], mmu.user, mmu.sum, mmu.mxr, FETCH, req_store);
+   // A leaf above 4 GiB is outside the 32-bit bus: an access fault.
+   assign too_high = |hit_pte[31:30];
+   assign physical_addr =
+      hit_megapage ? {hit_pte[29:20], req_addr[21:0]} : {hit_pte[29:10], req_addr[11:0]};
+   assign negative_hit = negative_valid && negative_vpn == req_addr[31:12];
+
+   // Request routing and response selection
+   assign forward = state == IDLE && (!mmu.translate || (hit && permitted && !too_high));
+   // Faults wait for the driver to drain so responses stay in order.
+   assign fault_now =
+        state == IDLE && mmu.translate && req_vld && !flush && !reset && driver_idle
+      && ((hit && (!permitted || too_high)) || (!hit && negative_hit));
+   assign walk_now = state == IDLE && mmu.translate && req_vld && !flush && !reset && !hit && !negative_hit;
+
+   assign req_ack = forward ? driver_req_ack : fault_now;
+   assign idle = state == IDLE && driver_idle;
+   assign rsp_vld = (state == FAULT && !flush && !reset) || driver_rsp_vld;
+   assign rsp_err = state == FAULT ? fault_access : driver_rsp_err;
+   assign rsp_page_fault = state == FAULT && !fault_access;
+   assign rsp_error = state == FAULT ? '0 : driver_rsp_error;
+   assign rsp_addr = request_va;
+
+   assign walk_req.valid = state == WALK && !walk_issued;
+   assign walk_req.va = walk_va;
+   assign walk_req.root_ppn = mmu.root_ppn;
 
    riscv_wishbone_driver #(
       .TIMEOUT(TIMEOUT),
@@ -135,6 +137,7 @@ module riscv_mmu_port #(
       .bus_rsp(bus_rsp)
    );
 
+   // Request sequencing and TLB refill
    always_ff @(posedge clock) begin
       if (reset) begin
          state <= IDLE;
@@ -182,7 +185,8 @@ module riscv_mmu_port #(
                         tlb_vpn[tlb_next] <= walk_va[31:12];
                         tlb_megapage[tlb_next] <= walk_rsp.megapage;
                         tlb_pte[tlb_next] <= walk_rsp.pte;
-                        tlb_next <= tlb_next == TLB_INDEX_WIDTH'(TLB_ENTRIES - 1)
+                        tlb_next <=
+                             tlb_next == TLB_INDEX_WIDTH'(TLB_ENTRIES - 1)
                            ? '0 : tlb_next + 1'b1;
                      end
                   end

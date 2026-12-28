@@ -39,15 +39,18 @@ module riscv_ifu_wishbone_case #(parameter bit FETCH_LINES = 0) (output bit done
 
    riscv_ifu #(.FETCH_LINES(FETCH_LINES)) dut (.br_update('0), .br_invalidate(1'b0), .*);
    always #5 clock = ~clock;
+
+   // Discarded-fetch RAS checks
    always @(posedge clock) begin
       if (!reset && !done && ras_error.valid) begin
          if (ras_error.sev != riscv_pkg::RAS_UED || ras_error.c || ras_error.unit != riscv_pkg::RAS_UNIT_IFU_BUS
-             || ras_error.ec != riscv_pkg::RAS_EC_PROTOCOL_IO || ras_error.addr[31:8] != 24'h4)
+            || ras_error.ec != riscv_pkg::RAS_EC_PROTOCOL_IO || ras_error.addr[31:8] != 24'h4)
             $fatal(1, "unexpected fetch RERI event %p", ras_error);
          ued_events++;
       end
    end
 
+   // Instruction memory and Wishbone response model
    function automatic logic [31:0] word_data(input logic [31:0] addr);
       // 0x202 and 0x3fe start "addi x5,x0,5" split across two words.
       case (addr)
@@ -130,7 +133,7 @@ module riscv_ifu_wishbone_case #(parameter bit FETCH_LINES = 0) (output bit done
       flush = 0;
       while (!ifu_vld) @(negedge clock);
       if (!ifu.fault || ifu.addr !== 32'h3fe || ifu.fault_addr !== 32'h400
-          || ifu.fault_error.status != riscv_pkg::BUS_ERR)
+         || ifu.fault_error.status != riscv_pkg::BUS_ERR)
          $fatal(1, "straddling fetch fault addr=%h fault_addr=%h", ifu.addr, ifu.fault_addr);
       if (!bus_fault) $fatal(1, "fetch fault diagnostic was not set");
       if (ued_events != 0) $fatal(1, "fetch error logged before it was discarded");

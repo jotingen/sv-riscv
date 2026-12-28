@@ -43,6 +43,7 @@ module riscv_rob_tb;
    );
    always #5 clock = ~clock;
 
+   // Reorder-buffer test program
    function automatic logic [31:0] instruction(input logic [31:0] addr);
       if (addr >= 'h218 && addr < ADDS_END) return 32'h00120213;  // addi x4,x4,1
       case (addr)
@@ -68,6 +69,7 @@ module riscv_rob_tb;
       endcase
    endfunction
 
+   // Bus model, retirement, and rename accounting
    always_ff @(posedge clock) begin
       if (reset) begin
          bus_inst_rsp <= '0;
@@ -92,7 +94,7 @@ module riscv_rob_tb;
          if (dut.riscv_exu.dispatch && dut.riscv_exu.renamed.idu.addr == SQUASHED_ADD)
             add_queued <= 1;
          if (flushed && (dut.riscv_exu.issue_stage.iq_valid != 0 || dut.riscv_exu.ordered_pending
-                         || dut.riscv_exu.read_valid != 0 || dut.riscv_exu.exec_valid != 0))
+                        || dut.riscv_exu.read_valid != 0 || dut.riscv_exu.exec_valid != 0))
             $fatal(1, "execution pipeline did not clear after flush");
          flushed <= dut.riscv_exu.flush;
          // Every physical register is x0, committed, renamed by a ROB entry, or free.
@@ -165,6 +167,7 @@ module riscv_rob_tb;
       end
    end
 
+   // Reset and watchdog
    initial begin
       riscv_pkg::ras_error_t bus_error;
       bus_error = '0;

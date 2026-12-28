@@ -25,10 +25,12 @@ module riscv_csr_tb;
    riscv_csr dut (.*);
    always #5 clock = ~clock;
 
+   // Result checker
    task automatic check(input logic condition, input string message);
       if (!condition) $fatal(1, "%s", message);
    endtask
 
+   // CSR, trap, and counter stimulus
    initial begin
       regs = CSR_RESET;
       check(csr_read(regs, CSR_ADDR_MISA) == 32'h4014_1105, "misa reset is not RV32IMAC with S/U");
@@ -94,8 +96,8 @@ module riscv_csr_tb;
       @(negedge clock);
       check(!csr.mstatus.MIE && csr.mstatus.MPIE, "MRET with MPIE clear");
       mret = 0;
-      check(csr.mepc == 32'h0 && csr.mstatus.MPP == riscv_pkg::PRIV_U &&
-         priv == riscv_pkg::PRIV_M, "MRET mepc or privilege");
+      check(csr.mepc == 32'h0 && csr.mstatus.MPP == riscv_pkg::PRIV_U
+         && priv == riscv_pkg::PRIV_M, "MRET mepc or privilege");
 
       // Counters: mcycle every clock, minstret on retire, both inhibited by mcountinhibit.
       begin

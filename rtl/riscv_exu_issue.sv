@@ -54,6 +54,7 @@ module riscv_exu_issue #(
    logic [LANES-1:0] select_valid;
    assign ordered = ordered_entry.payload;
 
+   // Operand readiness and forwarding
    // A selected consumer reads after the current ALU results reach the PRF.
    function automatic logic source_available(input logic ready, input logic [PTAG_BITS-1:0] src);
       logic available;
@@ -78,6 +79,9 @@ module riscv_exu_issue #(
    assign renamed_r1 = prf_ready[incoming.ps1] | woken(incoming.ps1);
    assign renamed_r2 = prf_ready[incoming.ps2] | woken(incoming.ps2);
 
+   // ------------------------------
+   // Issue selection and compaction
+   // ------------------------------
    always_comb begin
       // Oldest-first pick of up to ALU_UNITS ready entries.
       picks = '0;
@@ -138,6 +142,7 @@ module riscv_exu_issue #(
       ordered_ready = !ordered_pending || select_valid[ORDERED_LANE];
    end
 
+   // Queue and read-lane state
    always_ff @(posedge clock) begin
       if (reset || flush) begin
          iq_valid <= '0;

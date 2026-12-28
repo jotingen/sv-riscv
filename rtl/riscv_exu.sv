@@ -215,6 +215,9 @@ module riscv_exu #(
    logic [$bits(riscv_pkg::op)-1:0] op_bits;
    logic op_onehot, op_supported, decode_bad;
 
+   // ----------------------------
+   // Decode and dispatch controls
+   // ----------------------------
    // Exactly one bit set, as a log-depth (any, more than one) reduction tree.
    function automatic logic onehot(input logic [$bits(riscv_pkg::op)-1:0] bits);
       logic [$bits(riscv_pkg::op)-1:0] any, multi;
@@ -247,15 +250,7 @@ module riscv_exu #(
       : ctl_flush;
    assign ctl_special = ctl_branch ? ctl_redirect : ctl_special_raw;
 
-   always_comb begin
-      br_update.conditional = retire && rob_br_cond[head];
-      br_update.indirect = retire && rob_br_indirect[head];
-      br_update.taken = rob_br_taken[head];
-      br_update.predicted_taken = rob_br_predicted[head];
-      br_update.pc = ret_rvfi.pc_rdata;
-      br_update.target = ret_rvfi.pc_wdata;
-      br_update.history = rob_br_history[head];
-   end
+   // Issue-lane wiring
    genvar lane;
    generate
       for (lane = 0; lane < ISSUE_LANES; lane = lane + 1) begin : g_lane
@@ -280,7 +275,7 @@ module riscv_exu #(
          if (md_free[u]) md_sel = MD_SEL_BITS'(u);
       end
       ordered_lane_free =
-          ~read_valid[ORDERED_LANE]
+           ~read_valid[ORDERED_LANE]
          & ~exec_valid[ORDERED_LANE]
          & ~spec_block
          & ~lost_block;
@@ -294,8 +289,10 @@ module riscv_exu #(
          | (exec_valid[ORDERED_LANE] && ordered_exec.uop.unit_sel == UNIT_CTL);
       serial_control_pending =
            (ordered_pending && ordered.unit_sel == UNIT_CTL && ordered.serial_ctl)
-         | (read_valid[ORDERED_LANE] && read_uop[ORDERED_LANE].unit_sel == UNIT_CTL
-            && read_uop[ORDERED_LANE].serial_ctl)
+         | (  read_valid[ORDERED_LANE]
+            && read_uop[ORDERED_LANE].unit_sel == UNIT_CTL
+            && read_uop[ORDERED_LANE].serial_ctl
+           )
          | (exec_valid[ORDERED_LANE] && ordered_exec.uop.unit_sel == UNIT_CTL && ordered_exec.uop.serial_ctl);
    end
 
@@ -376,7 +373,8 @@ module riscv_exu #(
          irq_pending & ((~irq_deleg & {32{m_irq_enabled}}) | (irq_deleg & {32{s_irq_enabled}}));
       irq_any = |irq_pending;
       irq_code =
-         irq_enabled[11] ? 5'd11
+           irq_enabled[11]
+         ? 5'd11
          : irq_enabled[3] ? 5'd3
          : irq_enabled[7] ? 5'd7
          : irq_enabled[9] ? 5'd9
@@ -396,10 +394,10 @@ module riscv_exu #(
       irq_block = |irq_enabled && !(idu.op.WFI && !idu.fault);
       irq_take =
            rob_empty
-         && !reset
-         && !int_pending
+         &&!reset
+         &&!int_pending
          && |irq_enabled
-         && !(idu_vld && idu.op.WFI && !idu.fault);
+         &&!(idu_vld && idu.op.WFI && !idu.fault);
 
       op_bits = idu.op;
       op_onehot = onehot(op_bits);
@@ -434,45 +432,54 @@ module riscv_exu #(
       end
       hw_take =
            rob_empty
-         && !reset
-         && !int_pending
-         && !irq_take
+         &&!reset
+         &&!int_pending
+         &&!irq_take
          && idu_vld
          && hw_ras.valid;
       unsupported_instruction =
            rob_empty
-         && !reset
-         && !int_pending
-         && !irq_take
+         &&!reset
+         &&!int_pending
+         &&!irq_take
          && idu_vld
-         && !op_supported;
+         &&!op_supported;
 
       renamed.idu = idu;
-      renamed.unit_sel = alu_supported ? UNIT_ALU : ctl_supported ? UNIT_CTL
-                       : lsu_supported ? UNIT_LSU : UNIT_MD;
+      renamed.unit_sel =
+           alu_supported
+         ? UNIT_ALU
+         : ctl_supported ? UNIT_CTL
+         : lsu_supported ? UNIT_LSU
+         : UNIT_MD;
       renamed.serial_ctl = is_system;
       renamed.tag = tail;
       renamed.pd = renamed_pd;
 
       class_ready =
            (alu_supported && alu_ready)
-         | (!alu_supported && ordered_ready
-            && (!is_system || (rob_empty && !wfi_wait)));
+         | (  !alu_supported
+            && ordered_ready
+            && (!is_system || (rob_empty && !wfi_wait))
+           );
       idu_ready =
            !reset
-         && !int_pending
-         && !spec_block
-         && !lost_block
-         && !mem_fault_valid
+         &&!int_pending
+         &&!spec_block
+         &&!lost_block
+         &&!mem_fault_valid
          && (!control_pending || (SPECULATE_ALU && alu_supported && !serial_control_pending))
-         && !rob_full
+         &&!rob_full
          && (idu.rd == 0 || alloc_valid)
-         && !hw_ras.valid
-         && !irq_block
+         &&!hw_ras.valid
+         &&!irq_block
          && class_ready;
       dispatch = idu_vld && idu_ready;
    end
 
+   // ---------------------
+   // Writeback and wake-up
+   // ---------------------
    always_comb begin
       for (int u = 0; u < ALU_UNITS; u++) begin
          wb[WB_ALU+u] = '0;
@@ -515,16 +522,17 @@ module riscv_exu #(
 
    // Destinations written to the PRF on this edge wake waiting sources. A flush
    // empties the scheduler, so wakeup need not wait for it.
-   always_comb begin
-      for (int port = 0; port < WB_PORTS; port++) begin
-         wake_valid[port] =
-              wb[port].valid
-            & ~wb[port].no_write
-            & (wb[port].pd != 0);
-         wake_pd[port] = wb[port].pd;
-      end
+   for (genvar port = 0; port < WB_PORTS; port++) begin : g_wakeup
+      assign wake_valid[port] =
+           wb[port].valid
+         & ~wb[port].no_write
+         & (wb[port].pd != 0);
+      assign wake_pd[port] = wb[port].pd;
    end
 
+   // ---------------------
+   // Retirement and traps
+   // ---------------------
    always_comb begin
       rob_empty = count == 0;
       // Head retirement. A lost unit result retires as a Hardware Error trap at
@@ -609,6 +617,16 @@ module riscv_exu #(
       csr_write_data = spec_csr_write_data;
    end
 
+   // Predictor feedback at retirement
+   assign br_update.conditional = retire && rob_br_cond[head];
+   assign br_update.indirect = retire && rob_br_indirect[head];
+   assign br_update.taken = rob_br_taken[head];
+   assign br_update.predicted_taken = rob_br_predicted[head];
+   assign br_update.pc = ret_rvfi.pc_rdata;
+   assign br_update.target = ret_rvfi.pc_wdata;
+   assign br_update.history = rob_br_history[head];
+
+   // Pipeline stages
    riscv_exu_rename #(.PHYS_REGS(PHYS_REGS)) rename_stage (
       .clock(clock), .reset(reset), .flush(flush), .dispatch(dispatch), .commit(commit),
       .rd(idu.rd), .rs1(idu.rs1), .rs2(idu.rs2),
@@ -663,6 +681,7 @@ module riscv_exu #(
       .md_start(md_vld), .md_done(md_done), .md_busy(md_busy), .md_result(md_result)
    );
 
+   // ROB and physical register state
    always_ff @(posedge clock) begin
       if (reset) begin
          head <= '0;
@@ -722,7 +741,7 @@ module riscv_exu #(
             end
          end
          if (mem_valid && mem_trap.valid && !flush
-             && (!mem_fault_valid || tag_t'(mem_tag - head) < tag_t'(mem_fault_tag - head))) begin
+            && (!mem_fault_valid || tag_t'(mem_tag - head) < tag_t'(mem_fault_tag - head))) begin
             mem_fault_valid <= 1'b1;
             mem_fault_tag <= mem_tag;
             mem_fault_trap <= mem_trap;

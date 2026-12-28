@@ -14,6 +14,11 @@ module riscv_exu_rename #(
    logic [PHYS_REGS-1:0] free, cused;
    ptag_t alloc_tag;
 
+   // Free-list priority encoder and map lookup
+   assign old_pd = map[rd];
+   assign pd = rd != 0 ? alloc_tag : '0;
+   assign ps1 = map[rs1];
+   assign ps2 = map[rs2];
    always_comb begin
       alloc_valid = 1'b0;
       alloc_tag = '0;
@@ -23,12 +28,9 @@ module riscv_exu_rename #(
             alloc_tag = ptag_t'(i);
          end
       end
-      old_pd = map[rd];
-      pd = rd != 0 ? alloc_tag : '0;
-      ps1 = map[rs1];
-      ps2 = map[rs2];
    end
 
+   // Speculative and committed map updates
    always_ff @(posedge clock) begin
       if (reset) begin
          for (int i = 0; i < PHYS_REGS; i++) begin

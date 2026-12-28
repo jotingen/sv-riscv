@@ -24,6 +24,7 @@ module riscv_clint (
    logic [31:0] read_data;
    logic mapped;
 
+   // Register write helper
    // Byte-lane merge of a partial Wishbone write into an existing register word.
    function automatic logic [31:0] merge(
       input logic [31:0] old,
@@ -34,9 +35,10 @@ module riscv_clint (
       return old;
    endfunction
 
+   // Wishbone read decode
+   assign access = bus_req.Cyc && bus_req.Stb;
+   assign offset = {bus_req.Adr[15:2], 2'b00};
    always_comb begin
-      access = bus_req.Cyc && bus_req.Stb;
-      offset = {bus_req.Adr[15:2], 2'b00};
       mapped = 1'b1;
       case (offset)
          MSIP: read_data = {31'b0, msip};
@@ -49,9 +51,11 @@ module riscv_clint (
             mapped = 1'b0;
          end
       endcase
-      irq_software = msip;
-      irq_timer = mtime >= mtimecmp;
    end
+
+   // Interrupts and timer state
+   assign irq_software = msip;
+   assign irq_timer = mtime >= mtimecmp;
 
    always_ff @(posedge clock) begin
       if (reset) begin

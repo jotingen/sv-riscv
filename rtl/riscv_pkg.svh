@@ -8,6 +8,7 @@ package riscv_pkg;
 
    typedef riscv_csr_pkg::csr_regs_t csr_t;
 
+   // Traps and privilege
    // Synchronous exception or interrupt: pc goes to mepc, value to mtval.
    typedef struct packed {
       logic valid;
@@ -56,6 +57,7 @@ package riscv_pkg;
       if (cause[31] && vector_mode) trap_vector = trap_vector + {25'b0, cause[4:0], 2'b00};
    endfunction
 
+   // Address translation
    // Sv32 translation context for one port, sampled at each lookup. translate is
    // set when satp.MODE is Sv32 and the effective privilege is S or U.
    typedef struct packed {
@@ -94,12 +96,14 @@ package riscv_pkg;
       logic privilege_ok, access_ok;
       privilege_ok = user ? flags[4] : (!flags[4] || (!fetch && sum));
       access_ok =
-         fetch ? flags[3]
+           fetch
+         ? flags[3]
          : store ? flags[2]
          : (flags[1] || (mxr && flags[3]));
       return privilege_ok && access_ok && flags[6] && !(store && !flags[7]);
    endfunction
 
+   // Bus outcomes and RAS events
    // Wishbone termination outcome reported by riscv_wishbone_driver with each
    // response. detail = {cycles waited in the bus cycle (saturating), Stall, Rty,
    // Err, Ack} sampled at termination.
@@ -282,6 +286,7 @@ package riscv_pkg;
       logic ILLEGAL;
    } op;
 
+   // Memory operand helpers
    function automatic logic [3:0] mem_byte_select(input logic [1:0] offset, input op ops);
       if (ops.LB || ops.LBU || ops.SB) return 4'b0001 << offset;
       if (ops.LH || ops.LHU || ops.SH) return 4'b0011 << offset;
@@ -306,6 +311,7 @@ package riscv_pkg;
       return shifted;
    endfunction
 
+   // Prediction and pipeline interfaces
    localparam int BR_HISTORY_BITS = 12;
    typedef struct packed {
       logic taken;

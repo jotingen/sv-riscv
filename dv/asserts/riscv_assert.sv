@@ -13,7 +13,7 @@ module riscv_assert (
    input riscv_pkg::idu_t idu
 );
 
-   //Wait for reset for most asserts
+   // Reset qualification
    logic reset_observed;
    logic enable_assert;
 
@@ -31,15 +31,9 @@ module riscv_assert (
 
    end
 
-   always_comb begin
+   assign enable_assert = reset_observed === 1'b1 && reset === 1'b0;
 
-      enable_assert <= '0;
-
-      if (reset_observed === '1 && reset === '0) enable_assert <= '1;
-
-   end
-
-   //Clock and reset should never be X
+   // Clock and reset integrity
    always @* begin
 
       clock_x_assert :
@@ -53,16 +47,13 @@ module riscv_assert (
    end
 
 
-   // These only cover coding errors and assumed-never protocol    violations. Fetch faults need no
-      // exemption: the IFU zeroes faulted instruction data, so a handled access fault still
-      // presents known values.
-
-   //Input: a slave that acknowledges a fetch must return known data (protocol)
+   // Fetch and decode interface checks
+   // A slave that acknowledges a fetch must return known data.
    ifu_x_assert :
    assert property (@(posedge clock) if (enable_assert) if (ifu_vld) !$isunknown(ifu))
    else $fatal(1, "%m assertion fail");
 
-   //Output: known fetch data must decode to known values (coding)
+   // Known fetch data must decode to known values.
    idu_x_assert :
    assert property (@(posedge clock) if (enable_assert) if (idu_vld) ^idu !== 'x)
    else $fatal(1, "%m assertion fail");

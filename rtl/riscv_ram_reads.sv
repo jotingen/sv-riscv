@@ -36,6 +36,9 @@ module riscv_ram_reads #(
    logic [2:0] terms;
    riscv_pkg::ras_error_t dropped, spurious;
 
+   // ----------------
+   // Request handshakes
+   // ----------------
    assign busy = count != 0;
    assign req_ready = count != 2 && !discarded && !flush;
    assign push = req_valid && req_ready;
@@ -48,20 +51,23 @@ module riscv_ram_reads #(
       bus_req.Sel = queue[sent[0]].sel;
    end
 
+   // Response handshakes
+   assign accept = bus_req.Stb && !bus_rsp.Stall;
+   assign live = busy && (sent != 0 || accept);
+   assign terms = {bus_rsp.Rty, bus_rsp.Err, bus_rsp.Ack};
+   assign terminated = live && terms != 0;
+   assign timeout = TIMEOUT != 0 && busy && !terminated && at_limit;
+   assign finish = terminated || timeout;
+   assign remaining = count - 2'(finish);
+   assign wait_inc = wait_count != '1 ? wait_count + 1'b1 : wait_count;
+   // Not gated by this cycle's flush (kept off that path); the consumer
+   // discards a response that arrives with a flush.
+   assign rsp_valid = finish && !discarded;
+   assign rsp_token = queue[0].token;
+   assign rsp_data = timeout ? '0 : bus_rsp.Data;
+
+   // Response status and RAS events
    always_comb begin
-      accept = bus_req.Stb && !bus_rsp.Stall;
-      live = busy && (sent != 0 || accept);
-      terms = {bus_rsp.Rty, bus_rsp.Err, bus_rsp.Ack};
-      terminated = live && terms != 0;
-      timeout = TIMEOUT != 0 && busy && !terminated && at_limit;
-      finish = terminated || timeout;
-      remaining = count - 2'(finish);
-      wait_inc = wait_count != '1 ? wait_count + 1'b1 : wait_count;
-      // Not gated by this cycle's flush (kept off that path); the consumer
-      // discards a response that arrives with a flush.
-      rsp_valid = finish && !discarded;
-      rsp_token = queue[0].token;
-      rsp_data = timeout ? '0 : bus_rsp.Data;
       rsp_error.detail = {wait_count, bus_rsp.Stall, terms};
       if (timeout) rsp_error.status = riscv_pkg::BUS_TIMEOUT;
       else if ((terms & (terms - 3'd1)) != 0) rsp_error.status = riscv_pkg::BUS_MULTI;
@@ -81,6 +87,7 @@ module riscv_ram_reads #(
       spurious.detail = {10'b0, count, bus_rsp.Stall, terms};
    end
 
+   // Queue and timeout state
    always_ff @(posedge clock) begin
       if (reset) begin
          count <= '0;

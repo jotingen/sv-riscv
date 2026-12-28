@@ -24,6 +24,7 @@ module riscv_reri_tb;
    always #5 clock = ~clock;
 
    // Single-beat Wishbone access; the bank acknowledges every access next cycle.
+   // Wishbone access helpers
    task automatic access(
       input logic write,
       input logic [31:0] addr,
@@ -60,6 +61,7 @@ module riscv_reri_tb;
    // Presents one error event for a single cycle. The decode fields are derived
    // from pc so each logged record is distinguishable: insn = ~pc, seq = pc >> 2,
    // unit = 2, site = pc[7:0], detail = pc[15:0] ^ 16'h5a5a.
+   // Error injection and record checking
    task automatic report(
       input logic [1:0] sev,
       input logic c,
@@ -108,6 +110,7 @@ module riscv_reri_tb;
                 ras_signal_platform);
    endtask
 
+   // Directed error-bank sequence
    initial begin
       bus_req = '0;
       repeat (2) @(negedge clock);

@@ -36,35 +36,39 @@ module riscv_exu_ctl (
    logic [11:0] csr_addr;
    logic [31:0] csr_source, csr_old, csr_value, mcounteren, scounteren;
 
-   always_comb begin
-      branch_taken =
-           (idu.op.BEQ && rs1_data == rs2_data)
-         | (idu.op.BNE && rs1_data != rs2_data)
-         | (idu.op.BLT && $signed(rs1_data) < $signed(rs2_data))
-         | (idu.op.BGE && $signed(rs1_data) >= $signed(rs2_data))
-         | (idu.op.BLTU && rs1_data < rs2_data)
-         | (idu.op.BGEU && rs1_data >= rs2_data);
-      target = idu.addr + idu.immed;
-      if (idu.op.JALR) target = (rs1_data + idu.immed) & 32'hfffffffe;
+   // Branch resolution
+   assign branch_taken =
+        (idu.op.BEQ && rs1_data == rs2_data)
+      | (idu.op.BNE && rs1_data != rs2_data)
+      | (idu.op.BLT && $signed(rs1_data) < $signed(rs2_data))
+      | (idu.op.BGE && $signed(rs1_data) >= $signed(rs2_data))
+      | (idu.op.BLTU && rs1_data < rs2_data)
+      | (idu.op.BGEU && rs1_data >= rs2_data);
+   assign target =
+        idu.op.JALR === 1'b1
+      ? (rs1_data + idu.immed) & 32'hfffffffe
+      : idu.addr + idu.immed;
 
-      csr_imm = idu.op.CSRRWI || idu.op.CSRRSI || idu.op.CSRRCI;
-      csr_op = csr_imm || idu.op.CSRRW || idu.op.CSRRS || idu.op.CSRRC;
-      csr_addr = idu.data[31:20];
-      csr_source = csr_imm ? {27'b0, idu.data[19:15]} : rs1_data;
-      // CSRRS/CSRRC with x0 or a zero immediate read without writing.
-      csr_writes = idu.op.CSRRW || idu.op.CSRRWI || idu.data[19:15] != 0;
-      // cycle/time/instret and their high halves are gated by mcounteren in S
-      // mode and by both counter-enable registers in U mode.
-      mcounteren = csr.mcounteren;
-      scounteren = csr.scounteren;
-      counter_enabled =
-         csr_addr[11:8] != 4'hC || csr_addr[6:2] != 0 || priv == PRIV_M
-         || (mcounteren[csr_addr[4:0]] && (priv == PRIV_S || scounteren[csr_addr[4:0]]));
-      csr_legal =
-         riscv_csr_pkg::csr_access_legal(csr_addr, priv, csr_writes)
-         && counter_enabled
-         && !(csr_addr == riscv_csr_pkg::CSR_ADDR_SATP && priv == PRIV_S && csr.mstatus.TVM);
-      csr_old = riscv_csr_pkg::csr_read(csr, csr_addr);
+   // CSR access and privilege checks
+   assign csr_imm = idu.op.CSRRWI || idu.op.CSRRSI || idu.op.CSRRCI;
+   assign csr_op = csr_imm || idu.op.CSRRW || idu.op.CSRRS || idu.op.CSRRC;
+   assign csr_addr = idu.data[31:20];
+   assign csr_source = csr_imm ? {27'b0, idu.data[19:15]} : rs1_data;
+   // CSRRS/CSRRC with x0 or a zero immediate read without writing.
+   assign csr_writes = idu.op.CSRRW || idu.op.CSRRWI || idu.data[19:15] != 0;
+   // cycle/time/instret and their high halves are gated by mcounteren in S
+   // mode and by both counter-enable registers in U mode.
+   assign mcounteren = csr.mcounteren;
+   assign scounteren = csr.scounteren;
+   assign counter_enabled =
+        csr_addr[11:8] != 4'hC || csr_addr[6:2] != 0 || priv == PRIV_M
+      || (mcounteren[csr_addr[4:0]] && (priv == PRIV_S || scounteren[csr_addr[4:0]]));
+   assign csr_legal =
+        riscv_csr_pkg::csr_access_legal(csr_addr, priv, csr_writes)
+      && counter_enabled
+      &&!(csr_addr == riscv_csr_pkg::CSR_ADDR_SATP && priv == PRIV_S && csr.mstatus.TVM);
+   assign csr_old = riscv_csr_pkg::csr_read(csr, csr_addr);
+   always_comb begin
       // The external S interrupt line is visible in mip/sip.SEIP but read-modify-
       // write instructions only update the software-writable bit.
       csr_value = csr_old;
@@ -72,23 +76,29 @@ module riscv_exu_ctl (
          csr_value[9] = csr_old[9] | seip_external;
       if (csr_addr == riscv_csr_pkg::CSR_ADDR_SIE || csr_addr == riscv_csr_pkg::CSR_ADDR_SIP)
          csr_value &= csr.mideleg;
+   end
 
-      // MRET needs M mode; SRET, SFENCE.VMA, and WFI need at least S mode, and
-      // mstatus.TSR/TVM/TW trap them from S mode.
-      privileged_illegal =
-         (idu.op.MRET && priv != PRIV_M)
-         || (idu.op.SRET && (priv == PRIV_U || (priv == PRIV_S && csr.mstatus.TSR)))
-         || (idu.op.SFENCE_VMA && (priv == PRIV_U || (priv == PRIV_S && csr.mstatus.TVM)))
-         || (idu.op.WFI && (priv == PRIV_U || (priv == PRIV_S && csr.mstatus.TW)));
+   // MRET needs M mode; SRET, SFENCE.VMA, and WFI need at least S mode, and
+   // mstatus.TSR/TVM/TW trap them from S mode.
+   assign privileged_illegal =
+        (idu.op.MRET && priv != PRIV_M)
+      || (idu.op.SRET && (priv == PRIV_U || (priv == PRIV_S && csr.mstatus.TSR)))
+      || (idu.op.SFENCE_VMA && (priv == PRIV_U || (priv == PRIV_S && csr.mstatus.TVM)))
+      || (idu.op.WFI && (priv == PRIV_U || (priv == PRIV_S && csr.mstatus.TW)));
 
-      done = vld && !reset;
-      rvfi_valid = done;
+   // -------------------------------
+   // Writeback, redirects, and traps
+   // -------------------------------
+   assign done = vld && !reset;
+   assign rvfi_valid = done;
+   assign csr_write_addr = csr_addr;
+   assign flush_seq = idu.seq + 1'b1;
+   always_comb begin
       register_write_en = done && (idu.op.JAL || idu.op.JALR || csr_op) && idu.rd != 0;
       register_write = register_write_en ? idu.rd : 5'b0;
       register_write_data = '0;
       if (register_write_en) register_write_data = csr_op ? csr_value : idu.addr_next;
       csr_write_en = done && csr_op && csr_writes && csr_legal;
-      csr_write_addr = csr_addr;
       csr_write_data = csr_source;
       if (idu.op.CSRRS || idu.op.CSRRSI) csr_write_data = csr_old | csr_source;
       if (idu.op.CSRRC || idu.op.CSRRCI) csr_write_data = csr_old & ~csr_source;
@@ -96,7 +106,6 @@ module riscv_exu_ctl (
          csr_write_data = (csr_write_data & csr.mideleg) | (csr_old & ~csr.mideleg);
       flush = done && (branch_taken || idu.op.JAL || idu.op.JALR);
       flush_addr = target;
-      flush_seq = idu.seq + 1'b1;
       // FENCE.I and SFENCE.VMA discard prefetched instructions so later fetches
       // observe stores and new translations.
       sfence = done && idu.op.SFENCE_VMA;
@@ -118,6 +127,7 @@ module riscv_exu_ctl (
          flush = 1'b1;
          flush_addr = csr.sepc;
       end
+      // Exception priority and hardware-error record
       trap = '0;
       ras_error = '0;
       if (done && (idu.op.ECALL || idu.op.EBREAK || idu.op.ILLEGAL || idu.fault
@@ -132,8 +142,9 @@ module riscv_exu_ctl (
          end else if (idu.fault) begin
             trap.cause = 32'd1;
             trap.value = idu.fault_addr;
-            ras_error = riscv_pkg::bus_ras(idu.fault_error, riscv_pkg::RAS_UNIT_IFU_BUS, 1'b1,
-               1'b0, idu.fault_addr);
+            ras_error =
+               riscv_pkg::bus_ras(idu.fault_error, riscv_pkg::RAS_UNIT_IFU_BUS, 1'b1,
+                  1'b0, idu.fault_addr);
             ras_error.pc = idu.addr;
             ras_error.seq = idu.seq[31:0];
          end else if (idu.op.ILLEGAL || csr_op || privileged_illegal) begin
@@ -158,6 +169,10 @@ module riscv_exu_ctl (
          flush_addr = riscv_pkg::trap_vector(csr, priv, trap.cause);
       end
 
+   end
+
+   // Retirement record
+   always_comb begin
       rvfi = '0;
       rvfi.order = idu.seq;
       rvfi.insn = idu.data;

@@ -169,6 +169,9 @@ module riscv_idu #(
    logic [31:0] shamt;
    logic        amo;
 
+   // ---------------------
+   // Opcode and field decode
+   // ---------------------
    riscv_decode decode (
       .data       (ifu.data),
       .ADD        (dcd_ADD),
@@ -315,6 +318,7 @@ module riscv_idu #(
       .zimm       ()
    );
 
+   // Operand and immediate expansion
    always_comb begin
       idu_next = '0;
       idu_next.seq = seq;
@@ -654,6 +658,7 @@ module riscv_idu #(
          end
       end
 
+      // Compressed legality and hints
       // RV32C reserves zero stack-adjust/LUI immediates, but defines no-op hints.
       if (  (dcd_C_ADDI4SPN && ifu.data[12:5] == 0)
          || ((dcd_C_ADDI16SP || dcd_C_LUI) && {ifu.data[12], ifu.data[6:2]} == 0)
@@ -664,8 +669,9 @@ module riscv_idu #(
       // HINTs with rd=x0: C.LI, C.SLLI, and C.MV execute as a canonical NOP.
       if (  (ifu.data[1:0] == 2'b01 && ifu.data[15:13] == 3'b010 && ifu.data[11:7] == 0)
          || (ifu.data[1:0] == 2'b10 && ifu.data[15:12] == 4'b0000 && ifu.data[11:7] == 0)
-         || (ifu.data[1:0] == 2'b10 && ifu.data[15:13] == 3'b100
-            && ifu.data[11:7] == 0 && ifu.data[6:2] != 0)
+         || (  ifu.data[1:0] == 2'b10 && ifu.data[15:13] == 3'b100
+            && ifu.data[11:7] == 0 && ifu.data[6:2] != 0
+            )
       ) begin
          idu_next.op = '0;
          idu_next.op.ADDI = 1'b1;
@@ -698,7 +704,7 @@ module riscv_idu #(
          | idu_next.op.LB | idu_next.op.LBU | idu_next.op.LH | idu_next.op.LHU | idu_next.op.LW
          | idu_next.op.LR_W | idu_next.op.CSRRW | idu_next.op.CSRRS | idu_next.op.CSRRC;
       idu_next.rd_used =
-         !(  idu_next.op.BEQ | idu_next.op.BNE | idu_next.op.BLT | idu_next.op.BLTU
+          !(  idu_next.op.BEQ | idu_next.op.BNE | idu_next.op.BLT | idu_next.op.BLTU
            | idu_next.op.BGE | idu_next.op.BGEU
            | idu_next.op.SB | idu_next.op.SH | idu_next.op.SW
            | idu_next.op.ECALL | idu_next.op.EBREAK | idu_next.op.FENCE | idu_next.op.MRET
@@ -724,6 +730,9 @@ module riscv_idu #(
       if (!idu_next.rd_used) idu_next.rd = '0;
 
    end
+   // -------------------------
+   // Speculative decode queue
+   // -------------------------
    // Buffered instructions follow the predicted path; resolution can invalidate
    // the whole younger queue and restore the architectural instruction order.
    assign idu = queue[head];

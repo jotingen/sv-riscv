@@ -88,6 +88,7 @@ module riscv_imc_tb;
    // Byte-addressed memory on the EXU data port, answering the cycle after each strobe.
    // response_error selects the termination: 0 ACK, 1 ERR, 2 RTY, 3 none (the driver
    // times out); nothing is written on error.
+   // Memory bus model and oracle checks
    always @(posedge clock) begin
       if (reset) bus_rsp <= '0;
       else begin
@@ -160,6 +161,7 @@ module riscv_imc_tb;
    );
       return {f5, 2'b00, rs2, rs1, 3'b010, rd, 7'h2f};
    endfunction
+   // Instruction and event-driving helpers
    task automatic step();
       @(posedge clock);
       #1;
@@ -198,8 +200,9 @@ module riscv_imc_tb;
    );
       logic [31:0] old_pc;
       old_pc = pc;
-      expect_ras = ras(riscv_pkg::RAS_UNIT_EXU, site, riscv_pkg::RAS_EC_INTERNAL,
-                       riscv_pkg::RAS_TT_UNSPECIFIED, ait, ras_addr, insn);
+      expect_ras =
+         ras(riscv_pkg::RAS_UNIT_EXU, site, riscv_pkg::RAS_EC_INTERNAL,
+            riscv_pkg::RAS_TT_UNSPECIFIED, ait, ras_addr, insn);
       expect_ras.pc = addr;
       events.expect_trap(riscv_pkg::CAUSE_HARDWARE_ERROR, old_pc, 0);
       register_ras();
@@ -254,11 +257,11 @@ module riscv_imc_tb;
       while (!rvfi_valid[0]) step();
       seen |= idu.op;
       if (fetch_fault ? idu.op != 0 : !$onehot(idu.op)) $fatal(1, "ambiguous decode %h", insn);
-      if (rvfi_valid != 1 || rvfi[0].order != retired || rvfi[0].insn != insn ||
-          rvfi[0].pc_rdata != pc || rvfi[0].pc_wdata != next_pc ||
-          rvfi[0].rd_addr != rd || rvfi[0].rd_wdata != data ||
-          rvfi[0].trap != (cause >= 0) || rvfi[0].mode != old_priv ||
-          rvfi[0].intr != expect_intr)
+      if (rvfi_valid != 1 || rvfi[0].order != retired || rvfi[0].insn != insn
+         || rvfi[0].pc_rdata != pc || rvfi[0].pc_wdata != next_pc
+         || rvfi[0].rd_addr != rd || rvfi[0].rd_wdata != data
+         || rvfi[0].trap != (cause >= 0) || rvfi[0].mode != old_priv
+         || rvfi[0].intr != expect_intr)
          $fatal(1, "instruction %h pc=%h rd=%0d data=%h next=%h trap=%b",
                 insn, pc, rvfi[0].rd_addr, rvfi[0].rd_wdata,
                 rvfi[0].pc_wdata, rvfi[0].trap);
@@ -284,13 +287,16 @@ module riscv_imc_tb;
       if (rvfi_valid != 0 || !flush || flush_addr != vector)
          $fatal(1, "interrupt entry cause=%h flush=%h", trap.cause, flush_addr);
       step();
-      if (csr.mepc != return_pc || csr.mcause != cause || csr.mtval != 0 ||
-          csr.mstatus.MIE || !csr.mstatus.MPIE)
+      if (csr.mepc != return_pc || csr.mcause != cause || csr.mtval != 0
+         || csr.mstatus.MIE || !csr.mstatus.MPIE)
          $fatal(1, "interrupt CSR capture");
       pc = vector;
       expect_intr = 1;
    endtask
 
+   // --------------------
+   // Directed CPU program
+   // --------------------
    initial begin
       ifu = '0;
       bus_rsp = '0;
@@ -435,7 +441,7 @@ module riscv_imc_tb;
       run_insn('h30200073, 0, 0, csr.mepc);          // MRET to the ECALL
       // MRET returns to MPP (M, from the ECALL trap) and sets MPP to U.
       if (!mret_seen || !csr.mstatus.MPIE || csr.mstatus.MIE || csr.mstatus.MPP != 0
-          || priv != riscv_pkg::PRIV_M)
+         || priv != riscv_pkg::PRIV_M)
          $fatal(1, "MRET mstatus update");
       // SRET from M returns to S (sstatus.SPP); SFENCE.VMA is legal in S; ECALL
       // from S traps back to M with cause 9.
@@ -470,24 +476,28 @@ module riscv_imc_tb;
       // the custom retry code, with the transaction type, address, PC, instruction,
       // and the LSU bus unit/site of the failed termination.
       response_error = 1;
-      expect_ras = ras(riscv_pkg::RAS_UNIT_LSU_BUS, riscv_pkg::BUS_ERR, riscv_pkg::RAS_EC_PROTOCOL_IO,
-                       riscv_pkg::RAS_TT_READ, riscv_pkg::RAS_AIT_SPA, 'h123, i(0, 5, 10, 0, 3));
+      expect_ras =
+         ras(riscv_pkg::RAS_UNIT_LSU_BUS, riscv_pkg::BUS_ERR, riscv_pkg::RAS_EC_PROTOCOL_IO,
+            riscv_pkg::RAS_TT_READ, riscv_pkg::RAS_AIT_SPA, 'h123, i(0, 5, 10, 0, 3));
       run_insn(i(0, 5, 10, 0, 3), 0, 0, 0, 5, 'h123);
       response_error = 2;
-      expect_ras = ras(riscv_pkg::RAS_UNIT_LSU_BUS, riscv_pkg::BUS_RTY, riscv_pkg::RAS_EC_BUS_RETRY,
-                       riscv_pkg::RAS_TT_WRITE, riscv_pkg::RAS_AIT_SPA, 'h123, s(0, 10, 11, 0));
+      expect_ras =
+         ras(riscv_pkg::RAS_UNIT_LSU_BUS, riscv_pkg::BUS_RTY, riscv_pkg::RAS_EC_BUS_RETRY,
+            riscv_pkg::RAS_TT_WRITE, riscv_pkg::RAS_AIT_SPA, 'h123, s(0, 10, 11, 0));
       run_insn(s(0, 10, 11, 0), 0, 0, 0, 7, 'h123);
       // A data access that never terminates times out into an access fault.
       response_error = 3;
-      expect_ras = ras(riscv_pkg::RAS_UNIT_LSU_BUS, riscv_pkg::BUS_TIMEOUT,
-                       riscv_pkg::RAS_EC_PROTOCOL_TIMEOUT, riscv_pkg::RAS_TT_WRITE,
-                       riscv_pkg::RAS_AIT_SPA, 'h120, s(2, 10, 11, -3));
+      expect_ras =
+         ras(riscv_pkg::RAS_UNIT_LSU_BUS, riscv_pkg::BUS_TIMEOUT,
+            riscv_pkg::RAS_EC_PROTOCOL_TIMEOUT, riscv_pkg::RAS_TT_WRITE,
+            riscv_pkg::RAS_AIT_SPA, 'h120, s(2, 10, 11, -3));
       run_insn(s(2, 10, 11, -3), 0, 0, 0, 7, 'h120);
       // A response lost inside the LSU (its driver idle while the LSU still waits)
       // is a Hardware Error trap with mtval = the access address.
-      expect_ras = ras(riscv_pkg::RAS_UNIT_LSU, riscv_pkg::RAS_SITE_LSU_LOST,
-                       riscv_pkg::RAS_EC_INTERNAL, riscv_pkg::RAS_TT_READ,
-                       riscv_pkg::RAS_AIT_SPA, 'h124, i(2, 5, 10, 1, 3));
+      expect_ras =
+         ras(riscv_pkg::RAS_UNIT_LSU, riscv_pkg::RAS_SITE_LSU_LOST,
+            riscv_pkg::RAS_EC_INTERNAL, riscv_pkg::RAS_TT_READ,
+            riscv_pkg::RAS_AIT_SPA, 'h124, i(2, 5, 10, 1, 3));
       fork
          run_insn(i(2, 5, 10, 1, 3), 0, 0, 0, riscv_pkg::CAUSE_HARDWARE_ERROR, 'h124);
          begin
@@ -506,9 +516,10 @@ module riscv_imc_tb;
       run_insn(i(0, 0, 0, 0), 0, 0, pc+4);
       // A mul/div unit that goes idle while the EXU still waits for its result is a
       // Hardware Error trap with mtval 0; the unit then works normally.
-      expect_ras = ras(riscv_pkg::RAS_UNIT_EXU, riscv_pkg::RAS_SITE_EXU_LOST,
-                       riscv_pkg::RAS_EC_INTERNAL, riscv_pkg::RAS_TT_UNSPECIFIED,
-                       riscv_pkg::RAS_AIT_NONE, 0, rr(1, 4, 5, 10, 11));
+      expect_ras =
+         ras(riscv_pkg::RAS_UNIT_EXU, riscv_pkg::RAS_SITE_EXU_LOST,
+            riscv_pkg::RAS_EC_INTERNAL, riscv_pkg::RAS_TT_UNSPECIFIED,
+            riscv_pkg::RAS_AIT_NONE, 0, rr(1, 4, 5, 10, 11));
       fork
          run_insn(rr(1, 4, 5, 10, 11), 0, 0, 0, riscv_pkg::CAUSE_HARDWARE_ERROR, 0);
          begin
@@ -526,14 +537,16 @@ module riscv_imc_tb;
       // Instruction fetch access fault: precise trap with the faulting address in mtval.
       fetch_fault = 1;
       fetch_fault_addr = pc + 2;
-      expect_ras = ras(riscv_pkg::RAS_UNIT_IFU_BUS, riscv_pkg::BUS_ERR, riscv_pkg::RAS_EC_PROTOCOL_IO,
-                       riscv_pkg::RAS_TT_READ, riscv_pkg::RAS_AIT_SPA, pc + 2, 0);
+      expect_ras =
+         ras(riscv_pkg::RAS_UNIT_IFU_BUS, riscv_pkg::BUS_ERR, riscv_pkg::RAS_EC_PROTOCOL_IO,
+            riscv_pkg::RAS_TT_READ, riscv_pkg::RAS_AIT_SPA, pc + 2, 0);
       run_insn(0, 0, 0, 0, 1, pc + 2);
       // A fetch that ended in Rty reports the custom retry code.
       fetch_fault_status = riscv_pkg::BUS_RTY;
       fetch_fault_addr = pc;
-      expect_ras = ras(riscv_pkg::RAS_UNIT_IFU_BUS, riscv_pkg::BUS_RTY, riscv_pkg::RAS_EC_BUS_RETRY,
-                       riscv_pkg::RAS_TT_READ, riscv_pkg::RAS_AIT_SPA, pc, 0);
+      expect_ras =
+         ras(riscv_pkg::RAS_UNIT_IFU_BUS, riscv_pkg::BUS_RTY, riscv_pkg::RAS_EC_BUS_RETRY,
+            riscv_pkg::RAS_TT_READ, riscv_pkg::RAS_AIT_SPA, pc, 0);
       run_insn(0, 0, 0, 0, 1, pc);
       fetch_fault = 0;
       fetch_fault_status = riscv_pkg::BUS_ERR;

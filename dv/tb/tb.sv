@@ -26,6 +26,7 @@ module tb ();
    int pass;
    int compressed = 0, loads = 0, redirects = 0;
 
+   // Bus model connections
    assign bus_req[0] = bus_data_req;
    assign bus_req[1] = bus_inst_req;
    assign bus_data_rsp = bus_rsp[0];
@@ -40,6 +41,7 @@ module tb ();
 
    memory mem = new();
 
+   // Bus transactions and RVFI checking
    always @(posedge clock) begin
       if (reset) begin
          bus_rsp <= '0;
@@ -130,6 +132,7 @@ module tb ();
 
    always #10 clock = ~clock;
 
+   // Randomized program run control
    initial begin
       // Each pass resets the core into a fresh random program and runs until a fixed
       // number of retirements; the totals then confirm every stimulus class occurred.

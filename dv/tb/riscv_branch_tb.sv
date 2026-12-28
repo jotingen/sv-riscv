@@ -21,6 +21,9 @@ module riscv_branch_tb;
    bind riscv_top riscv_assert riscv_assert_inst (.*);
    always #5 clock = ~clock;
 
+   // --------------------
+   // Branch test program
+   // --------------------
    function automatic logic [31:0] branch(input logic [12:0] offset);
       return {offset[12], offset[10:5], 5'd0, 5'd1, 3'b001, offset[4:1], offset[11], 7'h63};
    endfunction
@@ -51,6 +54,7 @@ module riscv_branch_tb;
       endcase
    endfunction
 
+   // Bus model and retirement checks
    always_ff @(posedge clock) begin
       if (reset) bus_inst_rsp <= '0;
       else begin
@@ -66,11 +70,11 @@ module riscv_branch_tb;
          end
          if (dut.riscv_ifu.replay_line) line_replays <= line_replays + 1;
          if (dut.riscv_exu.dispatch && dut.riscv_exu.control_pending && dut.idu.addr == 'h204
-             && branches == 15) saw_speculative_alu <= 1;
+            && branches == 15) saw_speculative_alu <= 1;
          if (bus_data_req.Cyc || unsupported_instruction || ras_error.valid || dut.trap.valid)
             $fatal(1, "wrong-path effect or unexpected trap");
          if (dut.riscv_exu.dispatch && dut.idu.addr == 'h210 && indirects == 1
-             && (!dut.idu.br.taken || dut.idu.br.target != 'h222))
+            && (!dut.idu.br.taken || dut.idu.br.target != 'h222))
             $fatal(1, "second JALR did not use the trained (now stale) target");
          if (rvfi_valid[0]) begin
             if (rvfi[0].pc_rdata != expected_pc || rvfi[0].order != expected_order)
@@ -98,8 +102,8 @@ module riscv_branch_tb;
                   $fatal(1, "backward direct jump should predict its target");
                'h25e: begin
                   if (rvfi[0].rd_wdata != 42 || branches != 16 || hits < 12
-                      || indirects != 2 || compressed_jumps != 1 || line_replays == 0
-                      || !saw_speculative_alu)
+                     || indirects != 2 || compressed_jumps != 1 || line_replays == 0
+                     ||!saw_speculative_alu)
                      $fatal(1, "missing trained predictions or recovery");
                   $display("riscv_branch_tb passed (%0d of 15 taken branches correctly predicted)", hits);
                   $finish;
@@ -111,6 +115,7 @@ module riscv_branch_tb;
       end
    end
 
+   // Reset and watchdog
    initial begin
       #20 reset = 0;
       #15000 $fatal(1, "branch test timeout");

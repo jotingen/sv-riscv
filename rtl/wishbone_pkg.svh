@@ -1,5 +1,6 @@
 // Shared 32-bit Wishbone request and response types.
 package wishbone_pkg;
+   // Master request
    typedef struct packed {
       logic        Cyc;
       logic        Stb;
@@ -12,6 +13,7 @@ package wishbone_pkg;
       logic [3:0]  Tgc;
    } bus_req_t;
 
+   // Slave response
    typedef struct packed {
       logic        Stall;
       logic        Ack;

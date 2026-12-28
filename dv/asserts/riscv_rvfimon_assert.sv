@@ -14,7 +14,7 @@ module riscv_rvfimon_assert (
    input reg [15:0] errcode
 );
 
-   //Wait for reset for most asserts
+   // Reset qualification
    logic reset_observed;
    logic enable_assert;
 
@@ -32,15 +32,9 @@ module riscv_rvfimon_assert (
 
    end
 
-   always_comb begin
+   assign enable_assert = reset_observed === 1'b1 && reset === 1'b0;
 
-      enable_assert <= '0;
-
-      if (reset_observed === '1 && reset === '0) enable_assert <= '1;
-
-   end
-
-   //Clock and reset should never be X
+   // Clock and reset integrity
    always @* begin
 
       clock_x_assert :
@@ -53,6 +47,7 @@ module riscv_rvfimon_assert (
 
    end
 
+   // Oracle error qualification
    // On a trapped retirement RVFI reports no side effects, but the oracle still compares
    // rd/mem fields, and it cannot predict environment traps (access faults, timeouts,
    // hardware errors) at all. The monitor's errcode lags rvfi_valid by two registers,
@@ -65,7 +60,7 @@ module riscv_rvfimon_assert (
       trapped_retire <= {trapped_retire[0], |(rvfi_valid & rvfi_trap)};
    end
 
-   //Should not get ISA mismatches on non-trapping retirements
+   // Non-trapping retirements must agree with the oracle.
    rvfimon_errcode_assert :
    assert property (@(posedge clock) if (enable_assert) errcode == '0 || (trapped_retire[1] && errcode < 60000))
    else $fatal(1, "%m assertion fail");

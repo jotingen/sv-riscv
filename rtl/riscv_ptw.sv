@@ -32,18 +32,23 @@ module riscv_ptw #(
    wishbone_pkg::bus_rsp_t ptw_bus_rsp;
    logic grant_ptw, select_ptw;
 
+   // Walk arbitration and response ownership
+   assign walk_req = lsu_walk_req.valid ? lsu_walk_req : ifu_walk_req;
+   assign lsu_walk_ready = walk_ready && lsu_walk_req.valid;
+   assign ifu_walk_ready = walk_ready && !lsu_walk_req.valid && ifu_walk_req.valid;
    always_comb begin
-      walk_req = lsu_walk_req.valid ? lsu_walk_req : ifu_walk_req;
-      lsu_walk_ready = walk_ready && lsu_walk_req.valid;
-      ifu_walk_ready = walk_ready && !lsu_walk_req.valid && ifu_walk_req.valid;
       lsu_walk_rsp = walk_rsp;
       lsu_walk_rsp.valid = walk_rsp.valid && owner_lsu;
       ifu_walk_rsp = walk_rsp;
       ifu_walk_rsp.valid = walk_rsp.valid && !owner_lsu;
+   end
 
+   // Shared bus arbitration and RAS reporting
+   assign bus_req = select_ptw ? ptw_bus_req : lsu_bus_req;
+   assign ras_error = riscv_pkg::ras_merge(pte_ras, driver_ras);
+   always_comb begin
       if (grant_ptw ? ptw_bus_req.Cyc : lsu_bus_req.Cyc) select_ptw = grant_ptw;
       else select_ptw = !lsu_bus_req.Cyc && ptw_bus_req.Cyc;
-      bus_req = select_ptw ? ptw_bus_req : lsu_bus_req;
       lsu_bus_rsp = bus_rsp;
       ptw_bus_rsp = bus_rsp;
       if (select_ptw) begin
@@ -57,9 +62,9 @@ module riscv_ptw #(
          ptw_bus_rsp.Err = 1'b0;
          ptw_bus_rsp.Rty = 1'b0;
       end
-      ras_error = riscv_pkg::ras_merge(pte_ras, driver_ras);
    end
 
+   // Walker and PTE read interface
    riscv_sv32_walk walker (
       .clock(clock),
       .reset(reset),
@@ -100,6 +105,7 @@ module riscv_ptw #(
       .bus_rsp(ptw_bus_rsp)
    );
 
+   // Walk and bus ownership
    always_ff @(posedge clock) begin
       if (reset) begin
          owner_lsu <= 1'b0;
@@ -110,8 +116,9 @@ module riscv_ptw #(
          grant_ptw <= select_ptw;
          // A failed PTE read becomes an access fault. Data-side walks belong to the
          // current instruction (UEC); fetch walks may be speculative (UED).
-         pte_ras <= riscv_pkg::bus_ras(pte_error, riscv_pkg::RAS_UNIT_PTW_BUS, owner_lsu, 1'b0,
-            pte_addr);
+         pte_ras <=
+            riscv_pkg::bus_ras(pte_error, riscv_pkg::RAS_UNIT_PTW_BUS, owner_lsu, 1'b0,
+               pte_addr);
          pte_ras.valid <= pte_rsp_valid && pte_rsp_error;
       end
    end
