@@ -399,6 +399,13 @@ builds them with `--timing`, which needs a C++20 host compiler.
 model (also for riscv-tests and CoreMark) and prefers the
 [xPack MinGW-w64 GCC](https://github.com/xpack-dev-tools/mingw-w64-gcc-xpack/releases)
 unzipped under `%LOCALAPPDATA%\xPacks`; set `CXX` to use another compiler.
+Every Python script calls `setup_tool_path()` from
+[`util\tool_env.py`](util/tool_env.py) at startup. It puts, in this order,
+Git's `usr\bin`, the xPack Windows build tools (GNU Make), xPack MinGW-w64 GCC,
+Questa's bundled MinGW, xPack RISC-V GCC, SRecord and the local Verilator wheel
+ahead of the existing `PATH`, so the scripts work from a plain shell. Git's `sh`
+must come before the build tools' `sh`, or the generated makefiles fail. Run
+`python util\tool_env.py` to list the directories it found.
 Each testbench model and its log are kept in the ignored `dv\sim\verilator\<test>`
 directory, and rebuilds are incremental.
 
@@ -497,9 +504,8 @@ RISC-V GCC with RV32 newlib (such as xPack RISC-V GCC). The host C++ compiler
 is found as described under [Verification](#verification) (`CXX`, the xPack
 MinGW-w64 GCC, `g++` on `PATH`, then Questa's bundled MinGW). Put the RISC-V
 compiler on `PATH` or set
-`RISCV_GCC`. The runner also searches standard Windows xPack install paths
-for RISC-V GCC and Make, and uses Git for Windows' `sh.exe` if no shell is
-on `PATH`.
+`RISCV_GCC`. The runner also adds the standard Windows xPack install paths
+and Git for Windows' `sh.exe` to its `PATH` (see `util\tool_env.py`).
 
 With Verilator on `PATH`, skip the install command. Otherwise on Windows:
 

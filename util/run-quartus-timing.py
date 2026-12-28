@@ -10,6 +10,8 @@ import subprocess
 import tempfile
 import zipfile
 
+from tool_env import setup_tool_path
+
 
 ROOT = Path(__file__).resolve().parents[1]
 WORK = ROOT / "build" / "quartus-timing"
@@ -139,4 +141,5 @@ def main():
 
 
 if __name__ == "__main__":
+    setup_tool_path()
     main()

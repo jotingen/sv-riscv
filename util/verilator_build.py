@@ -11,19 +11,13 @@ import shutil
 import subprocess
 import sys
 
+from tool_env import setup_tool_path
+
 
 ROOT = Path(__file__).resolve().parents[1]
 PROJECT = ROOT / "dv" / "sim" / "riscv.prj"
 WHEEL = ROOT / "dv" / "sim" / "coremark" / "verilator-tool" / "verilator"
 EXE = ".exe" if os.name == "nt" else ""
-
-
-def xpack(tool, package):
-    if local := os.getenv("LOCALAPPDATA"):
-        return next(iter(sorted(
-            (Path(local) / "xPacks").glob(f"xpack-{package}-*/bin/{tool}.exe"),
-            reverse=True)), None)
-    return None
 
 
 def project_sources(keep=lambda path: True):
@@ -33,17 +27,10 @@ def project_sources(keep=lambda path: True):
 
 
 def find_cxx(cxx):
-    """Prefer an explicit compiler, then a C++20 xPack MinGW-w64 GCC, then Questa's MinGW."""
+    """Prefer an explicit compiler, then a C++20 xPack MinGW-w64 GCC, then any g++ on PATH."""
     if cxx:
         return shutil.which(cxx)
-    if found := xpack("x86_64-w64-mingw32-g++", "mingw-w64-gcc"):
-        return str(found)
-    if found := shutil.which("g++"):
-        return found
-    if EXE and (vsim := shutil.which("vsim")):
-        questa = Path(vsim).parent.parent
-        return next(iter(sorted(map(str, questa.glob("gcc-*-mingw*/bin/g++.exe")), reverse=True)), None)
-    return None
+    return shutil.which("x86_64-w64-mingw32-g++") or shutil.which("g++")
 
 
 def build(top, sources, mdir, *, timing, main_cpp=None, waves=False, verilator=None, cxx=None,
@@ -56,7 +43,7 @@ def build(top, sources, mdir, *, timing, main_cpp=None, waves=False, verilator=N
     local = WHEEL / "bin" / ("verilator_bin.exe" if EXE else "verilator")
     verilator = verilator or os.getenv("VERILATOR") or (local if local.is_file() else "verilator")
     cxx = find_cxx(cxx or os.getenv("CXX"))
-    make = shutil.which("make") or shutil.which("mingw32-make") or xpack("make", "windows-build-tools")
+    make = shutil.which("make") or shutil.which("mingw32-make")
     if not (shutil.which(verilator) and cxx and make):
         raise ValueError("Verilator, GNU Make and a host C++ compiler are required (see README)")
     env = os.environ.copy()
@@ -65,12 +52,8 @@ def build(top, sources, mdir, *, timing, main_cpp=None, waves=False, verilator=N
     env["PATH"] = str(Path(cxx).parent) + os.pathsep + env["PATH"]
     make_args = []
     if EXE:
-        git_path = shutil.which("git")
-        git_shell = Path(git_path).parent.parent / "usr" / "bin" / "sh.exe" if git_path else None
-        shell = shutil.which("sh") or (git_shell if git_shell and git_shell.is_file() else None)
-        if not shell:
+        if not shutil.which("sh"):
             raise ValueError("a POSIX shell (sh.exe) is required for the generated makefile")
-        env["PATH"] = str(Path(shell).parent) + os.pathsep + env["PATH"]
         # MinGW GCC cannot reliably map precompiled headers, so compile without them.
         make_args += ["SHELL=sh.exe", "VK_PCH_I_FAST=", "VK_PCH_I_SLOW="]
     mdir = Path(mdir)
@@ -146,4 +129,5 @@ def main():
 
 
 if __name__ == "__main__":
+    setup_tool_path()
     main()

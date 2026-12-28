@@ -8,6 +8,8 @@ from pathlib import Path
 
 import yaml
 
+from tool_env import setup_tool_path
+
 root = Path(__file__).resolve().parent.parent
 XLEN = 32
 
@@ -432,4 +434,5 @@ def main():
 
 
 if __name__ == "__main__":
+    setup_tool_path()
     sys.exit(main())

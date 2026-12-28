@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 
+from tool_env import setup_tool_path
 import verilator_build
 
 
@@ -69,7 +70,6 @@ def benchmark(args):
         raise ValueError("simulator missing; run with --build-simulator first")
     gcc = args.gcc or next((path for prefix in ("riscv-none-elf", "riscv32-unknown-elf",
                "riscv64-unknown-elf") if (path := shutil.which(prefix + "-gcc"))), None)
-    gcc = gcc or verilator_build.xpack("riscv-none-elf-gcc", "riscv-none-elf-gcc")
     if not gcc:
         raise ValueError("bare-metal RISC-V GCC not found; pass --gcc or set RISCV_GCC")
     source = source_tree(args.source)
@@ -156,4 +156,5 @@ def main():
 
 
 if __name__ == "__main__":
+    setup_tool_path()
     main()

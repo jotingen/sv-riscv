@@ -5,6 +5,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+from tool_env import setup_tool_path
+
 
 ROOT = Path(__file__).resolve().parent.parent
 MONITOR = ROOT / "vendor" / "riscv-formal" / "monitor"
@@ -40,4 +42,5 @@ def generate(output):
 
 
 if __name__ == "__main__":
+    setup_tool_path()
     generate(ROOT / "dv" / "tb" / "riscv_rvfimon.v")
