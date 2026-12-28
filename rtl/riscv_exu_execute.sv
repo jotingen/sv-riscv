@@ -1,8 +1,15 @@
 // Execute stage. ALU lane u drives ALU unit u. The ordered lane drives the
 // control unit, the prepared memory queue, or the selected mul/div instance.
+// Plain aligned, untranslated stores to the STORE_BUFFER window complete into a
+// post-commit store buffer without waiting for the ROB head. Entries become
+// committed when their store retires, a flush drops the rest, and committed
+// entries drain in order on their own bus master. Loads forward from the
+// buffer; other serial accesses and control operations wait for it to empty.
 module riscv_exu_execute #(
    parameter int BUS_TIMEOUT = 1024,
    parameter logic [31:0] RAM_BASE = 0, RAM_BYTES = 0,
+   parameter logic [31:0] STORE_BUFFER_BASE = 0, STORE_BUFFER_BYTES = 0,
+   parameter int STORE_BUFFER_DEPTH = 4,
    parameter int TAG_BITS = 4,
    parameter int PD_BITS = 6,
    parameter int ALU_UNITS = 1,
@@ -19,6 +26,8 @@ module riscv_exu_execute #(
    input logic [1:0] ordered_unit,
    input logic serial_ctl,
    input logic [TAG_BITS-1:0] ordered_tag, rob_head,
+   // The ROB head retires this cycle without a trap.
+   input logic retire,
    input logic [PD_BITS-1:0] ordered_pd,
    input logic mem_read_inflight, mem_fault_pending,
    input logic [(MD_UNITS > 1 ? $clog2(MD_UNITS) : 1)-1:0] md_sel,
@@ -81,20 +90,43 @@ module riscv_exu_execute #(
       logic [31:0] rs1, rs2, addr;
       logic [3:0] sel;
       logic ram_load, ram_store;
+      // Plain load/store inside the store-buffer window.
+      logic sb_load, sb_store;
    } memory_t;
    memory_t mem_queue[MEM_DEPTH], mem_queue_next[MEM_DEPTH];
    memory_t incoming, serial_entry, ram_result, forward_result;
    mem_count_t mem_count, push_index;
-   logic mem_push, mem_pop, serial_waiting, serial_start, serial_active;
-   logic ram_pick, skip_stores, ram_ready, ram_start, ram_busy, ram_valid, ram_fault;
-   logic ram_forwardable, forward_start, forward_valid;
-   logic [31:0] ram_forward_data, forward_data;
-   mem_index_t ram_index, pop_index;
+   logic mem_push, mem_pop, serial_waiting, serial_clear, serial_want, serial_start, serial_active;
+   logic ram_pick, skip_stores, ram_ready, ram_want, ram_start, ram_busy, ram_valid, ram_fault;
+   logic ram_forwardable, head_overlap, head_forwardable, head_forward, forward_start, forward_valid;
+   logic [31:0] ram_forward_data, head_forward_data, forward_data;
+   mem_index_t ram_index, forward_index, pop_index;
    logic [31:0] ram_data;
    riscv_pkg::bus_error_t ram_error;
    riscv_pkg::ras_error_t ram_bus_ras;
    wishbone_pkg::bus_req_t ram_bus_req;
    wishbone_pkg::bus_rsp_t ram_bus_rsp;
+
+   // Store buffer. Entries are in program order; the first sb_committed have retired.
+   localparam bit SB_ENABLED = STORE_BUFFER_BYTES >= 4;
+   localparam int SB_DEPTH = STORE_BUFFER_DEPTH;
+   typedef logic [$clog2(SB_DEPTH+1)-1:0] sb_count_t;
+   typedef struct packed {
+      logic [TAG_BITS-1:0] tag;
+      logic [31:0] addr;
+      logic [31:0] data;
+      logic [3:0] sel;
+   } store_t;
+   store_t sb[SB_DEPTH], sb_next[SB_DEPTH], sb_incoming;
+   sb_count_t sb_count, sb_committed, sb_committed_next, sb_push_index;
+   memory_t sb_done_entry;
+   logic sb_accept, sb_commit, sb_pop, sb_done_valid, sb_fire;
+   logic drain_claim, drain_idle, drain_done, drain_err, drain_fault;
+   logic [31:0] drain_addr;
+   riscv_pkg::bus_error_t drain_error;
+   riscv_pkg::ras_error_t drain_driver_ras, drain_ras;
+   wishbone_pkg::bus_req_t drain_bus_req;
+   wishbone_pkg::bus_rsp_t drain_bus_rsp;
 
    logic lsu_busy, lsu_done, lsu_rvfi_valid, lsu_bus_fault;
    wishbone_pkg::bus_req_t lsu_bus_req;
@@ -139,7 +171,7 @@ module riscv_exu_execute #(
    // Memory queue intake and issue
    // ------------------------------
    logic [31:0] byte_addr, word_addr;
-   logic in_ram;
+   logic in_ram, in_store_buffer, plain_load, plain_store, misaligned;
 
    // Reserve queue space for operations already in read and execute.
    assign mem_ready =
@@ -148,7 +180,13 @@ module riscv_exu_execute #(
          + mem_count_t'(ordered_valid && int'(ordered_unit) == LSU_UNIT)
       ) < mem_count_t'(MEM_DEPTH);
    assign mem_push = ordered_go && int'(ordered_unit) == LSU_UNIT;
-   assign mem_pending = mem_count != 0 || serial_active || ram_busy || forward_valid;
+   assign mem_pending =
+        mem_count != 0
+      || serial_active
+      || ram_busy
+      || forward_valid
+      || sb_done_valid
+      || sb_count != 0;
 
    assign incoming.tag = ordered_tag;
    assign incoming.pd = ordered_pd;
@@ -159,24 +197,37 @@ module riscv_exu_execute #(
    assign incoming.addr = byte_addr;
    assign incoming.sel = riscv_pkg::mem_byte_select(byte_addr[1:0], ordered_idu.op);
    assign word_addr = {byte_addr[31:2], 2'b00};
+   assign misaligned = riscv_pkg::mem_misaligned(byte_addr[1:0], ordered_idu.op);
+   assign plain_load =
+        ordered_idu.op.LB || ordered_idu.op.LBU
+      || ordered_idu.op.LH || ordered_idu.op.LHU || ordered_idu.op.LW;
+   assign plain_store = ordered_idu.op.SB || ordered_idu.op.SH || ordered_idu.op.SW;
    assign in_ram =
         (RAM_BYTES >= 4)
       & ~lsu_mmu.translate
       & (word_addr >= RAM_BASE)
       & (word_addr - RAM_BASE <= RAM_BYTES - 4)
-      & ~riscv_pkg::mem_misaligned(byte_addr[1:0], ordered_idu.op);
-   assign incoming.ram_load =
-        in_ram
-      && (  ordered_idu.op.LB || ordered_idu.op.LBU
-         || ordered_idu.op.LH || ordered_idu.op.LHU || ordered_idu.op.LW
-         );
-   assign incoming.ram_store = in_ram && (ordered_idu.op.SB || ordered_idu.op.SH || ordered_idu.op.SW);
+      & ~misaligned;
+   assign in_store_buffer =
+        SB_ENABLED
+      & ~lsu_mmu.translate
+      & (word_addr >= STORE_BUFFER_BASE)
+      & (word_addr - STORE_BUFFER_BASE <= STORE_BUFFER_BYTES - 4)
+      & ~misaligned;
+   assign incoming.ram_load = in_ram && plain_load;
+   assign incoming.ram_store = in_ram && plain_store;
+   assign incoming.sb_load = in_store_buffer && plain_load;
+   assign incoming.sb_store = in_store_buffer && plain_store;
 
+   // Load overlap and forwarding against the store buffer, then older queued stores.
    always_comb begin
       ram_pick = 1'b0;
       ram_index = 0;
       ram_forwardable = 1'b0;
       ram_forward_data = '0;
+      head_overlap = 1'b0;
+      head_forwardable = 1'b0;
+      head_forward_data = '0;
       skip_stores = 1'b1;
       for (int i = 0; i < MEM_DEPTH; i++) begin
          logic overlap;
@@ -186,11 +237,20 @@ module riscv_exu_execute #(
          overlap = 1'b0;
          forwarded_mask = '0;
          forwarded_word = '0;
+         for (int s = 0; s < SB_DEPTH; s++) begin
+            if (s < int'(sb_count) && sb[s].addr[31:2] == mem_queue[i].addr[31:2]) begin
+               overlap |= |(sb[s].sel & mem_queue[i].sel);
+               forwarded_mask |= sb[s].sel;
+               for (int b = 0; b < 4; b++) begin
+                  if (sb[s].sel[b]) forwarded_word[8*b+:8] = sb[s].data[8*b+:8];
+               end
+            end
+         end
          for (int j = 0; j < i; j++) begin
             overlap |=
                  mem_queue[j].addr[31:2] == mem_queue[i].addr[31:2]
                && (|(mem_queue[j].sel & mem_queue[i].sel));
-            if (mem_queue[j].ram_store
+            if ((mem_queue[j].ram_store || mem_queue[j].sb_store)
                && mem_queue[j].addr[31:2] == mem_queue[i].addr[31:2]) begin
                logic [31:0] shifted_store_data;
                shifted_store_data = mem_queue[j].rs2 << (8 * mem_queue[j].addr[1:0]);
@@ -203,6 +263,11 @@ module riscv_exu_execute #(
          end
          candidate_forwardable =
             (forwarded_mask & mem_queue[i].sel) == mem_queue[i].sel;
+         if (i == 0) begin
+            head_overlap = overlap;
+            head_forwardable = candidate_forwardable;
+            head_forward_data = forwarded_word;
+         end
          if (i < mem_count) begin
             if (skip_stores && mem_queue[i].ram_load && (!overlap || candidate_forwardable)) begin
                ram_pick = 1'b1;
@@ -210,38 +275,79 @@ module riscv_exu_execute #(
                ram_forwardable = overlap && candidate_forwardable;
                ram_forward_data = forwarded_word;
             end
-            // Only known RAM stores may be passed. Stop at the first load,
-            // even if it conflicts, and at any atomic, translated or MMIO access.
-            skip_stores &= mem_queue[i].ram_store;
+            // Only known RAM or buffered stores may be passed. Stop at the first
+            // load, even if it conflicts, and at any atomic, translated or MMIO access.
+            skip_stores &= mem_queue[i].ram_store || mem_queue[i].sb_store;
          end
       end
    end
 
-   assign serial_waiting = mem_count != 0 && !mem_queue[0].ram_load && mem_queue[0].tag == rob_head;
-   assign serial_start =
-        serial_waiting
-      && !serial_active
-      && !ram_busy
-      && !forward_start
+   // Memory issue arbitration
+   // A buffered store at the queue head enters the store buffer. A head load in
+   // the window that the buffer fully covers is forwarded without the bus.
+   assign sb_accept =
+        SB_ENABLED
+      && mem_count != 0
+      && mem_queue[0].sb_store
+      && sb_count < sb_count_t'(SB_DEPTH)
+      && (!sb_done_valid || sb_fire)
       && !flush;
+   assign head_forward =
+        mem_count != 0
+      && mem_queue[0].sb_load
+      && !mem_queue[0].ram_load
+      && head_overlap
+      && head_forwardable;
+   assign serial_waiting =
+        mem_count != 0
+      && !mem_queue[0].ram_load
+      && !mem_queue[0].sb_store
+      && mem_queue[0].tag == rob_head;
+   // Buffered stores are bypassed only by plain loads in the window that miss them.
+   assign serial_clear = mem_queue[0].sb_load ? !head_overlap : sb_count == 0;
    assign forward_start =
-        ram_pick
-      && ram_forwardable
+        ((ram_pick && ram_forwardable) || head_forward)
+      && !sb_accept
       && !serial_active
       && !ram_busy
       && !forward_valid
       && !mem_fault_pending
       && !flush;
-   assign ram_start =
+   assign serial_want =
+        serial_waiting
+      && serial_clear
+      && !serial_active
+      && !ram_busy
+      && !forward_start
+      && drain_idle
+      && !flush;
+   assign ram_want =
         ram_pick
       && !ram_forwardable
+      && !sb_accept
       && !serial_waiting
       && !serial_active
       && !forward_valid
+      && drain_idle
       && !mem_fault_pending;
+   // Committed stores drain when the bus is free and no load wants it, or when full.
+   assign drain_claim =
+        sb_committed != 0
+      && drain_idle
+      && !ram_busy
+      && !serial_active
+      && (  sb_count == sb_count_t'(SB_DEPTH)
+         || !(ram_want || serial_want)
+         );
+   assign serial_start = serial_want && !drain_claim;
+   assign ram_start = ram_want && !drain_claim;
+   assign forward_index = ram_pick && ram_forwardable ? ram_index : '0;
 
-   assign mem_pop = serial_start || forward_start || (ram_start && ram_ready);
-   assign pop_index = serial_start ? 0 : ram_index;
+   assign mem_pop = sb_accept || serial_start || forward_start || (ram_start && ram_ready);
+   assign pop_index =
+        sb_accept || serial_start ? '0
+      : forward_start ? forward_index
+      : ram_index;
    assign push_index = mem_count - mem_count_t'(mem_pop);
    always_comb begin
       for (int i = 0; i < MEM_DEPTH; i++) begin
@@ -271,20 +377,103 @@ module riscv_exu_execute #(
       end else begin
          forward_valid <= forward_start;
          if (forward_start) begin
-            forward_result <= mem_queue[ram_index];
-            forward_data <= ram_forward_data;
+            forward_result <= mem_queue[forward_index];
+            forward_data <= ram_pick && ram_forwardable ? ram_forward_data : head_forward_data;
          end
       end
    end
+
+   // ------------
+   // Store buffer
+   // ------------
+   assign sb_incoming.tag = mem_queue[0].tag;
+   assign sb_incoming.addr = {mem_queue[0].addr[31:2], 2'b00};
+   assign sb_incoming.data = mem_queue[0].rs2 << (8 * mem_queue[0].addr[1:0]);
+   assign sb_incoming.sel = mem_queue[0].sel;
+   // The completion waits for a cycle with no other memory response.
+   assign sb_fire = sb_done_valid && !ram_busy && !forward_valid && !serial_active;
+   assign sb_pop = drain_done;
+   assign sb_push_index = sb_count - sb_count_t'(sb_pop);
+   assign sb_committed_next = sb_committed + sb_count_t'(sb_commit) - sb_count_t'(sb_pop);
+
+   // Tags are unique while in flight, so the oldest uncommitted entry retires by tag.
+   always_comb begin
+      sb_commit = 1'b0;
+      for (int s = 0; s < SB_DEPTH; s++) begin
+         if (s == int'(sb_committed) && s < int'(sb_count) && sb[s].tag == rob_head) sb_commit = retire;
+      end
+      for (int s = 0; s < SB_DEPTH; s++) begin
+         sb_next[s] = sb[s];
+         if (s < SB_DEPTH - 1 && sb_pop) sb_next[s] = sb[s+1];
+         if (sb_accept && s == int'(sb_push_index)) sb_next[s] = sb_incoming;
+      end
+   end
+
+   always_ff @(posedge clock) begin
+      if (reset) begin
+         sb_count <= '0;
+         sb_committed <= '0;
+         sb_done_valid <= 1'b0;
+      end else begin
+         sb_committed <= sb_committed_next;
+         // A flush drops the speculative entries.
+         if (flush) sb_count <= sb_committed_next;
+         else sb_count <= sb_count + sb_count_t'(sb_accept) - sb_count_t'(sb_pop);
+         if (flush) sb_done_valid <= 1'b0;
+         else if (sb_accept) sb_done_valid <= 1'b1;
+         else if (sb_fire) sb_done_valid <= 1'b0;
+      end
+      if (sb_accept) sb_done_entry <= mem_queue[0];
+      for (int s = 0; s < SB_DEPTH; s++) sb[s] <= sb_next[s];
+   end
+
+   // A drain failure is imprecise: the store already retired, so it is reported
+   // as an uncontained error and through bus_fault.
+   always_comb begin
+      drain_ras = riscv_pkg::bus_ras(drain_error, riscv_pkg::RAS_UNIT_LSU_BUS, 1'b0, 1'b1, drain_addr);
+      drain_ras.valid = drain_done && drain_err;
+      drain_ras.sev = riscv_pkg::RAS_UEC;
+   end
+
+   generate
+      if (SB_ENABLED) begin : g_store_buffer
+         riscv_wishbone_driver #(.TIMEOUT(BUS_TIMEOUT), .UNIT(riscv_pkg::RAS_UNIT_LSU_BUS)) drain (
+            .clock(clock), .reset(reset), .flush(1'b0),
+            .req_vld(drain_claim), .req_rnw(1'b0), .req_addr(sb[0].addr), .req_data(sb[0].data),
+            .req_sel(sb[0].sel), .req_ack(),
+            .rsp_vld(drain_done), .rsp_err(drain_err), .rsp_error(drain_error), .rsp_addr(drain_addr),
+            .rsp_data(), .rsp_ack(1'b1), .idle(drain_idle), .fault(drain_fault),
+            .ras_error(drain_driver_ras), .bus_req(drain_bus_req), .bus_rsp(drain_bus_rsp)
+         );
+      end else begin : g_no_store_buffer
+         assign drain_idle = 1'b1;
+         assign drain_done = 1'b0;
+         assign drain_err = 1'b0;
+         assign drain_error = '0;
+         assign drain_addr = '0;
+         assign drain_fault = 1'b0;
+         assign drain_driver_ras = '0;
+         assign drain_bus_req = '0;
+      end
+   endgenerate
 
    // -----------------
    // Memory completion
    // -----------------
    assign mem_lost = serial_active && !lsu_busy && !lsu_done;
-   // The RAM read pipeline and the serial LSU never overlap, so the owner is
-   // selected from registered state rather than the (flush-gated) response.
-   assign mem_tag = ram_busy ? ram_result.tag : forward_valid ? forward_result.tag : serial_entry.tag;
-   assign mem_pd = ram_busy ? ram_result.pd : forward_valid ? forward_result.pd : serial_entry.pd;
+   // The RAM read pipeline, the serial LSU and the store-buffer completion never
+   // overlap, so the owner is selected from registered state rather than the
+   // (flush-gated) response.
+   assign mem_tag =
+        ram_busy ? ram_result.tag
+      : forward_valid ? forward_result.tag
+      : serial_active ? serial_entry.tag
+      : sb_done_entry.tag;
+   assign mem_pd =
+        ram_busy ? ram_result.pd
+      : forward_valid ? forward_result.pd
+      : serial_active ? serial_entry.pd
+      : sb_done_entry.pd;
    always_comb begin
       mem_valid = serial_active && lsu_done && lsu_rvfi_valid;
       mem_rvfi =
@@ -327,6 +516,15 @@ module riscv_exu_execute #(
          if (mem_rvfi.rd_addr != 0)
             mem_rvfi.rd_wdata =
                riscv_pkg::mem_load_value(forward_data, forward_result.addr[1:0], forward_result.idu.op);
+      end else if (sb_fire) begin
+         mem_valid = 1'b1;
+         mem_rvfi = launch_record(sb_done_entry.idu, sb_done_entry.rs1, sb_done_entry.rs2);
+         mem_trap = '0;
+         mem_ras = '0;
+         mem_rvfi.rd_addr = '0;
+         mem_rvfi.mem_addr = {sb_done_entry.addr[31:2], 2'b00};
+         mem_rvfi.mem_wmask = sb_done_entry.sel;
+         mem_rvfi.mem_wdata = sb_done_entry.rs2 << (8 * sb_done_entry.addr[1:0]);
       end
    end
 
@@ -405,12 +603,21 @@ module riscv_exu_execute #(
 
    // Serial LSU and bus selection
    // Atomics must share the same reservation and translated/MMIO accesses stay
-   // on the serial LSU. Only the read pipeline can have concurrent bus requests.
+   // on the serial LSU. Only the read pipeline can have concurrent bus requests;
+   // the store-buffer drain owns the bus until its driver is idle again.
    assign ram_bus_rsp = ram_busy ? bus_rsp : '0;
-   assign lsu_bus_rsp = ram_busy ? '0 : bus_rsp;
-   assign bus_req = ram_busy ? ram_bus_req : lsu_bus_req;
-   assign bus_fault = ram_fault || lsu_bus_fault;
-   assign lsu_bus_ras = riscv_pkg::ras_merge(lsu_serial_bus_ras, ram_bus_ras);
+   assign drain_bus_rsp = !ram_busy && !drain_idle ? bus_rsp : '0;
+   assign lsu_bus_rsp = ram_busy || !drain_idle ? '0 : bus_rsp;
+   assign bus_req =
+        ram_busy ? ram_bus_req
+      : !drain_idle ? drain_bus_req
+      : lsu_bus_req;
+   assign bus_fault = ram_fault || drain_fault || lsu_bus_fault;
+   assign lsu_bus_ras =
+      riscv_pkg::ras_merge(
+         riscv_pkg::ras_merge(lsu_serial_bus_ras, ram_bus_ras),
+         riscv_pkg::ras_merge(drain_ras, drain_driver_ras)
+      );
    riscv_exu_lsu #(.BUS_TIMEOUT(BUS_TIMEOUT)) serial_lsu (
       .clock(clock), .reset(reset), .idu_vld(serial_start),
       .idu(mem_queue[0].idu), .rs1_data(mem_queue[0].rs1), .rs2_data(mem_queue[0].rs2),

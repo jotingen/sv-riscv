@@ -154,6 +154,19 @@ reports the oldest read.
 by default (`RAM_BYTES=0`). Enable it only for side-effect-free RAM whose
 Wishbone slave supports pipelined reads, in-order responses, and cancellation
 on a dropped `Cyc`. CoreMark uses a 256 KiB RAM window at address zero.
+`STORE_BUFFER_BASE` and `STORE_BUFFER_BYTES` enable an optional post-commit
+store buffer (`STORE_BUFFER_DEPTH` entries, default 4; disabled by default with
+`STORE_BUFFER_BYTES=0`). Plain aligned, untranslated stores in the window
+complete as soon as they reach the head of the memory queue, retire without
+waiting for the bus, and drain in order through a dedicated Wishbone driver
+while later instructions continue. A flush drops entries that have not
+retired. Loads in the window take fully covered bytes from the buffer, bypass
+non-overlapping entries (a waiting load wins the bus over a drain unless the
+buffer is full), and wait on partial overlaps. Other memory operations, CSR
+accesses, and fences wait until the buffer is empty. Enable it only for
+memory without read or write side effects; because stores retire before the
+bus responds, a drain error cannot trap and is reported imprecisely through
+RERI.
 System, CSR, and fence instructions dispatch only into an empty ROB.
 Retirement commits the mapping, frees the register it replaced, and
 emits architectural writeback, redirects, traps, and RVFI on channel 0. A
@@ -218,6 +231,7 @@ saying exactly what failed and where.
 | 1 IFU bus | 1 `Err`, 2 `Rty`, 3 timeout, 4 multiple terminations | Fetch error on a decoded instruction | UEC (c=1); `ec` 22, `0x80` (custom retry), 24, 23 | Instruction access fault (1) |
 | 1 IFU bus | 1-4 | Fetch error on a prefetched or flushed request (never executed) | UED (c=0) | none |
 | 2 LSU bus | 1-4 | Load, store, LR/SC, or AMO beat error | UEC (c=1); as above | Load (5) or store/AMO (7) access fault |
+| 2 LSU bus | 1-4 | Store-buffer drain error (the store already retired) | UEC (c=0); as above | none |
 | 1/2 bus | 5 | `Ack`/`Err`/`Rty` with no bus cycle outstanding (ignored) | UED (c=0), 23 | none |
 | 1/2 bus | 6 | Illegal Wishbone adapter state (recovers to idle) | UEC (c=0, pri 3), 17 | none |
 | 3 EXU | 1 | Issued operation not one-hot, not executable, or present on a fetch fault | UEC (c=1), 17 | Hardware error (19) |
@@ -363,6 +377,7 @@ The instruction coverage is split across these suites:
 | `riscv_idu_tb` | All 49,152 encodings with a compressed instruction prefix, compared against an independent RV32I expansion for legality, register operands, and immediates. |
 | `riscv_pipeline_tb` | Actual Wishbone fetch, mixed-width calls/returns, in-order retirement, `FENCE` after a delayed store, and fetch from the trap vector. |
 | `riscv_rob_tb` | Reorder buffer, renaming, and the issue pipeline: an ALU op dependent on a divide waiting in the issue queue while a younger independent ALU op executes first, a slow load filling all 16 entries (backpressure, wraparound, and 16 in-flight renamings of one register), in-order retirement, a faulting load squashing a younger divide and its queued dependent ALU op with every issue, read, and execute stage empty after the flush, the late divide result being dropped, x0 writes, and free-list accounting every cycle. |
+| `riscv_store_buffer_tb` | With every load on the serial path and the store buffer enabled, a load takes a buffered word, a load bypasses buffered stores, a partial overlap waits, an MMIO store waits for the buffer to drain, wrong-path stores are dropped on a mispredict, and a drain error raises an imprecise RERI event without a trap. Checks write order and byte selects. |
 | `riscv_memory_queue_tb` | Non-overlapping byte lanes bypass a buffered store, overlapping loads wait, two RAM requests are outstanding, and the oldest fault wins. Checks timeout cancellation and handler recovery. |
 | `riscv_br_tage_tb` | Standalone TAGE checks same-edge training visibility, long/short table selection, indirect target tags and invalidation, and direct target line replay. |
 | `riscv_branch_tb` | Full-core mixed word/line replies, same-line replay, a cross-line instruction, warm loop predictions and exit recovery, stale indirect targets, multiple unresolved branches, and speculative ALU, load, and mul/div dispatch with precise recovery. |
@@ -522,6 +537,10 @@ word-mode run. The ISA suite supports the same mode via
 `.\util\run-riscv-tests.ps1 -FetchLines`.
 Use `--alu-units 2` on both CoreMark commands to compare a two-ALU configuration;
 the default remains one ALU lane.
+Add `--store-buffer` to enable the store buffer over the test memory, and
+`--no-ram-reads` to disable the pipelined RAM read window so every load takes
+the serial path, as on a cache-backed SoC. Both select separate model
+directories, and the ISA suite accepts `-StoreBuffer` and `-NoRamReads`.
 
 VS Code provides **Build: CPU simulator (Verilator)** and **CoreMark**
 tasks for both performance and validation. Each smoke task runs one

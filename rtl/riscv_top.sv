@@ -7,6 +7,10 @@ module riscv_top #(
    parameter int BUS_TIMEOUT = 1024,
    // Optional side-effect-free physical RAM window with pipelined Wishbone reads.
    parameter logic [31:0] RAM_BASE = 0, RAM_BYTES = 0,
+   // Optional side-effect-free physical window whose plain stores complete into a
+   // post-commit store buffer (STORE_BUFFER_DEPTH entries, at least 2).
+   parameter logic [31:0] STORE_BUFFER_BASE = 0, STORE_BUFFER_BYTES = 0,
+   parameter int STORE_BUFFER_DEPTH = 4,
    parameter bit PREDICT_BRANCHES = 1,
    parameter bit FETCH_LINES = 0,
    parameter int ALU_UNITS = 1
@@ -146,7 +150,8 @@ module riscv_top #(
    );
    riscv_exu #(
       .BUS_TIMEOUT(BUS_TIMEOUT), .RAM_BASE(RAM_BASE), .RAM_BYTES(RAM_BYTES),
-      .SPECULATE_ALU(FETCH_LINES), .ALU_UNITS(ALU_UNITS)
+      .STORE_BUFFER_BASE(STORE_BUFFER_BASE), .STORE_BUFFER_BYTES(STORE_BUFFER_BYTES),
+      .STORE_BUFFER_DEPTH(STORE_BUFFER_DEPTH), .SPECULATE_ALU(FETCH_LINES), .ALU_UNITS(ALU_UNITS)
    ) riscv_exu (
       .clock(clock),
       .reset(reset),

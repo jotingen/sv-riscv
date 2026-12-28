@@ -16,6 +16,8 @@
 //    and non-RAM or translated accesses start at the ROB head. Plain reads
 //    from a configured RAM window can run ahead of known stores, forwarding
 //    fully covered bytes and waiting on overlapping bytes that are unavailable.
+//    Plain stores to an optional STORE_BUFFER window complete early into a
+//    post-commit store buffer that drains after retirement.
 //  - Branches and jumps resolve in ALU lanes and keep per-branch ROB prediction
 //    state. Multiple branches may be in flight; a known miss stops dispatch and
 //    redirects at in-order retirement. Other control operations wait for an empty
@@ -25,6 +27,8 @@
 module riscv_exu #(
    parameter int BUS_TIMEOUT = 1024,
    parameter logic [31:0] RAM_BASE = 0, RAM_BYTES = 0,
+   parameter logic [31:0] STORE_BUFFER_BASE = 0, STORE_BUFFER_BYTES = 0,
+   parameter int STORE_BUFFER_DEPTH = 4,
    parameter bit SPECULATE_ALU = 0,
    parameter int ROB_DEPTH = 16,
    // At least 32 + ROB_DEPTH, so a full ROB never waits for a free register.
@@ -665,7 +669,9 @@ module riscv_exu #(
       .exec_valid(exec_valid), .exec_uop(exec_payload), .rs1(exec_rs1), .rs2(exec_rs2)
    );
    riscv_exu_execute #(
-      .BUS_TIMEOUT(BUS_TIMEOUT), .RAM_BASE(RAM_BASE), .RAM_BYTES(RAM_BYTES), .TAG_BITS(TAG_BITS),
+      .BUS_TIMEOUT(BUS_TIMEOUT), .RAM_BASE(RAM_BASE), .RAM_BYTES(RAM_BYTES),
+      .STORE_BUFFER_BASE(STORE_BUFFER_BASE), .STORE_BUFFER_BYTES(STORE_BUFFER_BYTES),
+      .STORE_BUFFER_DEPTH(STORE_BUFFER_DEPTH), .TAG_BITS(TAG_BITS),
       .PD_BITS(PTAG_BITS), .ALU_UNITS(ALU_UNITS), .MD_UNITS(MD_UNITS),
       .CTL_UNIT(int'(UNIT_CTL)), .LSU_UNIT(int'(UNIT_LSU)), .MD_UNIT(int'(UNIT_MD))
    ) exec_stage (
@@ -674,7 +680,8 @@ module riscv_exu #(
       .ordered_valid(exec_valid[ORDERED_LANE]),
       .ordered_idu(ordered_exec.uop.idu), .ordered_rs1(ordered_exec.rs1), .ordered_rs2(ordered_exec.rs2),
       .ordered_unit(ordered_exec.uop.unit_sel), .serial_ctl(ordered_exec.uop.serial_ctl),
-      .ordered_tag(ordered_exec.uop.tag), .ordered_pd(ordered_exec.uop.pd), .rob_head(head), .md_sel(md_sel),
+      .ordered_tag(ordered_exec.uop.tag), .ordered_pd(ordered_exec.uop.pd), .rob_head(head), .retire(retire),
+      .md_sel(md_sel),
       .mem_read_inflight(read_valid[ORDERED_LANE] && read_uop[ORDERED_LANE].unit_sel == UNIT_LSU),
       .mem_fault_pending(mem_fault_valid),
       .csr(csr), .priv(priv), .irq_supervisor_external(irq_supervisor_external),

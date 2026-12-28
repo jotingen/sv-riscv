@@ -16,6 +16,18 @@ module riscv_tests_tb
 `else
    localparam bit USE_FETCH_LINES = 0;
 `endif
+// STORE_BUFFER buffers stores to the test memory; NO_RAM_READS disables the
+// pipelined RAM read window (as on a cache-backed SoC).
+`ifdef STORE_BUFFER
+   localparam logic [31:0] USE_STORE_BUFFER_BYTES = MEMORY_BYTES;
+`else
+   localparam logic [31:0] USE_STORE_BUFFER_BYTES = 0;
+`endif
+`ifdef NO_RAM_READS
+   localparam logic [31:0] USE_RAM_BYTES = 0;
+`else
+   localparam logic [31:0] USE_RAM_BYTES = MEMORY_BYTES;
+`endif
 `ifdef EXU_ALU_UNITS
    localparam int USE_ALU_UNITS = `EXU_ALU_UNITS;
 `else
@@ -59,7 +71,8 @@ module riscv_tests_tb
    logic profile = 0;
 
    riscv_top #(
-      .RAM_BYTES(MEMORY_BYTES), .FETCH_LINES(USE_FETCH_LINES), .ALU_UNITS(USE_ALU_UNITS)
+      .RAM_BYTES(USE_RAM_BYTES), .STORE_BUFFER_BYTES(USE_STORE_BUFFER_BYTES),
+      .FETCH_LINES(USE_FETCH_LINES), .ALU_UNITS(USE_ALU_UNITS)
    ) dut (.*);
    bind riscv_top riscv_assert riscv_assert_inst (.*);
    // The programs check their own traps, so traps are only recorded; RERI events and

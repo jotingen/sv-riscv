@@ -43,7 +43,9 @@ def build_simulator(args):
         TB, sources, args.mdir, timing=False, main_cpp=ROOT / "dv" / "tb" / "riscv_tests_main.cpp",
         waves=args.waves, verilator=args.verilator, cxx=args.cxx, jobs=args.jobs,
         defines=["EXTERNAL_CLOCK", *(["FETCH_LINES"] if args.fetch_lines else []),
-                 *(["EXU_ALU_UNITS=" + str(args.alu_units)] if args.alu_units != 1 else [])])
+                 *(["EXU_ALU_UNITS=" + str(args.alu_units)] if args.alu_units != 1 else []),
+                 *(["STORE_BUFFER"] if args.store_buffer else []),
+                 *(["NO_RAM_READS"] if args.no_ram_reads else [])])
     print(exe)
 
 
@@ -131,6 +133,9 @@ def main():
     parser.add_argument("--mdir", type=Path, help="override the simulator model directory")
     parser.add_argument("--fetch-lines", action="store_true", help="use the 128-bit instruction-line model")
     parser.add_argument("--alu-units", type=int, default=1, help="number of ALU execution lanes")
+    parser.add_argument("--store-buffer", action="store_true", help="buffer stores to the test memory")
+    parser.add_argument("--no-ram-reads", action="store_true",
+                        help="disable pipelined RAM reads (every load waits for the ROB head)")
     parser.add_argument("-j", "--jobs", type=int, default=min(os.cpu_count() or 1, 8))
     parser.add_argument("--gcc", default=os.getenv("RISCV_GCC"))
     parser.add_argument("--source", type=Path, help="reuse a clean checkout at the pinned revision")
@@ -139,6 +144,7 @@ def main():
     parser.add_argument("--cycles", type=int, default=20_000_000)
     parser.add_argument("--profile", action="store_true", help="print EXU stall and unit-utilization counts")
     args = parser.parse_args()
+    args.mdir_given = args.mdir is not None
     if args.mdir:
         args.mdir = args.mdir.resolve()
     elif args.fetch_lines:
@@ -146,6 +152,9 @@ def main():
             "verilator-lines" if args.alu_units == 1 else f"verilator-lines-alu{args.alu_units}")
     else:
         args.mdir = MODEL if args.alu_units == 1 else MODEL.with_name(f"verilator-alu{args.alu_units}")
+    if not args.mdir_given:
+        args.mdir = args.mdir.with_name(args.mdir.name + "-sb" * args.store_buffer
+                                        + "-noram" * args.no_ram_reads)
     if (args.jobs < 1 or args.alu_units < 1 or not 0 < args.iterations < 2**31
        or not 0 < args.cycles < 2**32):
         parser.error("jobs, ALU units, iterations and cycles must be positive and fit their counters")
