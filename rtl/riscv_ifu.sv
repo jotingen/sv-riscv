@@ -47,36 +47,53 @@ module riscv_ifu #(
    logic   compressed;
    logic predict_redirect, fetch_redirect;
    logic bus_redirect, replay_line;
-   logic prediction_held;
+   logic prediction_held, fallthrough, held_fallthrough, same_line, held_same_line;
    logic [31:0] fetch_target, insn;
    riscv_pkg::br_prediction_t prediction, held_prediction;
    // Errors on prefetched halfwords flushed before decode were never consumed, so
    // they are logged as uncorrected deferred errors (UED) without a trap.
    riscv_pkg::ras_error_t driver_ras, flushed_ras, flushed_ras_next;
-   integer consumed;
+   integer consumed, popped;
+   logic ifu_present, restart;
+   logic [31:0] restart_addr;
+   riscv_pkg::br_update_t br_train;
+   logic br_clear;
    logic response_line, line_valid, line_pending, line_skip;
    logic [127:0] response_line_data, line_data;
    logic [31:4] line_addr;
    logic [2:0] line_word;
    logic feed_valid, feed_skip, feed_fault, feed_page_fault, feed_accept, take_line;
-   logic [31:0] feed_addr, feed_data;
+   logic [31:0] feed_addr, feed_data, lookup_pc;
    riscv_pkg::bus_error_t feed_error;
 
-   assign req_vld = !reset;
+   assign req_vld = !reset && !flush;
    assign compressed = buffer_data[0][1:0] != 2'b11;
    assign insn = compressed ? {16'b0, buffer_data[0]} : {buffer_data[1], buffer_data[0]};
+   // ROB flushes act on the next cycle, keeping retirement off the fetch-state
+   // paths. The flush cycle only gates delivery, acknowledgement, and RAS logging.
    assign predict_redirect =
-        ifu_vld
+        ifu_present
+      & ~restart
       & ifu_ready
       & ifu.br.taken
-      & (ifu.br.target != ifu.addr + (compressed ? 32'd2 : 32'd4));
-   assign fetch_redirect = flush || predict_redirect;
-   assign fetch_target = flush ? flush_addr : ifu.br.target;
+      & ~(prediction_held ? held_fallthrough : fallthrough);
+   assign fetch_redirect = restart || predict_redirect;
+   assign fetch_target = restart ? restart_addr : ifu.br.target;
    // A predicted target within the retained line only rewinds the local
    // stream; the outstanding request for the following line can stay live.
-   assign replay_line = FETCH_LINES && predict_redirect && line_valid && fetch_target[31:4] == line_addr;
-   assign bus_redirect = flush || (predict_redirect && !replay_line);
+   // Only targets in the head's own retained line are replayed.
+   assign replay_line =
+        FETCH_LINES
+      & predict_redirect
+      & line_valid
+      & (buffer_addr[0][31:4] == line_addr)
+      & (prediction_held ? held_same_line : same_line);
+   assign bus_redirect = restart || (predict_redirect && !replay_line);
    assign consumed = ifu_vld && ifu_ready ? (compressed || buffer_fault[0] ? 1 : 2) : 0;
+   // Buffer contents shift without waiting for flush or prediction; a redirect
+   // only clears the count.
+   assign ifu_present = count != 0 && (buffer_fault[0] || compressed || count >= 2);
+   assign popped = ifu_present && ifu_ready ? (compressed || buffer_fault[0] ? 1 : 2) : 0;
 
    assign line_pending = FETCH_LINES && line_valid && !line_word[2];
    assign take_line = FETCH_LINES && rsp_vld && response_line && !rsp_err && !rsp_page_fault;
@@ -87,15 +104,23 @@ module riscv_ifu #(
    assign feed_fault = !line_pending && (rsp_err || rsp_page_fault);
    assign feed_page_fault = !line_pending && rsp_page_fault;
    assign feed_error = line_pending ? '0 : rsp_error;
+   // Predictor lookup address for the next head, independent of redirects: it is
+   // exact whenever the next cycle's head is valid and not being discarded.
+   assign lookup_pc =
+        popped < count ? buffer_addr[popped]
+      : {feed_addr[31:2], feed_skip, 1'b0};
 
    generate
       if (PREDICT_BRANCHES) begin : g_br
          riscv_br_tage predictor (
-            .clock(clock), .reset(reset), .invalidate(br_invalidate),
-            .pc(buffer_addr[0]), .insn(insn), .update(br_update), .prediction(prediction)
+            .clock(clock), .reset(reset), .invalidate(br_clear),
+            .pc(buffer_addr[0]), .insn(insn), .next_pc(lookup_pc), .update(br_train),
+            .prediction(prediction), .fallthrough(fallthrough), .same_line(same_line)
          );
       end else begin : g_no_br
          assign prediction = '0;
+         assign fallthrough = 1'b1;
+         assign same_line = 1'b0;
       end
    endgenerate
 
@@ -135,19 +160,19 @@ module riscv_ifu #(
 
    always_comb begin
       ifu = '0;
-      ifu_vld = !flush && count != 0 && (buffer_fault[0] || compressed || count >= 2);
+      ifu_vld = !flush && !restart && ifu_present;
       ifu.addr = buffer_addr[0];
       ifu.data = insn;
-      // A faulting first halfword cannot be decoded, so report it alone.
+      // A faulting first halfword cannot be decoded, so report it alone. The data
+      // is left as fetched (off the decode path); the IDU discards it.
       if (buffer_fault[0] || (!compressed && buffer_fault[1])) begin
          logic fault_half;
          fault_half = !buffer_fault[0];
-         ifu.data = '0;
          ifu.fault = 1'b1;
          ifu.fault_page = buffer_page_fault[fault_half];
          ifu.fault_error = buffer_error[fault_half];
          ifu.fault_addr = buffer_addr[fault_half];
-      end else if (ifu_vld) ifu.br = prediction_held ? held_prediction : prediction;
+      end else if (ifu_present) ifu.br = prediction_held ? held_prediction : prediction;
    end
 
    always_comb begin
@@ -158,43 +183,43 @@ module riscv_ifu #(
       buffer_error_next = buffer_error;
       count_next = count;
       feed_accept = 1'b0;
-      if (!fetch_redirect) begin
-         if (consumed != 0) begin
-            // Pop the consumed halfwords and shift the remainder to the front.
-            for (int i = 0; i < 3; i++) begin
-               if (i + consumed < 3) begin
-                  buffer_data_next[i] = buffer_data[i+consumed];
-                  buffer_addr_next[i] = buffer_addr[i+consumed];
-                  buffer_fault_next[i] = buffer_fault[i+consumed];
-                  buffer_page_fault_next[i] = buffer_page_fault[i+consumed];
-                  buffer_error_next[i] = buffer_error[i+consumed];
-               end
+      if (popped != 0) begin
+         // Pop the consumed halfwords and shift the remainder to the front.
+         for (int i = 0; i < 3; i++) begin
+            if (i + popped < 3) begin
+               buffer_data_next[i] = buffer_data[i+popped];
+               buffer_addr_next[i] = buffer_addr[i+popped];
+               buffer_fault_next[i] = buffer_fault[i+popped];
+               buffer_page_fault_next[i] = buffer_page_fault[i+popped];
+               buffer_error_next[i] = buffer_error[i+popped];
             end
-            count_next = count - consumed;
          end
+         count_next = count - popped;
+      end
 
-         if (feed_valid && (FETCH_LINES || ifu_ready) && count_next + (feed_skip ? 1 : 2) <= 3) begin
-            feed_accept = 1'b1;
-            if (!feed_skip) begin
-               buffer_data_next[count_next] = feed_data[15:0];
-               buffer_addr_next[count_next] = feed_addr;
-               buffer_fault_next[count_next] = feed_fault;
-               buffer_page_fault_next[count_next] = feed_page_fault;
-               buffer_error_next[count_next] = feed_error;
-               count_next = count_next + 1'b1;
-            end
-            buffer_data_next[count_next] = feed_data[31:16];
-            buffer_addr_next[count_next] = feed_addr + 32'd2;
+      if (feed_valid && (FETCH_LINES || ifu_ready) && count_next + (feed_skip ? 1 : 2) <= 3) begin
+         feed_accept = !flush && !fetch_redirect;
+         if (!feed_skip) begin
+            buffer_data_next[count_next] = feed_data[15:0];
+            buffer_addr_next[count_next] = feed_addr;
             buffer_fault_next[count_next] = feed_fault;
             buffer_page_fault_next[count_next] = feed_page_fault;
             buffer_error_next[count_next] = feed_error;
             count_next = count_next + 1'b1;
          end
+         buffer_data_next[count_next] = feed_data[31:16];
+         buffer_addr_next[count_next] = feed_addr + 32'd2;
+         buffer_fault_next[count_next] = feed_fault;
+         buffer_page_fault_next[count_next] = feed_page_fault;
+         buffer_error_next[count_next] = feed_error;
+         count_next = count_next + 1'b1;
       end
 
       flushed_ras_next = '0;
-      if (fetch_redirect) begin
-         count_next = '0;
+      if (fetch_redirect) count_next = '0;
+      // Buffered faults are logged when the flush is seen; the restart cycle
+      // then discards whatever the flush cycle left behind.
+      if ((flush || predict_redirect) && !restart) begin
          for (int i = 2; i >= 0; i--) begin
             if (i < count && i >= consumed && buffer_fault[i]) begin
                flushed_ras_next = riscv_pkg::bus_ras(buffer_error[i], riscv_pkg::RAS_UNIT_IFU_BUS,
@@ -205,7 +230,19 @@ module riscv_ifu #(
       ras_error = riscv_pkg::ras_merge(driver_ras, flushed_ras);
    end
 
-   assign rsp_ack = !fetch_redirect && !line_pending && (take_line || feed_accept);
+   assign rsp_ack = !flush && !fetch_redirect && !line_pending && (take_line || feed_accept);
+
+   // Retirement training and invalidation reach the predictor one cycle later,
+   // off the ROB head timing path; each prediction still carries its own lookup
+   // history. Invalidating retirements flush, so the restart cycle that follows
+   // uses no prediction from the stale state.
+   always_ff @(posedge clock) begin
+      if (reset || br_invalidate) br_train <= '0;
+      else br_train <= br_update;
+      br_clear <= !reset && br_invalidate;
+      restart <= !reset && flush;
+      restart_addr <= flush_addr;
+   end
 
    always_ff @(posedge clock) begin
       if (reset) begin
@@ -228,6 +265,8 @@ module riscv_ifu #(
          else if (!prediction_held) begin
             prediction_held <= 1'b1;
             held_prediction <= prediction;
+            held_fallthrough <= fallthrough;
+            held_same_line <= same_line;
          end
          if (req_ack) pc <= pc + 32'd4;
          // The line sideband belongs to the same bus termination as Data.

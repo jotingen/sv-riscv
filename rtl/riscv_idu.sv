@@ -17,7 +17,9 @@ module riscv_idu #(
    riscv_pkg::idu_t idu_next;
    typedef logic [(QUEUE_DEPTH > 1 ? $clog2(QUEUE_DEPTH) : 1)-1:0] index_t;
    typedef logic [$clog2(QUEUE_DEPTH+1)-1:0] count_t;
-   riscv_pkg::idu_t queue[QUEUE_DEPTH];
+   // Registers avoid the block-RAM read and write-through bypass on the
+   // dispatch and fetch-backpressure paths.
+   (* ramstyle = "logic" *) riscv_pkg::idu_t queue[QUEUE_DEPTH];
    index_t head, tail;
    count_t count;
    logic push, pop;
@@ -705,6 +707,8 @@ module riscv_idu #(
           );
       // A fetch fault replaces the instruction so the EXU raises a precise trap.
       if (ifu.fault) begin
+         idu_next.addr_next = ifu.addr + 'd2;
+         idu_next.data = '0;
          idu_next.op = '0;
          idu_next.rd_used = 1'b0;
          idu_next.rs1_used = 1'b0;
@@ -724,7 +728,13 @@ module riscv_idu #(
    // the whole younger queue and restore the architectural instruction order.
    assign idu = queue[head];
    assign idu_vld = count != 0;
-   assign ifu_ready = count != count_t'(QUEUE_DEPTH) || pop;
+   // A multi-entry queue reports space from registered state only, keeping
+   // dispatch readiness off the fetch path; a single entry still passes through.
+   assign ifu_ready =
+        (count != count_t'(QUEUE_DEPTH))
+      | (  (QUEUE_DEPTH == 1)
+         & pop
+        );
    assign push = ifu_vld && ifu_ready;
    assign pop = idu_vld && idu_ready;
 

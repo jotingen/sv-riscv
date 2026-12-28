@@ -4,6 +4,7 @@ module riscv_exu_execute #(
    parameter int BUS_TIMEOUT = 1024,
    parameter logic [31:0] RAM_BASE = 0, RAM_BYTES = 0,
    parameter int TAG_BITS = 4,
+   parameter int PD_BITS = 6,
    parameter int ALU_UNITS = 1,
    parameter int MD_UNITS = 1,
    parameter int CTL_UNIT = 1, LSU_UNIT = 2, MD_UNIT = 3
@@ -18,6 +19,7 @@ module riscv_exu_execute #(
    input logic [1:0] ordered_unit,
    input logic serial_ctl,
    input logic [TAG_BITS-1:0] ordered_tag, rob_head,
+   input logic [PD_BITS-1:0] ordered_pd,
    input logic mem_read_inflight, mem_fault_pending,
    input logic [(MD_UNITS > 1 ? $clog2(MD_UNITS) : 1)-1:0] md_sel,
    input riscv_pkg::csr_t csr,
@@ -37,6 +39,8 @@ module riscv_exu_execute #(
    output riscv_pkg::rvfi_t alu_rvfi[ALU_UNITS],
    // Control result.
    output logic ctl_vld,
+   // ctl_vld without the flush gate, for writebacks that a flush makes harmless.
+   output logic ctl_wb_valid,
    output logic [31:0] ctl_data,
    output riscv_pkg::rvfi_t ctl_rvfi,
    output logic ctl_special, ctl_flush, ctl_mret, ctl_sret, ctl_sfence, ctl_csr_write_en,
@@ -50,6 +54,9 @@ module riscv_exu_execute #(
    output riscv_pkg::rvfi_t launch_rvfi,
    output logic mem_ready, mem_pending, mem_valid, mem_lost,
    output logic [TAG_BITS-1:0] mem_tag,
+   // Physical destination carried with the memory operation, so writeback does
+   // not index the ROB after selecting which response finished.
+   output logic [PD_BITS-1:0] mem_pd,
    output riscv_pkg::rvfi_t mem_rvfi,
    output riscv_pkg::trap_t mem_trap,
    output riscv_pkg::ras_error_t mem_ras,
@@ -66,6 +73,7 @@ module riscv_exu_execute #(
    typedef logic [$clog2(MEM_DEPTH+1)-1:0] mem_count_t;
    typedef struct packed {
       logic [TAG_BITS-1:0] tag;
+      logic [PD_BITS-1:0] pd;
       riscv_pkg::idu_t idu;
       logic [31:0] rs1, rs2, addr;
       logic [3:0] sel;
@@ -91,7 +99,8 @@ module riscv_exu_execute #(
    riscv_pkg::trap_t lsu_trap;
 
    assign ordered_go = ordered_valid && !flush;
-   assign ctl_vld = ordered_go && int'(ordered_unit) == CTL_UNIT;
+   assign ctl_wb_valid = ordered_valid && int'(ordered_unit) == CTL_UNIT;
+   assign ctl_vld = ctl_wb_valid && !flush;
    assign ctl_special =
         serial_ctl
       | ctl_flush
@@ -132,6 +141,7 @@ module riscv_exu_execute #(
       logic [31:0] word_addr;
       logic in_ram;
       incoming.tag = ordered_tag;
+      incoming.pd = ordered_pd;
       incoming.idu = ordered_idu;
       incoming.rs1 = ordered_rs1;
       incoming.rs2 = ordered_rs2;
@@ -190,14 +200,16 @@ module riscv_exu_execute #(
    always_comb begin
       mem_valid = serial_active && lsu_done && lsu_rvfi_valid;
       mem_lost = serial_active && !lsu_busy && !lsu_done;
-      mem_tag = serial_entry.tag;
+      // The RAM read pipeline and the serial LSU never overlap, so the owner is
+      // selected from registered state rather than the (flush-gated) response.
+      mem_tag = ram_busy ? ram_result.tag : serial_entry.tag;
+      mem_pd = ram_busy ? ram_result.pd : serial_entry.pd;
       mem_rvfi = mem_lost ? launch_record(serial_entry.idu, serial_entry.rs1, serial_entry.rs2)
          : lsu_rvfi;
       mem_trap = lsu_trap;
       mem_ras = lsu_ras;
       if (ram_valid) begin
          mem_valid = 1'b1;
-         mem_tag = ram_result.tag;
          mem_rvfi = launch_record(ram_result.idu, ram_result.rs1, ram_result.rs2);
          mem_trap = '0;
          mem_ras = '0;
@@ -254,7 +266,8 @@ module riscv_exu_execute #(
          riscv_exu_alu alu (
             .clock(clock),
             .reset(reset),
-            .vld(alu_vld[u]),
+            // Stateless: results for squashed work are discarded downstream.
+            .vld(alu_valid[u]),
             .idu(alu_idu[u]),
             .rs1_data(alu_rs1[u]),
             .rs2_data(alu_rs2[u]),
@@ -324,7 +337,8 @@ module riscv_exu_execute #(
       .csr(csr),
       .priv(priv),
       .seip_external(irq_supervisor_external),
-      .vld(ctl_vld),
+      // Stateless: every side effect is consumed under ctl_vld or at retirement.
+      .vld(ctl_wb_valid),
       .idu(ordered_idu),
       .rs1_data(ordered_rs1),
       .rs2_data(ordered_rs2),

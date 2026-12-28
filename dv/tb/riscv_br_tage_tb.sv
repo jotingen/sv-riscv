@@ -4,6 +4,9 @@ module riscv_br_tage_tb;
    logic [31:0] pc = 'h200, insn = 'h00000463;
    riscv_pkg::br_update_t update = '0;
    riscv_pkg::br_prediction_t prediction;
+   logic fallthrough, same_line;
+   // Lookups are registered from next_pc; the tests hold pc steady.
+   wire [31:0] next_pc = pc;
    riscv_br_tage dut (.*);
    always #5 clock = ~clock;
 
@@ -17,7 +20,7 @@ module riscv_br_tage_tb;
 
    task automatic set_history(input logic [11:0] hist);
       for (int i = 11; i >= 0; i--) train('h24a, '0, hist[i], hist[i]);
-      #1;
+      @(negedge clock);
    endtask
 
    initial begin
@@ -41,9 +44,10 @@ module riscv_br_tage_tb;
       update = '{indirect: 1'b1, pc: 'h200, target: 'h316, default: '0};
       @(negedge clock);
       update = '0;
+      @(negedge clock);
       if (!prediction.taken || prediction.target != 'h316) $fatal(1, "missing indirect target");
       pc = 'h220; // Same BTB index, different full PC tag.
-      #1;
+      @(negedge clock);
       if (prediction.taken) $fatal(1, "BTB alias used");
       @(negedge clock);
       pc = 'h200;
@@ -51,6 +55,12 @@ module riscv_br_tage_tb;
       @(negedge clock);
       invalidate = 0;
       if (prediction.taken) $fatal(1, "BTB survived invalidation");
+      insn = 32'h00000463; // beq x0,x0,+8
+      #1;
+      if (!same_line) $fatal(1, "same-line target not detected");
+      pc = 'h20c;
+      #1;
+      if (same_line) $fatal(1, "cross-line target reported as same line");
       $display("riscv_br_tage_tb passed");
       $finish;
    end

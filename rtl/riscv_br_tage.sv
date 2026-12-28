@@ -1,11 +1,17 @@
 // Compact TAGE: 64 bimodal entries, 32 tagged entries per history length
 // (4 and 12), and a 16-entry indirect target cache. History shifts at retirement
-// only; each prediction carries its lookup history back for training.
+// only; each prediction carries its lookup history back for training. Table
+// lookups are made a cycle ahead from next_pc (the fetch head's next-state
+// address), so a same-cycle training write to that entry is not seen.
 module riscv_br_tage (
    input logic clock, reset, invalidate,
-   input logic [31:0] pc, insn,
+   input logic [31:0] pc, insn, next_pc,
    input riscv_pkg::br_update_t update,
-   output riscv_pkg::br_prediction_t prediction
+   output riscv_pkg::br_prediction_t prediction,
+   // The predicted target is the sequential successor, so no redirect is needed.
+   output logic fallthrough,
+   // The predicted target lies in the same 16-byte line as pc.
+   output logic same_line
 );
    typedef logic [riscv_pkg::BR_HISTORY_BITS-1:0] history_t;
    typedef struct packed {
@@ -16,7 +22,7 @@ module riscv_br_tage (
    typedef struct packed {
       logic short_hit, long_hit, taken, alternate, use_alternate;
    } lookup_t;
-   history_t history;
+   history_t history, history_next;
    logic [1:0] base[64];
    logic [31:0] short_valid, long_valid;
    tagged_t short_table[32], long_table[32];
@@ -24,6 +30,8 @@ module riscv_br_tage (
    logic [26:0] btb_tag[16];
    logic [30:0] btb_target[16];
    lookup_t train, lookup;
+   logic btb_hit, btb_next2, btb_next4;
+   logic [30:0] btb_hit_target;
    logic [4:0] train_short, train_long;
    logic [2:0] train_counter;
    logic [1:0] train_useful;
@@ -72,7 +80,24 @@ module riscv_br_tage (
       return old;
    endfunction
 
-   assign lookup = select_direction(pc, history);
+   assign history_next =
+        reset || invalidate ? '0
+      : update.conditional ? {history[riscv_pkg::BR_HISTORY_BITS-2:0], update.taken}
+      : history;
+
+   always_ff @(posedge clock) begin
+      if (reset || invalidate) begin
+         lookup <= '0;
+         btb_hit <= 1'b0;
+      end else begin
+         lookup <= select_direction(next_pc, history_next);
+         btb_hit <= btb_valid[next_pc[4:1]] && btb_tag[next_pc[4:1]] == next_pc[31:5];
+      end
+      btb_hit_target <= btb_target[next_pc[4:1]];
+      btb_next2 <= {btb_target[next_pc[4:1]], 1'b0} == next_pc + 32'd2;
+      btb_next4 <= {btb_target[next_pc[4:1]], 1'b0} == next_pc + 32'd4;
+   end
+
    assign train = select_direction(update.pc, update.history);
    assign train_short = index_short(update.pc, update.history);
    assign train_long = index_long(update.pc, update.history);
@@ -82,6 +107,7 @@ module riscv_br_tage (
    always_comb begin
       logic conditional, direct, indirect;
       logic [31:0] offset;
+      logic [4:0] low_sum;
       conditional = 1'b0;
       direct = 1'b0;
       indirect = 1'b0;
@@ -106,9 +132,18 @@ module riscv_br_tage (
                insn[2], insn[11], insn[5:3], 1'b0};
       end
       prediction.history = history;
-      prediction.taken = direct || (conditional && lookup.taken)
-         || (indirect && btb_valid[pc[4:1]] && btb_tag[pc[4:1]] == pc[31:5]);
-      prediction.target = indirect ? {btb_target[pc[4:1]], 1'b0} : pc + offset;
+      prediction.taken = direct || (conditional && lookup.taken) || (indirect && btb_hit);
+      prediction.target = indirect ? {btb_hit_target, 1'b0} : pc + offset;
+      fallthrough =
+           indirect ? (insn[1:0] == 2'b11 ? btb_next4 : btb_next2)
+         : offset == (insn[1:0] == 2'b11 ? 32'd4 : 32'd2);
+      // Direct targets stay in pc's line when the offset's upper bits cancel the
+      // carry out of the low nibble, avoiding the full-width add and compare.
+      low_sum = {1'b0, pc[3:0]} + {1'b0, offset[3:0]};
+      same_line =
+           indirect ? btb_hit_target[30:3] == pc[31:4]
+         : low_sum[4] ? &offset[31:4]
+         : ~|offset[31:4];
    end
 
    always_ff @(posedge clock) begin

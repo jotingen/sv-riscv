@@ -21,6 +21,7 @@ match the DE10-Nano project's 32-bit Wishbone package.
 | Prepared memory queue, byte-level disambiguation, and pipelined RAM reads (before TAGE) | Performance: 74.824 (3 iterations). Validation: 74.840 (1 iteration). Both seed sets matched reference CRCs. | 0.748 (preliminary) | 73.15 MHz | 54.73 |
 | Compact TAGE and indirect target cache | Performance: 89.303 (3 iterations). Validation: 89.249 (1 iteration). Both seed sets matched reference CRCs. | 0.893 (preliminary) | 62.70 MHz | 55.99 |
 | Native 128-bit instruction fetch, four-entry decode queue, and speculative ALU dispatch | Performance: 124.304 (3 iterations). Validation: 123.885 (1 iteration). Both seed sets matched reference CRCs. | 1.243 (preliminary) | 57.47 MHz | 71.44 |
+| Timing pass: registered flush/restart and predictor lookup, issue-queue ready bits, flush-independent writeback | Performance: 123.515 (3 iterations). Validation: 123.035 (1 iteration). Both seed sets matched reference CRCs. | 1.235 (preliminary) | 78.92 MHz | 97.47 |
 
 The baseline used Verilator 5.054 and xPack GCC 15.2.0 with
 `-O2 -march=rv32imc_zicsr -mabi=ilp32`. CoreMark/MHz is performance
@@ -555,6 +556,16 @@ halfword buffer (-10.735 ns at 150 MHz) and into the indirect-target cache's
 read address and bypass. ROB head to the TAGE counter/usefulness tables
 remained a limiting path class. Worst hold was +0.107 ns, from register
 read into a multiplier input.
+
+The timing-pass fit used 20,834 ALMs. Flushes and restarts reach fetch a
+cycle after retirement, predictor lookups are registered from the next head
+address, issue-queue entries keep source-ready bits, and writebacks no longer
+wait on the flush decision. Fmax was 78.9-82.1 MHz over the last three fits of
+near-identical RTL, so remaining path classes sit within placement noise
+(-5.3 to -6.0 ns at 150 MHz): decode-queue head through the op one-hot check
+into rename and issue, page-walker and LSU bus state into writeback, RAM-read
+count into the PRF, and fetch buffer into the decode queue. Worst hold was
++0.120 ns.
 
 ## Known gaps
 

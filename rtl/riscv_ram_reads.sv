@@ -28,7 +28,10 @@ module riscv_ram_reads #(
    } request_t;
    request_t queue[2];
    logic [1:0] count, sent, remaining;
-   logic [11:0] wait_count;
+   localparam logic [11:0] LIMIT = 12'(TIMEOUT - 1);
+   logic [11:0] wait_count, wait_inc;
+   // wait_count >= LIMIT, registered so the compare stays off the response path.
+   logic at_limit;
    logic discarded, push, accept, live, terminated, finish, timeout;
    logic [2:0] terms;
    riscv_pkg::ras_error_t dropped, spurious;
@@ -50,10 +53,13 @@ module riscv_ram_reads #(
       live = busy && (sent != 0 || accept);
       terms = {bus_rsp.Rty, bus_rsp.Err, bus_rsp.Ack};
       terminated = live && terms != 0;
-      timeout = TIMEOUT != 0 && busy && !terminated && wait_count >= 12'(TIMEOUT - 1);
+      timeout = TIMEOUT != 0 && busy && !terminated && at_limit;
       finish = terminated || timeout;
       remaining = count - 2'(finish);
-      rsp_valid = finish && !discarded && !flush;
+      wait_inc = wait_count != '1 ? wait_count + 1'b1 : wait_count;
+      // Not gated by this cycle's flush (kept off that path); the consumer
+      // discards a response that arrives with a flush.
+      rsp_valid = finish && !discarded;
       rsp_token = queue[0].token;
       rsp_data = timeout ? '0 : bus_rsp.Data;
       rsp_error.detail = {wait_count, bus_rsp.Stall, terms};
@@ -81,13 +87,19 @@ module riscv_ram_reads #(
          sent <= '0;
          discarded <= 1'b0;
          wait_count <= '0;
+         at_limit <= LIMIT == 0;
          bus_fault <= 1'b0;
          ras_error <= '0;
       end else begin
          ras_error <= riscv_pkg::ras_merge(dropped, spurious);
          if (terminated && (bus_rsp.Err || bus_rsp.Rty)) bus_fault <= 1'b1;
-         if (finish || !busy) wait_count <= '0;
-         else if (wait_count != '1) wait_count <= wait_count + 1'b1;
+         if (finish || !busy) begin
+            wait_count <= '0;
+            at_limit <= LIMIT == 0;
+         end else begin
+            wait_count <= wait_inc;
+            at_limit <= wait_inc >= LIMIT;
+         end
 
          count <= timeout ? '0 : remaining + 2'(push);
          sent <= timeout ? '0 : sent + 2'(accept) - 2'(terminated);

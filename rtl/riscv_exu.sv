@@ -91,6 +91,8 @@ module riscv_exu #(
    typedef struct packed {
       logic valid;
       logic data_only;
+      // The ROB entry completes, but its destination is not written (traps).
+      logic no_write;
       tag_t tag;
       ptag_t pd;
       logic [31:0] data;
@@ -157,10 +159,11 @@ module riscv_exu #(
    execute_t exec[ISSUE_LANES];
    execute_t ordered_exec;
 
-   logic ctl_vld;
+   logic ctl_vld, ctl_wb_valid;
    logic [ALU_UNITS-1:0] alu_vld, alu_exec_valid;
    logic mem_ready, mem_pending, mem_valid, mem_lost;
    tag_t mem_tag;
+   ptag_t mem_pd;
    riscv_pkg::rvfi_t mem_rvfi;
    riscv_pkg::trap_t mem_trap;
    riscv_pkg::ras_error_t mem_ras;
@@ -173,6 +176,8 @@ module riscv_exu #(
    riscv_pkg::idu_t alu_idu[ALU_UNITS];
    logic [31:0] alu_rs1[ALU_UNITS], alu_rs2[ALU_UNITS];
    ptag_t alu_early_pd[ALU_UNITS];
+   logic [WB_PORTS-1:0] wake_valid;
+   ptag_t wake_pd[WB_PORTS];
    logic ctl_flush, ctl_special, ctl_special_raw, ctl_branch, ctl_redirect;
    logic [31:0] ctl_flush_addr;
    logic [63:0] ctl_flush_seq;
@@ -209,6 +214,28 @@ module riscv_exu #(
    // the ROB and takes a precise Hardware Error trap (cause 19) instead of executing.
    logic [$bits(riscv_pkg::op)-1:0] op_bits;
    logic op_onehot, op_supported, decode_bad;
+
+   // Exactly one bit set, as a log-depth (any, more than one) reduction tree.
+   function automatic logic onehot(input logic [$bits(riscv_pkg::op)-1:0] bits);
+      logic [$bits(riscv_pkg::op)-1:0] any, multi;
+      any = bits;
+      multi = '0;
+      for (int width = $bits(riscv_pkg::op); width > 1; width = (width + 1) / 2) begin
+         for (int i = 0; i < (width + 1) / 2; i++) begin
+            if (2*i + 1 < width) begin
+               multi[i] =
+                    multi[2*i]
+                  | multi[2*i+1]
+                  | (any[2*i] & any[2*i+1]);
+               any[i] = any[2*i] | any[2*i+1];
+            end else begin
+               multi[i] = multi[2*i];
+               any[i] = any[2*i];
+            end
+         end
+      end
+      return any[0] & ~multi[0];
+   endfunction
 
    assign ordered_exec = exec[ORDERED_LANE];
    assign ctl_branch = !ordered_exec.uop.serial_ctl;
@@ -375,7 +402,7 @@ module riscv_exu #(
          && !(idu_vld && idu.op.WFI && !idu.fault);
 
       op_bits = idu.op;
-      op_onehot = op_bits != 0 && (op_bits & (op_bits - 1'b1)) == 0;
+      op_onehot = onehot(op_bits);
       op_supported = alu_supported || ctl_supported || lsu_supported || md_supported;
       // A fetch fault carries no operation; otherwise exactly one supported op.
       decode_bad = idu.fault ? op_bits != 0 : !(op_onehot && op_supported);
@@ -449,14 +476,14 @@ module riscv_exu #(
    always_comb begin
       for (int u = 0; u < ALU_UNITS; u++) begin
          wb[WB_ALU+u] = '0;
-         wb[WB_ALU+u].valid = alu_vld[u];
+         wb[WB_ALU+u].valid = alu_exec_valid[u];
          wb[WB_ALU+u].tag = exec[u].uop.tag;
          wb[WB_ALU+u].pd = exec[u].uop.pd;
          wb[WB_ALU+u].data = alu_data[u];
          wb[WB_ALU+u].rvfi = alu_rvfi[u];
       end
       wb[WB_CTL] = '0;
-      wb[WB_CTL].valid = ctl_vld;
+      wb[WB_CTL].valid = ctl_wb_valid;
       wb[WB_CTL].tag = ordered_exec.uop.tag;
       wb[WB_CTL].pd = ordered_exec.uop.pd;
       wb[WB_CTL].data = ctl_data;
@@ -464,7 +491,8 @@ module riscv_exu #(
       wb[WB_LSU] = '0;
       wb[WB_LSU].valid = mem_valid || mem_lost;
       wb[WB_LSU].tag = mem_tag;
-      wb[WB_LSU].pd = mem_trap.valid || mem_lost ? '0 : rob_pd[mem_tag];
+      wb[WB_LSU].pd = mem_pd;
+      wb[WB_LSU].no_write = mem_trap.valid || mem_lost;
       wb[WB_LSU].data = mem_rvfi.rd_wdata;
       wb[WB_LSU].rvfi = mem_rvfi;
       if (mem_trap.valid)
@@ -482,6 +510,18 @@ module riscv_exu #(
          wb[WB_MD+u].pd = md_pd[u];
          wb[WB_MD+u].data = md_result[u];
          wb[WB_MD+u].rvfi.rd_wdata = md_pd[u] != 0 ? md_result[u] : 32'b0;
+      end
+   end
+
+   // Destinations written to the PRF on this edge wake waiting sources. A flush
+   // empties the scheduler, so wakeup need not wait for it.
+   always_comb begin
+      for (int port = 0; port < WB_PORTS; port++) begin
+         wake_valid[port] =
+              wb[port].valid
+            & ~wb[port].no_write
+            & (wb[port].pd != 0);
+         wake_pd[port] = wb[port].pd;
       end
    end
 
@@ -576,11 +616,13 @@ module riscv_exu #(
       .alloc_valid(alloc_valid), .old_pd(old_pd), .pd(renamed_pd), .ps1(renamed_ps1), .ps2(renamed_ps2)
    );
    riscv_exu_issue #(
-      .PHYS_REGS(PHYS_REGS), .IQ_DEPTH(IQ_DEPTH), .ALU_UNITS(ALU_UNITS), .PAYLOAD_BITS(UOP_BITS)
+      .PHYS_REGS(PHYS_REGS), .IQ_DEPTH(IQ_DEPTH), .ALU_UNITS(ALU_UNITS), .PAYLOAD_BITS(UOP_BITS),
+      .WAKE_PORTS(WB_PORTS)
    ) issue_stage (
       .clock(clock), .reset(reset), .flush(flush), .renamed({renamed, renamed_ps1, renamed_ps2}),
       .dispatch(dispatch), .to_alu(alu_supported), .alu_ready(alu_ready), .ordered_ready(ordered_ready),
-      .prf_ready(prf_ready), .early_valid(alu_exec_valid), .early_pd(alu_early_pd),
+      .prf_ready(prf_ready), .wake_valid(wake_valid), .wake_pd(wake_pd),
+      .early_valid(alu_exec_valid), .early_pd(alu_early_pd),
       .ordered_eligible(ordered_eligible[ordered.unit_sel]), .ordered_pending(ordered_pending), .ordered(ordered),
       .read_valid(read_valid), .read_uop(read_packet)
    );
@@ -593,7 +635,7 @@ module riscv_exu #(
    );
    riscv_exu_execute #(
       .BUS_TIMEOUT(BUS_TIMEOUT), .RAM_BASE(RAM_BASE), .RAM_BYTES(RAM_BYTES), .TAG_BITS(TAG_BITS),
-      .ALU_UNITS(ALU_UNITS), .MD_UNITS(MD_UNITS),
+      .PD_BITS(PTAG_BITS), .ALU_UNITS(ALU_UNITS), .MD_UNITS(MD_UNITS),
       .CTL_UNIT(int'(UNIT_CTL)), .LSU_UNIT(int'(UNIT_LSU)), .MD_UNIT(int'(UNIT_MD))
    ) exec_stage (
       .clock(clock), .reset(reset), .flush(flush),
@@ -601,7 +643,7 @@ module riscv_exu #(
       .ordered_valid(exec_valid[ORDERED_LANE]),
       .ordered_idu(ordered_exec.uop.idu), .ordered_rs1(ordered_exec.rs1), .ordered_rs2(ordered_exec.rs2),
       .ordered_unit(ordered_exec.uop.unit_sel), .serial_ctl(ordered_exec.uop.serial_ctl),
-      .ordered_tag(ordered_exec.uop.tag), .rob_head(head), .md_sel(md_sel),
+      .ordered_tag(ordered_exec.uop.tag), .ordered_pd(ordered_exec.uop.pd), .rob_head(head), .md_sel(md_sel),
       .mem_read_inflight(read_valid[ORDERED_LANE] && read_uop[ORDERED_LANE].unit_sel == UNIT_LSU),
       .mem_fault_pending(mem_fault_valid),
       .csr(csr), .priv(priv), .irq_supervisor_external(irq_supervisor_external),
@@ -609,14 +651,14 @@ module riscv_exu #(
       .lsu_mmu(lsu_mmu), .bus_rsp(bus_rsp), .bus_req(bus_req), .bus_fault(bus_fault),
       .lsu_walk_req(lsu_walk_req), .lsu_walk_ready(lsu_walk_ready), .lsu_walk_rsp(lsu_walk_rsp),
       .alu_vld(alu_vld), .alu_data(alu_data), .alu_rvfi(alu_rvfi),
-      .ctl_vld(ctl_vld), .ctl_data(ctl_data), .ctl_rvfi(ctl_rvfi),
+      .ctl_vld(ctl_vld), .ctl_wb_valid(ctl_wb_valid), .ctl_data(ctl_data), .ctl_rvfi(ctl_rvfi),
       .ctl_special(ctl_special_raw), .ctl_flush(ctl_flush),
       .ctl_mret(ctl_mret), .ctl_sret(ctl_sret), .ctl_sfence(ctl_sfence), .ctl_csr_write_en(ctl_csr_write_en),
       .ctl_csr_write_addr(ctl_csr_write_addr), .ctl_csr_write_data(ctl_csr_write_data),
       .ctl_flush_addr(ctl_flush_addr), .ctl_flush_seq(ctl_flush_seq),
       .ctl_trap(ctl_trap), .ctl_ras(ctl_ras), .launch_rvfi(issue_rvfi),
       .mem_ready(mem_ready), .mem_pending(mem_pending), .mem_valid(mem_valid), .mem_lost(mem_lost),
-      .mem_tag(mem_tag), .mem_rvfi(mem_rvfi), .mem_trap(mem_trap), .mem_ras(mem_ras),
+      .mem_tag(mem_tag), .mem_pd(mem_pd), .mem_rvfi(mem_rvfi), .mem_trap(mem_trap), .mem_ras(mem_ras),
       .lsu_bus_ras(lsu_bus_ras),
       .md_start(md_vld), .md_done(md_done), .md_busy(md_busy), .md_result(md_result)
    );
@@ -727,6 +769,11 @@ module riscv_exu #(
          if (ctl_vld && ctl_special) begin
             spec_valid <= 1'b1;
             spec_block <= 1'b1;
+         end
+         // Control executes only while no special result is held (spec_valid is
+         // clear) and the ROB is not empty, so its details can be captured on
+         // every completion without waiting on the redirect decision.
+         if (ctl_vld) begin
             spec_tag <= ordered_exec.uop.tag;
             spec_trap <= ctl_trap;
             spec_ras <= ctl_ras;
@@ -750,14 +797,16 @@ module riscv_exu #(
          end
          // Live completions own distinct ROB slots and physical destinations.
          for (int port = 0; port < WB_PORTS; port++) begin
-            if (wb[port].valid && !flush) begin
+            // Entries and registers written for squashed work are reinitialized
+            // at dispatch, so writebacks need not wait on the flush decision.
+            if (wb[port].valid) begin
                rob_done[wb[port].tag] <= 1'b1;
                if (wb[port].data_only) begin
                   rob_rvfi[wb[port].tag].rd_wdata <= wb[port].rvfi.rd_wdata;
                end else begin
                   rob_rvfi[wb[port].tag] <= wb[port].rvfi;
                end
-               if (wb[port].pd != 0) begin
+               if (wb[port].pd != 0 && !wb[port].no_write) begin
                   prf[wb[port].pd] <= wb[port].data;
                   prf_ready[wb[port].pd] <= 1'b1;
                end
@@ -782,6 +831,10 @@ module riscv_exu #(
          // Interrupts and issue-check Hardware Errors trap at next_pc without
          // consuming the presented instruction; the flush discards it and refetches
          // from the vector.
+         // With the ROB empty no control op can complete, and spec_ras is only read
+         // under int_pending or a special head, so the trap record is captured
+         // without waiting on the take decision.
+         if (rob_empty && !int_pending) spec_ras <= irq_take ? '0 : hw_ras;
          if (int_pending) begin
             int_pending <= 1'b0;
             handler_pending <= 1'b1;
@@ -792,7 +845,6 @@ module riscv_exu #(
             spec_trap.valid <= 1'b1;
             spec_trap.pc <= next_pc;
             spec_trap.cause <= {1'b1, 26'b0, irq_code};
-            spec_ras <= '0;
             spec_flush_addr <= irq_vector;
             spec_flush_seq <= next_seq;
             int_pending <= 1'b1;
@@ -802,7 +854,6 @@ module riscv_exu #(
             spec_trap.valid <= 1'b1;
             spec_trap.pc <= next_pc;
             spec_trap.cause <= riscv_pkg::CAUSE_HARDWARE_ERROR;
-            spec_ras <= hw_ras;
             spec_flush_addr <=
                riscv_pkg::trap_vector(csr, priv, riscv_pkg::CAUSE_HARDWARE_ERROR);
             spec_flush_seq <= next_seq;
