@@ -22,6 +22,7 @@ match the DE10-Nano project's 32-bit Wishbone package.
 | Compact TAGE and indirect target cache | Performance: 89.303 (3 iterations). Validation: 89.249 (1 iteration). Both seed sets matched reference CRCs. | 0.893 (preliminary) | 62.70 MHz | 55.99 |
 | Native 128-bit instruction fetch, four-entry decode queue, and speculative ALU dispatch | Performance: 124.304 (3 iterations). Validation: 123.885 (1 iteration). Both seed sets matched reference CRCs. | 1.243 (preliminary) | 57.47 MHz | 71.44 |
 | Timing pass: registered flush/restart and predictor lookup, issue-queue ready bits, flush-independent writeback | Performance: 123.515 (3 iterations). Validation: 123.035 (1 iteration). Both seed sets matched reference CRCs. | 1.235 (preliminary) | 78.92 MHz | 97.47 |
+| Line-fetch speculation, branch ALU execution, byte forwarding, and parallel free-list allocation | Performance: 159.868 (3 iterations). Validation: 159.298 (1 iteration). Both matched reference CRCs; preliminary (<10 guest seconds). | 1.599 (preliminary) | 76.42 MHz | 122.17 |
 
 The baseline used Verilator 5.054 and xPack GCC 15.2.0 with
 `-O2 -march=rv32imc_zicsr -mabi=ilp32`. CoreMark/MHz is performance
@@ -33,10 +34,14 @@ Wishbone RAM. Fmax is the worst-corner TimeQuest result from a fit with a
 150 MHz goal, deliberately above what the design achieves so the fitter
 optimizes as far as it can. It is not a measurement from a DE10-Nano board.
 
-Line fetch cut frontend-empty dispatch cycles from 57.9% to 9.9% and
-increased estimated CoreMark at Fmax by 27.6% over word-mode TAGE. Control
-instructions in issue, read, or execute became the largest dispatch stall
-(42.4% of cycles); two or more ALU operations were ready in 3.6% of cycles.
+Branches now resolve on ALU lanes, so the former control-pending dispatch stall
+is nearly eliminated; a resolved misprediction blocks dispatch until its ROB
+entry retires. A ten-iteration line-fetch smoke run took 6,412,539 cycles
+with one ALU lane and 6,368,264 with two (about 0.7% fewer). The 2-ALU run
+reduced ready ALU/branch operations left waiting from 690,466 to 83,294
+op-cycles, but the small total-cycle gain does not justify widening the
+single-wide decode/rename path. These sub-10-second runs are comparisons, not
+reportable CoreMark scores.
 
 To reproduce the results, see [CoreMark in the simulator](#coremark-in-the-simulator)
 and [Quartus timing on Cyclone V](#quartus-timing-on-cyclone-v).
@@ -115,18 +120,19 @@ stream, replaying the retained line for an in-line target or fetching the
 target line otherwise. Each line still goes through translation and execute
 permission checks; a 16-byte aligned line never crosses an Sv32 page.
 
-In line mode, younger ALU instructions may dispatch behind an unresolved
-branch, but not memory, control, or multiply/divide instructions. In-order
-retirement keeps that younger work speculative; a misprediction discards it
-and restores the committed register map. Word-only mode (`FETCH_LINES=0`,
-the default) keeps the one-entry decode queue and waits for branch execution
-before dispatching younger instructions. Neither mode widens dispatch or EXU.
+Conditional branches and jumps execute on the ALU lanes. In line mode, ALU,
+load, and mul/div operations may dispatch behind unresolved branches, and
+multiple branches can be in flight. A resolved misprediction stops further
+dispatch; in-order retirement redirects and discards younger work, restoring
+the committed register map. Word-only mode (`FETCH_LINES=0`, the default)
+waits for each branch to resolve before dispatching younger instructions.
+System and privilege-control operations remain serialized.
 
 Instructions dispatch in program order into a 16-entry reorder buffer (ROB)
 and retire from it in order. Rename maps the sources and allocates each
 nonzero destination in a 48-entry physical register file. Issue selects up to
-`ALU_UNITS` of the oldest ready ALU operations from an 8-entry queue, one per
-ALU lane; a separate in-order slot feeds control, load/store, and mul/div
+`ALU_UNITS` of the oldest ready ALU and branch operations from an 8-entry
+queue, one per ALU lane; a separate in-order slot feeds control, load/store, and mul/div
 operations to an ordered lane that feeds control, the memory queue, and
 `MD_UNITS` mul/div units. A register-read stage captures operands before
 execution. Tagged writeback ports let units finish independently. The ALU and
@@ -139,9 +145,11 @@ Each mul/div unit holds at most one operation. A four-entry memory queue holds
 prepared addresses, byte masks, and operands. Stores, atomics, translated
 accesses, and accesses outside the configured RAM window issue from the ROB
 head through the serial LSU. Plain untranslated RAM loads may pass buffered
-RAM stores only when their byte masks do not overlap. Overlapping loads wait
-for the store rather than forwarding. The pipelined path keeps up to two RAM
-reads outstanding; a timeout aborts the cycle and reports the oldest read.
+RAM stores when they do not conflict; if older stores fully cover the load's
+requested bytes, the queue forwards them directly. Partially covered overlaps
+wait for the store to complete before issuing a normal load. The pipelined
+path keeps up to two RAM reads outstanding; a timeout aborts the cycle and
+reports the oldest read.
 `RAM_BASE` and `RAM_BYTES` configure the window in `riscv_top`; it is disabled
 by default (`RAM_BYTES=0`). Enable it only for side-effect-free RAM whose
 Wishbone slave supports pipelined reads, in-order responses, and cancellation
@@ -357,7 +365,7 @@ The instruction coverage is split across these suites:
 | `riscv_rob_tb` | Reorder buffer, renaming, and the issue pipeline: an ALU op dependent on a divide waiting in the issue queue while a younger independent ALU op executes first, a slow load filling all 16 entries (backpressure, wraparound, and 16 in-flight renamings of one register), in-order retirement, a faulting load squashing a younger divide and its queued dependent ALU op with every issue, read, and execute stage empty after the flush, the late divide result being dropped, x0 writes, and free-list accounting every cycle. |
 | `riscv_memory_queue_tb` | Non-overlapping byte lanes bypass a buffered store, overlapping loads wait, two RAM requests are outstanding, and the oldest fault wins. Checks timeout cancellation and handler recovery. |
 | `riscv_br_tage_tb` | Standalone TAGE checks same-edge training visibility, long/short table selection, indirect target tags and invalidation, and direct target line replay. |
-| `riscv_branch_tb` | Full-core mixed word/line replies, same-line replay, a cross-line instruction, warm loop predictions and exit recovery, stale indirect targets, and no wrong-path ALU retirement or store. |
+| `riscv_branch_tb` | Full-core mixed word/line replies, same-line replay, a cross-line instruction, warm loop predictions and exit recovery, stale indirect targets, multiple unresolved branches, and speculative ALU, load, and mul/div dispatch with precise recovery. |
 | `riscv_exu_lsu_tb` | Load/store widths and byte lanes, sign extension, backpressure, data traps and recovery, LR/SC reservations, all AMOs, and atomic misalignment and bus errors. |
 | `riscv_csr_tb` | Generated CSR reset values, access checks, write masks and WARL retention, aliases, `mip`/`mie`, counters and inhibit, the `time` input, and `mstatus` updates on trap entry and `MRET`. |
 | `riscv_ifu_wishbone_tb` | Word and line modes: fetch backpressure and redirects, precise faults on straddling instructions, recovery, and uncorrected deferred (UED) events for discarded fetch errors. |
@@ -506,6 +514,8 @@ For native instruction-line fetch, add `--fetch-lines` to both the simulator
 build and benchmark commands. The model and result files are separate from the
 word-mode run. The ISA suite supports the same mode via
 `.\util\run-riscv-tests.ps1 -FetchLines`.
+Use `--alu-units 2` on both CoreMark commands to compare a two-ALU configuration;
+the default remains one ALU lane.
 
 VS Code provides **Build: CPU simulator (Verilator)** and **CoreMark**
 tasks for both performance and validation. Each smoke task runs one
@@ -575,6 +585,12 @@ near-identical RTL, so remaining path classes sit within placement noise
 into rename and issue, page-walker and LSU bus state into writeback, RAM-read
 count into the PRF, and fetch buffer into the decode queue. Worst hold was
 +0.120 ns.
+
+The final line-fetch fit with speculative branches and the 256 KiB RAM window
+used 21,041 ALMs, 1 M10K, and 3 DSP blocks. Worst-corner Fmax was 76.42 MHz,
+with -6.419 ns setup slack at 150 MHz and +0.082 ns worst hold slack. All 20
+reported worst setup paths ran from decode-queue head bits into the physical
+register map, making decode-to-rename the current timing bottleneck.
 
 ## Known gaps
 

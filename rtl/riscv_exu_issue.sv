@@ -1,4 +1,4 @@
-// Issue stage. ALU operations wait in an IQ_DEPTH-entry queue (index 0 oldest)
+// Issue stage. ALU and branch operations wait in an IQ_DEPTH-entry queue (index 0 oldest)
 // and up to ALU_UNITS of the oldest ready ones issue each cycle, one per ALU
 // lane. Control, load/store, and mul/div operations wait in a single in-order
 // slot and issue on the ordered lane (ALU_UNITS) once the unit class they need

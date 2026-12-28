@@ -11,8 +11,8 @@ module riscv_memory_queue_tb;
    logic [riscv_pkg::REGISTER_PORTS-1:0] rvfi_valid;
    riscv_pkg::rvfi_t [riscv_pkg::REGISTER_PORTS-1:0] rvfi;
 
-   localparam logic [31:0] FAULT_STORE = 'h224;
-   localparam logic [31:0] FAULT_LOAD = 'h228;
+   localparam logic [31:0] FAULT_STORE = 'h228;
+   localparam logic [31:0] FAULT_LOAD = 'h22c;
    localparam logic [31:0] TIMEOUT_PC = 'h004;
    localparam logic [31:0] ADDRS[10] = '{0, 4, 0, 0, 20, 16, 4, 28, 32, 4};
    localparam logic [3:0] SELECTS[10] =
@@ -50,12 +50,13 @@ module riscv_memory_queue_tb;
          'h20c: return store(0, 0);
          'h210: return load(4, 4, 1); // Disjoint byte in the store's word.
          'h214: return load(5, 2, 4); // A second pipelined RAM read.
-         'h218: return load(6, 2, 0); // Must wait for the older byte store.
-         'h21c: return 32'h0ff0000f;  // fence
-         'h220: return 32'h0220c1b3;
+         'h218: return load(6, 0, 0); // Forward the older byte store.
+         'h21c: return load(7, 2, 0); // A partial overlap must wait for the store.
+         'h220: return 32'h0ff0000f;  // fence
+         'h224: return 32'h0220c1b3;
          FAULT_STORE: return store(2, 16);
          FAULT_LOAD: return load(7, 2, 20);
-         'h22c, 'h00c: return store(2, 24);
+         'h230, 'h00c: return store(2, 24);
          'h000: return load(8, 2, 4);
          default: begin
             if (traps < 2 && addr == TIMEOUT_PC) return load(9, 2, 28);
@@ -124,14 +125,16 @@ module riscv_memory_queue_tb;
                case (rvfi[0].pc_rdata)
                   'h210: if (rvfi[0].rd_wdata != 'h56) $fatal(1, "disjoint byte read");
                   'h214: if (rvfi[0].rd_wdata != 'hfeedbeef) $fatal(1, "overlapped second read");
-                  'h218: if (rvfi[0].rd_wdata != 'h12345664) $fatal(1, "read passed overlapping store");
-                  FAULT_LOAD, 'h008, 'h22c, 'h00c: $fatal(1, "younger wrong-path retirement");
+                  'h218: if (rvfi[0].rd_wdata != 'h64) $fatal(1, "forwarded byte from older store");
+                  'h21c: if (rvfi[0].rd_wdata != 'h12345664)
+                     $fatal(1, "partially covered load must wait for the older store");
+                  FAULT_LOAD, 'h008, 'h230, 'h00c: $fatal(1, "younger wrong-path retirement");
                   'h000: begin
                      if (rvfi[0].rd_addr != 8 || rvfi[0].rd_wdata != 'hfeedbeef)
                         $fatal(1, "handler's load was corrupted");
                      if (traps == 2) begin
                         if (!saw_overlap || requests != 10 || !bus_data_fault)
-                           $fatal(1, "missing bus overlap, recovery request, or sticky fault");
+                           $fatal(1, "missing bus overlap, forwarding, recovery request, or sticky fault");
                         $display("riscv_memory_queue_tb passed");
                         $finish;
                      end

@@ -147,7 +147,8 @@ module riscv_pipeline_tb;
                      || rvfi[0].rd_addr != 1 || rvfi[0].rd_wdata != 'h22a)
                   $fatal(1, "compressed call");
                10: if (rvfi[0].pc_rdata != 'h240 || rvfi[0].pc_wdata != 'h22a || rvfi[0].rd_addr != 0)
-                  $fatal(1, "compressed return");
+                  $fatal(1, "compressed return pc=%h next=%h rd=%0d", rvfi[0].pc_rdata,
+                     rvfi[0].pc_wdata, rvfi[0].rd_addr);
                11: if (rvfi[0].pc_rdata != 'h22a || rvfi[0].rd_addr != 9 || rvfi[0].rd_wdata != 'h22b)
                   $fatal(1, "cross-word instruction/link dependency");
                12: if (rvfi[0].pc_rdata != 'h22e || rvfi[0].pc_wdata != 'h248 || rvfi[0].rd_addr != 0)

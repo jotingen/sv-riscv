@@ -11,6 +11,7 @@ module riscv_alu_shift_tb;
    logic [4:0] register_write;
    logic [31:0] register_write_data;
    logic done, rvfi_valid;
+   logic branch_valid, branch_taken, branch_mispred;
    riscv_pkg::rvfi_t rvfi;
 
    riscv_exu_alu dut (.*);

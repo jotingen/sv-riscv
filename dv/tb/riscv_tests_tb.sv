@@ -16,6 +16,11 @@ module riscv_tests_tb
 `else
    localparam bit USE_FETCH_LINES = 0;
 `endif
+`ifdef EXU_ALU_UNITS
+   localparam int USE_ALU_UNITS = `EXU_ALU_UNITS;
+`else
+   localparam int USE_ALU_UNITS = 1;
+`endif
 
 `ifndef EXTERNAL_CLOCK
    logic clock = 0;
@@ -53,7 +58,9 @@ module riscv_tests_tb
    logic trace = 0;
    logic profile = 0;
 
-   riscv_top #(.RAM_BYTES(MEMORY_BYTES), .FETCH_LINES(USE_FETCH_LINES)) dut (.*);
+   riscv_top #(
+      .RAM_BYTES(MEMORY_BYTES), .FETCH_LINES(USE_FETCH_LINES), .ALU_UNITS(USE_ALU_UNITS)
+   ) dut (.*);
    bind riscv_top riscv_assert riscv_assert_inst (.*);
    // The programs check their own traps, so traps are only recorded; RERI events and
    // hangs still fail.
@@ -173,8 +180,8 @@ module riscv_tests_tb
       if (profile && !reset) begin
          int ready;
          if (dut.riscv_exu.dispatch) begin
-            if (dut.riscv_exu.alu_supported) prof[D_ALU]++;
-            else if (dut.riscv_exu.is_branch) prof[D_BRANCH]++;
+            if (dut.riscv_exu.is_branch) prof[D_BRANCH]++;
+            else if (dut.riscv_exu.alu_supported) prof[D_ALU]++;
             else if (dut.riscv_exu.ctl_supported) prof[D_SYSTEM]++;
             else if (dut.riscv_exu.lsu_supported) prof[D_LSU]++;
             else prof[D_MD]++;
@@ -183,7 +190,8 @@ module riscv_tests_tb
             prof[S_HW_IRQ]++;
          else if (dut.riscv_exu.rob_full) prof[S_ROB_FULL]++;
          else if (dut.riscv_exu.control_pending) prof[S_CONTROL]++;
-         else if (dut.riscv_exu.spec_block || dut.riscv_exu.lost_block) prof[S_SPEC_BLOCK]++;
+         else if (dut.riscv_exu.spec_block || dut.riscv_exu.lost_block
+            || dut.riscv_exu.branch_mispred_pending) prof[S_SPEC_BLOCK]++;
          else if (dut.riscv_exu.idu.rd != 0 && !dut.riscv_exu.alloc_valid) prof[S_FREE_LIST]++;
          else if (dut.riscv_exu.alu_supported) prof[S_IQ_FULL]++;
          else if (!dut.riscv_exu.ordered_ready) prof[S_ORDERED_SLOT]++;
@@ -217,9 +225,11 @@ module riscv_tests_tb
          end
          if (bus_inst_req.Cyc && bus_inst_req.Stb) prof[F_FETCH_REQ]++;
          if (bus_inst_rsp.Ack) prof[F_FETCH_ACK]++;
-         if (dut.riscv_exu.ctl_vld && dut.riscv_exu.ctl_branch) begin
-            prof[F_BRANCH]++;
-            if (dut.riscv_exu.ctl_redirect) prof[F_BRANCH_MISS]++;
+         for (int u = 0; u < dut.riscv_exu.ALU_UNITS; u++) begin
+            if (dut.riscv_exu.alu_branch_valid[u]) begin
+               prof[F_BRANCH]++;
+               if (dut.riscv_exu.alu_branch_mispred[u]) prof[F_BRANCH_MISS]++;
+            end
          end
 
          ready = 0;

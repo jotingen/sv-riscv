@@ -37,6 +37,9 @@ module riscv_exu_execute #(
    output logic [ALU_UNITS-1:0] alu_vld,
    output logic [31:0] alu_data[ALU_UNITS],
    output riscv_pkg::rvfi_t alu_rvfi[ALU_UNITS],
+   output logic [ALU_UNITS-1:0] alu_branch_valid,
+   output logic [ALU_UNITS-1:0] alu_branch_taken,
+   output logic [ALU_UNITS-1:0] alu_branch_mispred,
    // Control result.
    output logic ctl_vld,
    // ctl_vld without the flush gate, for writebacks that a flush makes harmless.
@@ -80,10 +83,12 @@ module riscv_exu_execute #(
       logic ram_load, ram_store;
    } memory_t;
    memory_t mem_queue[MEM_DEPTH], mem_queue_next[MEM_DEPTH];
-   memory_t incoming, serial_entry, ram_result;
+   memory_t incoming, serial_entry, ram_result, forward_result;
    mem_count_t mem_count, push_index;
    logic mem_push, mem_pop, serial_waiting, serial_start, serial_active;
    logic ram_pick, skip_stores, ram_ready, ram_start, ram_busy, ram_valid, ram_fault;
+   logic ram_forwardable, forward_start, forward_valid;
+   logic [31:0] ram_forward_data, forward_data;
    mem_index_t ram_index, pop_index;
    logic [31:0] ram_data;
    riscv_pkg::bus_error_t ram_error;
@@ -143,7 +148,7 @@ module riscv_exu_execute #(
          + mem_count_t'(ordered_valid && int'(ordered_unit) == LSU_UNIT)
       ) < mem_count_t'(MEM_DEPTH);
    assign mem_push = ordered_go && int'(ordered_unit) == LSU_UNIT;
-   assign mem_pending = mem_count != 0 || serial_active || ram_busy;
+   assign mem_pending = mem_count != 0 || serial_active || ram_busy || forward_valid;
 
    assign incoming.tag = ordered_tag;
    assign incoming.pd = ordered_pd;
@@ -170,19 +175,40 @@ module riscv_exu_execute #(
    always_comb begin
       ram_pick = 1'b0;
       ram_index = 0;
+      ram_forwardable = 1'b0;
+      ram_forward_data = '0;
       skip_stores = 1'b1;
       for (int i = 0; i < MEM_DEPTH; i++) begin
          logic overlap;
+         logic [3:0] forwarded_mask;
+         logic [31:0] forwarded_word;
+         logic candidate_forwardable;
          overlap = 1'b0;
+         forwarded_mask = '0;
+         forwarded_word = '0;
          for (int j = 0; j < i; j++) begin
             overlap |=
                  mem_queue[j].addr[31:2] == mem_queue[i].addr[31:2]
                && (|(mem_queue[j].sel & mem_queue[i].sel));
+            if (mem_queue[j].ram_store
+               && mem_queue[j].addr[31:2] == mem_queue[i].addr[31:2]) begin
+               logic [31:0] shifted_store_data;
+               shifted_store_data = mem_queue[j].rs2 << (8 * mem_queue[j].addr[1:0]);
+               forwarded_mask |= mem_queue[j].sel;
+               for (int b = 0; b < 4; b++) begin
+                  if (mem_queue[j].sel[b])
+                     forwarded_word[8*b+:8] = shifted_store_data[8*b+:8];
+               end
+            end
          end
+         candidate_forwardable =
+            (forwarded_mask & mem_queue[i].sel) == mem_queue[i].sel;
          if (i < mem_count) begin
-            if (skip_stores && mem_queue[i].ram_load && !overlap) begin
+            if (skip_stores && mem_queue[i].ram_load && (!overlap || candidate_forwardable)) begin
                ram_pick = 1'b1;
                ram_index = mem_index_t'(i);
+               ram_forwardable = overlap && candidate_forwardable;
+               ram_forward_data = forwarded_word;
             end
             // Only known RAM stores may be passed. Stop at the first load,
             // even if it conflicts, and at any atomic, translated or MMIO access.
@@ -192,10 +218,29 @@ module riscv_exu_execute #(
    end
 
    assign serial_waiting = mem_count != 0 && !mem_queue[0].ram_load && mem_queue[0].tag == rob_head;
-   assign serial_start = serial_waiting && !serial_active && !ram_busy && !flush;
-   assign ram_start = ram_pick && !serial_waiting && !serial_active && !mem_fault_pending;
+   assign serial_start =
+        serial_waiting
+      && !serial_active
+      && !ram_busy
+      && !forward_start
+      && !flush;
+   assign forward_start =
+        ram_pick
+      && ram_forwardable
+      && !serial_active
+      && !ram_busy
+      && !forward_valid
+      && !mem_fault_pending
+      && !flush;
+   assign ram_start =
+        ram_pick
+      && !ram_forwardable
+      && !serial_waiting
+      && !serial_active
+      && !forward_valid
+      && !mem_fault_pending;
 
-   assign mem_pop = serial_start || (ram_start && ram_ready);
+   assign mem_pop = serial_start || forward_start || (ram_start && ram_ready);
    assign pop_index = serial_start ? 0 : ram_index;
    assign push_index = mem_count - mem_count_t'(mem_pop);
    always_comb begin
@@ -218,14 +263,28 @@ module riscv_exu_execute #(
       end else if (mem_valid || mem_lost) serial_active <= 1'b0;
    end
 
+   always_ff @(posedge clock) begin
+      if (reset || flush) begin
+         forward_valid <= 1'b0;
+         forward_result <= '0;
+         forward_data <= '0;
+      end else begin
+         forward_valid <= forward_start;
+         if (forward_start) begin
+            forward_result <= mem_queue[ram_index];
+            forward_data <= ram_forward_data;
+         end
+      end
+   end
+
    // -----------------
    // Memory completion
    // -----------------
    assign mem_lost = serial_active && !lsu_busy && !lsu_done;
    // The RAM read pipeline and the serial LSU never overlap, so the owner is
    // selected from registered state rather than the (flush-gated) response.
-   assign mem_tag = ram_busy ? ram_result.tag : serial_entry.tag;
-   assign mem_pd = ram_busy ? ram_result.pd : serial_entry.pd;
+   assign mem_tag = ram_busy ? ram_result.tag : forward_valid ? forward_result.tag : serial_entry.tag;
+   assign mem_pd = ram_busy ? ram_result.pd : forward_valid ? forward_result.pd : serial_entry.pd;
    always_comb begin
       mem_valid = serial_active && lsu_done && lsu_rvfi_valid;
       mem_rvfi =
@@ -257,6 +316,17 @@ module riscv_exu_execute #(
             mem_ras.insn = ram_result.idu.data;
             mem_ras.seq = ram_result.idu.seq[31:0];
          end
+      end else if (forward_valid) begin
+         mem_valid = 1'b1;
+         mem_rvfi = launch_record(forward_result.idu, forward_result.rs1, forward_result.rs2);
+         mem_trap = '0;
+         mem_ras = '0;
+         mem_rvfi.mem_addr = {forward_result.addr[31:2], 2'b00};
+         mem_rvfi.mem_rmask = forward_result.sel;
+         mem_rvfi.mem_rdata = forward_data;
+         if (mem_rvfi.rd_addr != 0)
+            mem_rvfi.rd_wdata =
+               riscv_pkg::mem_load_value(forward_data, forward_result.addr[1:0], forward_result.idu.op);
       end
    end
 
@@ -303,6 +373,9 @@ module riscv_exu_execute #(
             .register_write(write),
             .register_write_data(alu_data[u]),
             .done(done),
+            .branch_valid(alu_branch_valid[u]),
+            .branch_taken(alu_branch_taken[u]),
+            .branch_mispred(alu_branch_mispred[u]),
             .rvfi_valid(rvfi_valid),
             .rvfi(alu_rvfi[u])
          );

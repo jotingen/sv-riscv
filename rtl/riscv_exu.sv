@@ -10,14 +10,16 @@
 //    issue (riscv_exu_issue) selects ready operations, register read
 //    (riscv_exu_read) captures operands, and execute (riscv_exu_execute) runs
 //    the functional units. There are ALU_UNITS ALU lanes, each issuing one of
-//    the oldest ready ALU operations to its own ALU, plus one ordered lane that
-//    feeds control, a prepared memory queue, and MD_UNITS mul/div units.
+//    the oldest ready ALU or branch operations to its own ALU, plus one ordered
+//    lane that feeds control, a prepared memory queue, and MD_UNITS mul/div units.
 //  - Tagged writeback ports let units finish independently. Stores, atomics,
 //    and non-RAM or translated accesses start at the ROB head. Plain reads
-//    from a configured RAM window can run ahead of nonconflicting stores.
-//  - Branches and jumps that redirect, and every other control operation (CSRs,
-//    fences, traps, WFI, xRET), stop dispatch until they retire; non-branch control
-//    operations also wait for an empty ROB.
+//    from a configured RAM window can run ahead of known stores, forwarding
+//    fully covered bytes and waiting on overlapping bytes that are unavailable.
+//  - Branches and jumps resolve in ALU lanes and keep per-branch ROB prediction
+//    state. Multiple branches may be in flight; a known miss stops dispatch and
+//    redirects at in-order retirement. Other control operations wait for an empty
+//    ROB and stop dispatch until they retire.
 //  - Interrupts and issue-check Hardware Errors drain the ROB and then trap at the
 //    architectural PC.
 module riscv_exu #(
@@ -116,6 +118,7 @@ module riscv_exu #(
    ptag_t rob_pd[ROB_DEPTH], rob_old_pd[ROB_DEPTH];
    riscv_pkg::rvfi_t rob_rvfi[ROB_DEPTH];
    logic [ROB_DEPTH-1:0] rob_br_cond, rob_br_indirect, rob_br_taken, rob_br_predicted;
+   logic [ROB_DEPTH-1:0] rob_br_pending, rob_br_mispred;
    logic [riscv_pkg::BR_HISTORY_BITS-1:0] rob_br_history[ROB_DEPTH];
    // Physical register data and scoreboard shared by all issue lanes.
    logic [31:0] prf[PHYS_REGS];
@@ -123,6 +126,7 @@ module riscv_exu #(
    // Trap, redirect, and CSR effects of a control operation, or of a pending
    // interrupt or Hardware Error trap. spec_block stops dispatch until retirement.
    logic spec_valid, spec_block, int_pending;
+   logic branch_pending, branch_mispred_pending;
    // A lost unit result stops dispatch until its Hardware Error trap retires.
    logic lost_block;
    tag_t spec_tag;
@@ -161,6 +165,7 @@ module riscv_exu #(
 
    logic ctl_vld, ctl_wb_valid;
    logic [ALU_UNITS-1:0] alu_vld, alu_exec_valid;
+   logic [ALU_UNITS-1:0] alu_branch_valid, alu_branch_taken, alu_branch_mispred;
    logic mem_ready, mem_pending, mem_valid, mem_lost;
    tag_t mem_tag;
    ptag_t mem_pd;
@@ -178,7 +183,7 @@ module riscv_exu #(
    ptag_t alu_early_pd[ALU_UNITS];
    logic [WB_PORTS-1:0] wake_valid;
    ptag_t wake_pd[WB_PORTS];
-   logic ctl_flush, ctl_special, ctl_special_raw, ctl_branch, ctl_redirect;
+   logic ctl_flush, ctl_special, ctl_special_raw;
    logic [31:0] ctl_flush_addr;
    logic [63:0] ctl_flush_seq;
    riscv_pkg::trap_t ctl_trap;
@@ -241,14 +246,9 @@ module riscv_exu #(
    endfunction
 
    assign ordered_exec = exec[ORDERED_LANE];
-   assign ctl_branch = !ordered_exec.uop.serial_ctl;
-   assign ctl_redirect =
-        ctl_branch
-      ? (  (ordered_exec.uop.idu.br.taken != ctl_flush)
-         | (ctl_flush && ordered_exec.uop.idu.br.target != ctl_flush_addr)
-        )
-      : ctl_flush;
-   assign ctl_special = ctl_branch ? ctl_redirect : ctl_special_raw;
+   assign ctl_special = ctl_special_raw;
+   assign branch_pending = |rob_br_pending;
+   assign branch_mispred_pending = |rob_br_mispred;
 
    // Issue-lane wiring
    genvar lane;
@@ -297,6 +297,15 @@ module riscv_exu #(
    end
 
    always_comb begin
+      is_branch =
+           idu.op.BEQ
+         | idu.op.BGE
+         | idu.op.BGEU
+         | idu.op.BLT
+         | idu.op.BLTU
+         | idu.op.BNE
+         | idu.op.JAL
+         | idu.op.JALR;
       alu_supported =
            idu.op.ADD
          | idu.op.ADDI
@@ -318,16 +327,8 @@ module riscv_exu #(
          | idu.op.SRLI
          | idu.op.SUB
          | idu.op.XOR
-         | idu.op.XORI;
-      is_branch =
-           idu.op.BEQ
-         | idu.op.BGE
-         | idu.op.BGEU
-         | idu.op.BLT
-         | idu.op.BLTU
-         | idu.op.BNE
-         | idu.op.JAL
-         | idu.op.JALR;
+         | idu.op.XORI
+         | is_branch;
       ctl_supported =
            is_branch
          | idu.op.CSRRC
@@ -468,7 +469,11 @@ module riscv_exu #(
          &&!spec_block
          &&!lost_block
          &&!mem_fault_valid
-         && (!control_pending || (SPECULATE_ALU && alu_supported && !serial_control_pending))
+         &&!branch_mispred_pending
+         && (SPECULATE_ALU || !branch_pending)
+         && (  !control_pending
+            || (SPECULATE_ALU && !is_system && !is_branch && !serial_control_pending)
+         )
          &&!rob_full
          && (idu.rd == 0 || alloc_valid)
          &&!hw_ras.valid
@@ -522,13 +527,16 @@ module riscv_exu #(
 
    // Destinations written to the PRF on this edge wake waiting sources. A flush
    // empties the scheduler, so wakeup need not wait for it.
-   for (genvar port = 0; port < WB_PORTS; port++) begin : g_wakeup
+   genvar port;
+   generate
+   for (port = 0; port < WB_PORTS; port = port + 1) begin : g_wakeup
       assign wake_valid[port] =
            wb[port].valid
          & ~wb[port].no_write
          & (wb[port].pd != 0);
       assign wake_pd[port] = wb[port].pd;
    end
+   endgenerate
 
    // ---------------------
    // Retirement and traps
@@ -584,6 +592,11 @@ module riscv_exu #(
          ret_trap.cause = riscv_pkg::CAUSE_HARDWARE_ERROR;
          ret_ras = lost_ras;
          ret_flush = 1'b1;
+      end
+      if (rob_br_mispred[head] && !ret_trap.valid) begin
+         ret_flush = 1'b1;
+         ret_flush_addr = ret_rvfi.pc_wdata;
+         ret_flush_seq = ret_rvfi.order + 1'b1;
       end
 
       // Architectural side effects are only visible at retirement (or for a pending
@@ -669,6 +682,8 @@ module riscv_exu #(
       .lsu_mmu(lsu_mmu), .bus_rsp(bus_rsp), .bus_req(bus_req), .bus_fault(bus_fault),
       .lsu_walk_req(lsu_walk_req), .lsu_walk_ready(lsu_walk_ready), .lsu_walk_rsp(lsu_walk_rsp),
       .alu_vld(alu_vld), .alu_data(alu_data), .alu_rvfi(alu_rvfi),
+      .alu_branch_valid(alu_branch_valid), .alu_branch_taken(alu_branch_taken),
+      .alu_branch_mispred(alu_branch_mispred),
       .ctl_vld(ctl_vld), .ctl_wb_valid(ctl_wb_valid), .ctl_data(ctl_data), .ctl_rvfi(ctl_rvfi),
       .ctl_special(ctl_special_raw), .ctl_flush(ctl_flush),
       .ctl_mret(ctl_mret), .ctl_sret(ctl_sret), .ctl_sfence(ctl_sfence), .ctl_csr_write_en(ctl_csr_write_en),
@@ -691,6 +706,8 @@ module riscv_exu #(
          rob_alloc <= '0;
          rob_lost <= '0;
          rob_md <= '0;
+         rob_br_pending <= '0;
+         rob_br_mispred <= '0;
          for (int i = 0; i < PHYS_REGS; i++) prf[i] <= '0;
          prf_ready <= '1;
          spec_valid <= 1'b0;
@@ -754,6 +771,8 @@ module riscv_exu #(
 
          if (retire_valid) begin
             head <= head + 1'b1;
+            rob_br_pending[head] <= 1'b0;
+            rob_br_mispred[head] <= 1'b0;
             if (head_special) begin
                spec_valid <= 1'b0;
                spec_block <= 1'b0;
@@ -770,6 +789,8 @@ module riscv_exu #(
             rob_done[tail] <= 1'b0;
             rob_lost[tail] <= 1'b0;
             rob_md[tail] <= md_supported;
+            rob_br_pending[tail] <= is_branch;
+            rob_br_mispred[tail] <= 1'b0;
             rob_br_cond[tail] <= is_branch && !idu.op.JAL && !idu.op.JALR;
             rob_br_indirect[tail] <= idu.op.JALR;
             rob_br_predicted[tail] <= idu.br.taken;
@@ -781,9 +802,14 @@ module riscv_exu #(
             if (renamed.pd != 0) prf_ready[renamed.pd] <= 1'b0;
          end
 
-         if (ctl_vld && ctl_branch) begin
-            rob_br_taken[ordered_exec.uop.tag] <= ctl_flush;
-            if (!SPECULATE_ALU && ctl_flush && !ctl_redirect) issue_pc <= ctl_flush_addr;
+         for (int u = 0; u < ALU_UNITS; u++) begin
+            if (alu_branch_valid[u]) begin
+               rob_br_pending[exec[u].uop.tag] <= 1'b0;
+               rob_br_taken[exec[u].uop.tag] <= alu_branch_taken[u];
+               rob_br_mispred[exec[u].uop.tag] <= alu_branch_mispred[u];
+               if (!SPECULATE_ALU && !alu_branch_mispred[u])
+                  issue_pc <= alu_rvfi[u].pc_wdata;
+            end
          end
          if (ctl_vld && ctl_special) begin
             spec_valid <= 1'b1;
@@ -796,8 +822,8 @@ module riscv_exu #(
             spec_tag <= ordered_exec.uop.tag;
             spec_trap <= ctl_trap;
             spec_ras <= ctl_ras;
-            spec_flush <= ctl_redirect;
-            spec_flush_addr <= ctl_branch ? ctl_rvfi.pc_wdata : ctl_flush_addr;
+            spec_flush <= ctl_flush;
+            spec_flush_addr <= ctl_flush_addr;
             spec_flush_seq <= ctl_flush_seq;
             spec_mret <= ctl_mret;
             spec_sret <= ctl_sret;
@@ -842,6 +868,8 @@ module riscv_exu #(
             spec_block <= 1'b0;
             lost_block <= 1'b0;
             md_valid <= '0;
+            rob_br_pending <= '0;
+            rob_br_mispred <= '0;
             mem_fault_valid <= 1'b0;
             issue_pc <= ret_flush_addr;
             issue_seq <= ret_flush_seq;

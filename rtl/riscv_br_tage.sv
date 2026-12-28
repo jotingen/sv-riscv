@@ -40,12 +40,14 @@ module riscv_br_tage (
    logic [6:0] train_short_tag, train_long_tag;
    logic [2:0] train_counter;
    logic [1:0] train_useful;
+   genvar port;
 
    // ---------------------
    // Direction table reads
    // ---------------------
    lookup_t lookup_next;
-   for (genvar port = FETCH; port <= RETIRE; port++) begin : g_direction
+   generate
+   for (port = FETCH; port <= RETIRE; port = port + 1) begin : g_direction
       logic [31:0] addr;
       history_t hist;
       logic [4:0] short_index, long_index;
@@ -73,11 +75,7 @@ module riscv_br_tage (
       // A newly allocated, weak provider defers to the shorter prediction.
       assign use_alternate = provider.useful == 0 && (provider.counter == 3 || provider.counter == 4);
       assign taken = short_hit || long_hit ? (use_alternate ? alternate : provider.counter[2]) : alternate;
-      assign result =
-         '{
-            short_hit: short_hit, long_hit: long_hit, taken: taken,
-            alternate: alternate, use_alternate: use_alternate
-         };
+      assign result = {short_hit, long_hit, taken, alternate, use_alternate};
 
       if (port == FETCH) begin : g_fetch
          assign lookup_next = result;
@@ -91,6 +89,7 @@ module riscv_br_tage (
          assign train_useful = provider.useful;
       end
    end
+   endgenerate
 
    // Registered fetch lookup
    assign history_next =
