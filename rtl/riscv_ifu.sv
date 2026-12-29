@@ -33,7 +33,8 @@ module riscv_ifu #(
    logic [31:0] pc;
    // Set after a redirect to an odd halfword: the first beat's low half is skipped.
    logic skip_first_half;
-   logic req_vld, req_ack, rsp_vld, rsp_err, rsp_page_fault, rsp_ack;
+   // req_ack is only probed by the testbench profile.
+   logic req_vld, req_ack, req_take, rsp_vld, rsp_err, rsp_page_fault, rsp_ack;
    riscv_pkg::bus_error_t rsp_error;
    logic [31:0] rsp_addr, rsp_data;
    // Three-entry halfword FIFO (entry 0 is oldest) with per-halfword address and
@@ -154,6 +155,7 @@ module riscv_ifu #(
       .req_sel(4'b1111),
       .flush(bus_redirect),
       .req_ack(req_ack),
+      .req_take(req_take),
       .rsp_vld(rsp_vld),
       .rsp_err(rsp_err),
       .rsp_page_fault(rsp_page_fault),
@@ -288,9 +290,11 @@ module riscv_ifu #(
             held_fallthrough <= fallthrough;
             held_same_line <= same_line;
          end
-         if (req_ack) pc <= pc + 32'd4;
+         // req_take ignores the redirect, which overrides pc below; with the
+         // driver idle there is no pending response whose line sideband matters.
+         if (req_take) pc <= pc + 32'd4;
          // The line sideband belongs to the same bus termination as Data.
-         if (req_ack) response_line <= 1'b0;
+         if (req_take) response_line <= 1'b0;
          if (FETCH_LINES && bus_req.Cyc && bus_rsp.Ack) begin
             response_line <= bus_line_valid;
             response_line_data <= bus_line_data;

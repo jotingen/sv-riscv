@@ -124,6 +124,7 @@ module riscv_exu_lsu #(
       .req_data(pending_wdata),
       .req_sel(pending_sel),
       .req_ack(req_ack),
+      .req_take(),
       .rsp_vld(rsp_vld),
       .rsp_err(rsp_err),
       .rsp_page_fault(rsp_page_fault),

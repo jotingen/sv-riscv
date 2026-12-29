@@ -32,6 +32,9 @@ module riscv_mmu_port #(
    input logic [31:0] req_data,
    input logic [3:0] req_sel,
    output logic req_ack,
+   // req_ack before the flush gate, for callers whose flush overrides the
+   // acknowledged state anyway; keeps flush off their request-side paths.
+   output logic req_take,
    output logic rsp_vld,
    output logic rsp_err,
    output logic rsp_page_fault,
@@ -67,7 +70,7 @@ module riscv_mmu_port #(
    logic hit, hit_megapage, permitted, too_high, negative_hit;
    logic [31:0] hit_pte, physical_addr;
    logic forward, driver_req_ack, driver_rsp_vld, driver_rsp_err, driver_idle;
-   logic fault_now, walk_now;
+   logic fault_now, fault_take, walk_now;
    riscv_pkg::bus_error_t driver_rsp_error;
 
    // -----------------
@@ -96,12 +99,21 @@ module riscv_mmu_port #(
    // Request routing and response selection
    assign forward = state == IDLE && (!mmu.translate || (hit && permitted && !too_high));
    // Faults wait for the driver to drain so responses stay in order.
-   assign fault_now =
-        state == IDLE && mmu.translate && req_vld && !flush && !reset && driver_idle
+   assign fault_take =
+        state == IDLE && mmu.translate && req_vld && !reset && driver_idle
       && ((hit && (!permitted || too_high)) || (!hit && negative_hit));
+   assign fault_now = fault_take && !flush;
    assign walk_now = state == IDLE && mmu.translate && req_vld && !flush && !reset && !hit && !negative_hit;
 
    assign req_ack = forward ? driver_req_ack : fault_now;
+   // Matches the driver's req_ack without its flush term.
+   assign req_take =
+        forward
+      ? (  !reset
+         & driver_idle
+         & req_vld
+        )
+      : fault_take;
    assign idle = state == IDLE && driver_idle;
    assign rsp_vld = (state == FAULT && !flush && !reset) || driver_rsp_vld;
    assign rsp_err = state == FAULT ? fault_access : driver_rsp_err;

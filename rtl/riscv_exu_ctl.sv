@@ -97,7 +97,11 @@ module riscv_exu_ctl (
       register_write_en = done && (idu.op.JAL || idu.op.JALR || csr_op) && idu.rd != 0;
       register_write = register_write_en ? idu.rd : 5'b0;
       register_write_data = '0;
-      if (register_write_en) register_write_data = csr_op ? csr_value : idu.addr_next;
+      if (register_write_en)
+         register_write_data =
+              csr_op
+            ? (csr_legal ? csr_value : '0)
+            : idu.addr_next;
       csr_write_en = done && csr_op && csr_writes && csr_legal;
       csr_write_data = csr_source;
       if (idu.op.CSRRS || idu.op.CSRRSI) csr_write_data = csr_old | csr_source;
@@ -159,7 +163,10 @@ module riscv_exu_ctl (
          end
          register_write_en = 1'b0;
          register_write = '0;
-         register_write_data = '0;
+         // register_write_data is not gated by the full trap condition: the PRF
+         // writes it under wb.valid alone and the trap flush frees the
+         // destination, so only the illegal-CSR case (above) must hide data.
+         // Gating it here put the whole trap decode ahead of the PRF write mux.
          csr_write_en = 1'b0;
          mret = 1'b0;
          sret = 1'b0;
@@ -183,7 +190,7 @@ module riscv_exu_ctl (
       rvfi.rs1_rdata = rs1_data;
       rvfi.rs2_rdata = rs2_data;
       rvfi.rd_addr = register_write;
-      rvfi.rd_wdata = register_write_data;
+      rvfi.rd_wdata = register_write_en ? register_write_data : '0;
       rvfi.pc_rdata = idu.addr;
       rvfi.pc_wdata = flush ? flush_addr : idu.addr_next;
    end
