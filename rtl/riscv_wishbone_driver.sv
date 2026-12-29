@@ -82,8 +82,10 @@ module riscv_wishbone_driver #(
       bus_req.Sel = select_bytes;
       bus_req.Data = data;
    end
-   // Pipelined Wishbone allows the response in the same cycle as acceptance.
-   assign live = state == BUS && (accepted || (bus_req.Stb && !bus_rsp.Stall));
+   // Pipelined Wishbone allows the response in the same cycle as acceptance. A
+   // target only terminates a beat it accepted, so a termination while Stb is
+   // up answers it; live does not wait on this cycle's Stall.
+   assign live = state == BUS;
    assign terminations = {bus_rsp.Rty, bus_rsp.Err, bus_rsp.Ack};
    assign terminated = terminations != 0;
    assign timed_out =
@@ -111,8 +113,8 @@ module riscv_wishbone_driver #(
       dropped = riscv_pkg::bus_ras(outcome, UNIT, 1'b0, write_request, address);
       dropped.valid = dropped.valid && drop && (timed_out || (live && terminated));
 
-      // A termination with no accepted request (or while stalled) is ignored: an
-      // uncorrected protocol error that affected no instruction (UED).
+      // A termination with no request on the bus is ignored: an uncorrected
+      // protocol error that affected no instruction (UED).
       spurious = '0;
       spurious.valid = terminated && !live;
       spurious.sev = riscv_pkg::RAS_UED;

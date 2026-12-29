@@ -34,7 +34,7 @@ module riscv_ram_reads #(
    logic [11:0] wait_count, wait_inc;
    // wait_count >= LIMIT, registered so the compare stays off the response path.
    logic at_limit;
-   logic discarded, push, accept, live, terminated, finish, timeout;
+   logic discarded, push, accept, live, terminated, stalled_term, finish, timeout;
    logic [2:0] terms;
    riscv_pkg::ras_error_t dropped, spurious;
 
@@ -53,11 +53,14 @@ module riscv_ram_reads #(
       bus_req.Sel = queue[sent[0]].sel;
    end
 
-   // Response handshakes
+   // Response handshakes. A target only terminates beats it accepted, so with
+   // none outstanding a termination answers the beat on the bus; live does not
+   // wait on this cycle's Stall. A termination while stalled is a protocol error.
    assign accept = bus_req.Stb && !bus_rsp.Stall;
-   assign live = busy && (sent != 0 || accept);
+   assign live = busy && (sent != 0 || bus_req.Stb);
    assign terms = {bus_rsp.Rty, bus_rsp.Err, bus_rsp.Ack};
    assign terminated = live && terms != 0;
+   assign stalled_term = terminated && sent == 0 && !accept;
    assign timeout = TIMEOUT != 0 && busy && !terminated && at_limit && !bus_pause;
    assign finish = terminated || timeout;
    assign remaining = count - 2'(finish);
@@ -80,7 +83,11 @@ module riscv_ram_reads #(
       dropped = riscv_pkg::bus_ras(rsp_error, riscv_pkg::RAS_UNIT_LSU_BUS, 1'b0, 1'b0, queue[0].addr);
       dropped.valid = dropped.valid && finish && (discarded || flush);
       spurious = '0;
-      spurious.valid = terms != 0 && !live;
+      spurious.valid =
+           (  (terms != 0)
+            & ~live
+           )
+         | stalled_term;
       spurious.sev = riscv_pkg::RAS_UED;
       spurious.ec = riscv_pkg::RAS_EC_PROTOCOL_STATE;
       spurious.unit = riscv_pkg::RAS_UNIT_LSU_BUS;
@@ -111,7 +118,7 @@ module riscv_ram_reads #(
          end
 
          count <= timeout ? '0 : remaining + 2'(push);
-         sent <= timeout ? '0 : sent + 2'(accept) - 2'(terminated);
+         sent <= timeout ? '0 : sent + 2'(accept) - 2'(terminated && !stalled_term);
          discarded <= (discarded || flush) && !timeout && remaining != 0;
          if (terminated) queue[0] <= queue[1];
          if (push && !timeout) queue[remaining[0]] <= {req_addr, req_sel, req_token};

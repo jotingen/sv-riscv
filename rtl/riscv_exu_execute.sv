@@ -454,7 +454,7 @@ module riscv_exu_execute #(
 
    generate
       if (SB_ENABLED && PIPELINED_STORES) begin : g_pipelined_store_buffer
-         logic active, held, accept;
+         logic active, held, accept, stalled_term;
          logic [1:0] sent, sent_next;
          logic [2:0] terms;
          store_t next_store;
@@ -480,10 +480,14 @@ module riscv_exu_execute #(
          end
          assign accept = drain_bus_req.Stb && !drain_bus_rsp.Stall;
          assign terms = {drain_bus_rsp.Rty, drain_bus_rsp.Err, drain_bus_rsp.Ack};
-         assign drain_done = active && (sent != 0 || accept) && terms != 0;
+         // With nothing outstanding, Stb does not depend on ram_pick, and a
+         // termination answers that beat (see riscv_ram_reads), so completion does
+         // not wait on this cycle's Stall.
+         assign drain_done = active && (sent != 0 || drain_bus_req.Stb) && terms != 0;
+         assign stalled_term = drain_done && sent == 0 && !accept;
          assign drain_err = drain_done && terms != 3'b001;
          assign drain_addr = sb[0].addr;
-         assign sent_next = sent + 2'(accept) - 2'(drain_done);
+         assign sent_next = sent + 2'(accept) - 2'(drain_done && !stalled_term);
          always_comb begin
             drain_error.detail = {12'b0, drain_bus_rsp.Stall, terms};
             case (terms)
@@ -493,7 +497,7 @@ module riscv_exu_execute #(
                default: drain_error.status = riscv_pkg::BUS_MULTI;
             endcase
             drain_driver_ras = '0;
-            if (active && terms != 0 && !drain_done) begin
+            if ((active && terms != 0 && !drain_done) || stalled_term) begin
                drain_driver_ras.valid = 1'b1;
                drain_driver_ras.sev = riscv_pkg::RAS_UED;
                drain_driver_ras.ec = riscv_pkg::RAS_EC_PROTOCOL_STATE;
