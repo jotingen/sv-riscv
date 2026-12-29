@@ -16,9 +16,10 @@ module riscv_exu_issue #(
    input logic [PAYLOAD_BITS + 2*$clog2(PHYS_REGS)-1:0] renamed,
    input logic dispatch, to_alu,
    output logic alu_ready, ordered_ready,
-   // prf_ready is only looked up when an operation enters the scheduler; waiting
-   // entries keep per-source ready bits that writebacks set by tag broadcast.
-   input logic [PHYS_REGS-1:0] prf_ready,
+   // Source readiness is only looked up when an operation enters the scheduler
+   // (from rename); waiting entries keep per-source ready bits that writebacks
+   // set by tag broadcast.
+   input logic ps1_ready, ps2_ready,
    input logic [WAKE_PORTS-1:0] wake_valid,
    input logic [$clog2(PHYS_REGS)-1:0] wake_pd[WAKE_PORTS],
    // ALU results in execute, written to the PRF on this edge.
@@ -78,8 +79,8 @@ module riscv_exu_issue #(
    assign incoming = renamed;
    // Include the wake bus that woken() reads so dispatch sees same-cycle writeback.
    always_comb begin
-      renamed_r1 = prf_ready[incoming.ps1] | woken(incoming.ps1);
-      renamed_r2 = prf_ready[incoming.ps2] | woken(incoming.ps2);
+      renamed_r1 = ps1_ready | woken(incoming.ps1);
+      renamed_r2 = ps2_ready | woken(incoming.ps2);
    end
 
    // ------------------------------

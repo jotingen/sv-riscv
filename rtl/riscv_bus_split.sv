@@ -23,7 +23,15 @@ module riscv_bus_split #(
    logic cur_cached, sel_cached, blocked, accept, terminated;
    wishbone_pkg::bus_rsp_t target_rsp, stall_rsp;
 
-   assign sel_cached = bus_req.Adr - BASE < BYTES;
+   localparam bit ALIGNED_WINDOW =
+        BYTES != 0
+      && (BYTES & (BYTES - 1)) == 0
+      && (BASE & (BYTES - 1)) == 0;
+   // An aligned power-of-two window decodes by upper-bit equality, which avoids
+   // a subtract on the request-to-Stall path.
+   assign sel_cached =
+        ALIGNED_WINDOW ? (bus_req.Adr & ~(BYTES - 1)) == BASE
+      : bus_req.Adr - BASE < BYTES;
    // A request may not switch targets while responses are outstanding.
    assign blocked =
         (  (count != 0)

@@ -156,6 +156,7 @@ module riscv_exu #(
    logic [MD_SEL_BITS-1:0] md_sel;
    uop_t renamed, ordered;
    ptag_t renamed_pd, renamed_ps1, renamed_ps2;
+   logic renamed_ps1_ready, renamed_ps2_ready;
    logic ordered_pending, control_pending, alu_ready, ordered_ready, ordered_lane_free;
    logic serial_control_pending;
    logic [3:0] ordered_eligible;
@@ -646,19 +647,30 @@ module riscv_exu #(
    assign br_update.history = rob_br_history[head];
 
    // Pipeline stages
-   riscv_exu_rename #(.PHYS_REGS(PHYS_REGS)) rename_stage (
+   riscv_exu_rename #(.PHYS_REGS(PHYS_REGS), .WAKE_PORTS(WB_PORTS)) rename_stage (
       .clock(clock), .reset(reset), .flush(flush), .dispatch(dispatch), .commit(commit),
       .rd(idu.rd), .rs1(idu.rs1), .rs2(idu.rs2),
       .commit_rd(rob_rd[head]), .commit_pd(rob_pd[head]), .commit_old_pd(rob_old_pd[head]),
-      .alloc_valid(alloc_valid), .old_pd(old_pd), .pd(renamed_pd), .ps1(renamed_ps1), .ps2(renamed_ps2)
+      .wake_valid(wake_valid), .wake_pd(wake_pd),
+      .alloc_valid(alloc_valid), .old_pd(old_pd), .pd(renamed_pd), .ps1(renamed_ps1), .ps2(renamed_ps2),
+      .ps1_ready(renamed_ps1_ready), .ps2_ready(renamed_ps2_ready)
    );
+   // synthesis translate_off
+   always_ff @(posedge clock) begin
+      if (!reset && idu_vld
+         && (  renamed_ps1_ready != prf_ready[renamed_ps1]
+            || renamed_ps2_ready != prf_ready[renamed_ps2]))
+         $fatal(1, "rename ready bits diverged from prf_ready");
+   end
+   // synthesis translate_on
    riscv_exu_issue #(
       .PHYS_REGS(PHYS_REGS), .IQ_DEPTH(IQ_DEPTH), .ALU_UNITS(ALU_UNITS), .PAYLOAD_BITS(UOP_BITS),
       .WAKE_PORTS(WB_PORTS)
    ) issue_stage (
       .clock(clock), .reset(reset), .flush(flush), .renamed({renamed, renamed_ps1, renamed_ps2}),
       .dispatch(dispatch), .to_alu(alu_supported), .alu_ready(alu_ready), .ordered_ready(ordered_ready),
-      .prf_ready(prf_ready), .wake_valid(wake_valid), .wake_pd(wake_pd),
+      .ps1_ready(renamed_ps1_ready), .ps2_ready(renamed_ps2_ready),
+      .wake_valid(wake_valid), .wake_pd(wake_pd),
       .early_valid(alu_exec_valid), .early_pd(alu_early_pd),
       .ordered_eligible(ordered_eligible[ordered.unit_sel]), .ordered_pending(ordered_pending), .ordered(ordered),
       .read_valid(read_valid), .read_uop(read_packet)
