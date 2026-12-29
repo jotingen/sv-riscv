@@ -103,10 +103,13 @@ module riscv_ifu #(
    // Word and cache-line feed
    assign line_pending = FETCH_LINES && line_valid && !line_word[2];
    assign take_line = FETCH_LINES && rsp_vld && response_line && !rsp_err && !rsp_page_fault;
-   assign feed_valid = line_pending || (rsp_vld && !take_line);
+   assign feed_valid = line_pending || rsp_vld;
    assign feed_skip = line_pending ? line_skip : skip_first_half;
    assign feed_addr = line_pending ? {line_addr, line_word[1:0], 2'b00} : rsp_addr;
-   assign feed_data = line_pending ? line_data[line_word[1:0]*32+:32] : rsp_data;
+   assign feed_data =
+        line_pending ? line_data[line_word[1:0]*32+:32]
+      : take_line ? response_line_data[rsp_addr[3:2]*32+:32]
+      : rsp_data;
    assign feed_fault = !line_pending && (rsp_err || rsp_page_fault);
    assign feed_page_fault = !line_pending && rsp_page_fault;
    assign feed_error = line_pending ? '0 : rsp_error;
@@ -304,8 +307,9 @@ module riscv_ifu #(
                line_addr <= rsp_addr[31:4];
                line_data <= response_line_data;
                line_valid <= 1'b1;
-               line_word <= {1'b0, rsp_addr[3:2]};
-               line_skip <= skip_first_half;
+               // Keep the first word pending only if the halfword FIFO was full.
+               line_word <= {1'b0, rsp_addr[3:2]} + {2'b0, feed_accept};
+               line_skip <= skip_first_half && !feed_accept;
             end else line_valid <= 1'b0;
          end
          if (replay_line) begin

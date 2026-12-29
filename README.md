@@ -601,9 +601,10 @@ replay, cross-line predicted redirect, or recovery after a flush. The `ROB
 empty` column counts only those cycles in which no older work remained.
 In the three-iteration 512-line run, cross-line predicted redirects accounted
 for 687,309 of 1,023,941 decode-empty cycles, while L1I misses and refills
-accounted for only 3,210. The first optimization to try is feeding the target
-word into the halfword buffer as the target line is installed, rather than
-waiting for the next cycle.
+accounted for only 3,210. Feeding the first word into the halfword buffer as
+the line is installed cut timed cycles from 2,065,576 to 1,980,565 (4.1%) and
+raised preliminary CoreMark/MHz from 1.452 to 1.515. A validated
+1600-iteration run (1.06 billion cycles) also scores 1.515 CoreMark/MHz.
 
 VS Code provides **Build: CPU simulator (Verilator)** and **CoreMark**
 tasks for both performance and validation. Each smoke task runs one

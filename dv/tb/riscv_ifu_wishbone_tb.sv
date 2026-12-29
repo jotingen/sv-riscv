@@ -153,11 +153,33 @@ module riscv_ifu_wishbone_case #(parameter bit FETCH_LINES = 0) (output bit done
       flush_addr = 32'h200;
       @(negedge clock);
       flush = 0;
+      if (FETCH_LINES) begin
+         while (!(dut.take_line && dut.rsp_ack)) @(negedge clock);
+         @(negedge clock);
+         if (!ifu_vld) $fatal(1, "first instruction not visible immediately after line install");
+      end
       while (!ifu_vld) @(negedge clock);
       if (ifu.fault || ifu.addr !== 32'h200 || ifu.data !== 32'h00000001)
          $fatal(1, "fetch did not recover after a fault: %h at %h", ifu.data, ifu.addr);
       @(negedge clock);
       if (ued_events == 0) $fatal(1, "discarded fetch errors were not logged");
+
+      if (FETCH_LINES) begin
+         // With two older halfwords held, the new line must retain its first word.
+         ifu_ready = 0;
+         flush = 1;
+         flush_addr = 32'h30c;
+         @(negedge clock);
+         flush = 0;
+         while (!(dut.take_line && dut.rsp_ack && dut.rsp_addr == 32'h310)) @(negedge clock);
+         @(negedge clock);
+         ifu_ready = 1;
+         for (logic [31:0] addr = 32'h30c; addr < 32'h314; addr += 2) begin
+            if (!ifu_vld || ifu.addr !== addr || ifu.fault)
+               $fatal(1, "lost buffered halfword at %h after stalled line install", addr);
+            @(negedge clock);
+         end
+      end
       done = 1;
    end
 endmodule
