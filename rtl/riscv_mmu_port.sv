@@ -100,22 +100,21 @@ module riscv_mmu_port #(
    assign forward = state == IDLE && (!mmu.translate || (hit && permitted && !too_high));
    // Faults wait for the driver to drain so responses stay in order.
    assign fault_take =
-        state == IDLE && mmu.translate && req_vld && !reset && driver_idle
+        state == IDLE && mmu.translate && req_vld && driver_idle
       && ((hit && (!permitted || too_high)) || (!hit && negative_hit));
    assign fault_now = fault_take && !flush;
-   assign walk_now = state == IDLE && mmu.translate && req_vld && !flush && !reset && !hit && !negative_hit;
+   assign walk_now = state == IDLE && mmu.translate && req_vld && !flush && !hit && !negative_hit;
 
    assign req_ack = forward ? driver_req_ack : fault_now;
    // Matches the driver's req_ack without its flush term.
    assign req_take =
         forward
-      ? (  !reset
-         & driver_idle
+      ? (  driver_idle
          & req_vld
         )
       : fault_take;
    assign idle = state == IDLE && driver_idle;
-   assign rsp_vld = (state == FAULT && !flush && !reset) || driver_rsp_vld;
+   assign rsp_vld = (state == FAULT && !flush) || driver_rsp_vld;
    assign rsp_err = state == FAULT ? fault_access : driver_rsp_err;
    assign rsp_page_fault = state == FAULT && !fault_access;
    assign rsp_error = state == FAULT ? '0 : driver_rsp_error;

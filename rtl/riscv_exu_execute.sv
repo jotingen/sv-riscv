@@ -467,7 +467,7 @@ module riscv_exu_execute #(
             for (int s = 0; s < SB_DEPTH && s < 3; s++)
                if (int'(sent) == s) next_store = sb[s];
             drain_bus_req = '0;
-            drain_bus_req.Cyc = active && !reset;
+            drain_bus_req.Cyc = active;
             drain_bus_req.Stb =
                  drain_bus_req.Cyc
                && int'(sent) < int'(sb_committed)

@@ -47,7 +47,7 @@ module riscv_ram_reads #(
 
    always_comb begin
       bus_req = '0;
-      bus_req.Cyc = busy && !reset;
+      bus_req.Cyc = busy;
       bus_req.Stb = bus_req.Cyc && sent < count;
       bus_req.Adr = queue[sent[0]].addr;
       bus_req.Sel = queue[sent[0]].sel;

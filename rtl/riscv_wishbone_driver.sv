@@ -63,8 +63,9 @@ module riscv_wishbone_driver #(
    // ---------------------
    // Transaction interface
    // ---------------------
-   assign req_ack = !reset && !flush && state == IDLE && req_vld;
-   assign rsp_vld = !reset && !flush && (state == RESPONSE || write_ack);
+   // state is reset, so these handshakes need no reset term.
+   assign req_ack = !flush && state == IDLE && req_vld;
+   assign rsp_vld = !flush && (state == RESPONSE || write_ack);
    assign rsp_err = rsp_error.status != riscv_pkg::BUS_OK;
    assign rsp_error = write_ack ? '0 : response_error;
    assign rsp_addr = address;
@@ -74,7 +75,7 @@ module riscv_wishbone_driver #(
 
    always_comb begin
       bus_req = '0;
-      bus_req.Cyc = !reset && state == BUS;
+      bus_req.Cyc = state == BUS;
       bus_req.Stb = bus_req.Cyc && !accepted;
       bus_req.We = write_request;
       bus_req.Adr = address;
@@ -93,7 +94,6 @@ module riscv_wishbone_driver #(
         FAST_WRITE_ACK
       && write_request
       && rsp_ack
-      && !reset
       && !drop
       && live
       && terminations == 3'b001;
