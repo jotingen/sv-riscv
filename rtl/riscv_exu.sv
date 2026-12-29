@@ -29,6 +29,7 @@ module riscv_exu #(
    parameter logic [31:0] RAM_BASE = 0, RAM_BYTES = 0,
    parameter logic [31:0] STORE_BUFFER_BASE = 0, STORE_BUFFER_BYTES = 0,
    parameter int STORE_BUFFER_DEPTH = 4,
+   parameter bit PIPELINED_STORES = 0,
    parameter bit SPECULATE_ALU = 0,
    parameter int ROB_DEPTH = 16,
    // At least 32 + ROB_DEPTH, so a full ROB never waits for a free register.
@@ -673,7 +674,7 @@ module riscv_exu #(
    riscv_exu_execute #(
       .BUS_TIMEOUT(BUS_TIMEOUT), .RAM_BASE(RAM_BASE), .RAM_BYTES(RAM_BYTES),
       .STORE_BUFFER_BASE(STORE_BUFFER_BASE), .STORE_BUFFER_BYTES(STORE_BUFFER_BYTES),
-      .STORE_BUFFER_DEPTH(STORE_BUFFER_DEPTH), .TAG_BITS(TAG_BITS),
+      .STORE_BUFFER_DEPTH(STORE_BUFFER_DEPTH), .PIPELINED_STORES(PIPELINED_STORES), .TAG_BITS(TAG_BITS),
       .PD_BITS(PTAG_BITS), .ALU_UNITS(ALU_UNITS), .MD_UNITS(MD_UNITS),
       .CTL_UNIT(int'(UNIT_CTL)), .LSU_UNIT(int'(UNIT_LSU)), .MD_UNIT(int'(UNIT_MD))
    ) exec_stage (

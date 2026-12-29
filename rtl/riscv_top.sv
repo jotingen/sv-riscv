@@ -16,6 +16,7 @@ module riscv_top #(
    // post-commit store buffer (STORE_BUFFER_DEPTH entries, at least 2).
    parameter logic [31:0] STORE_BUFFER_BASE = 0, STORE_BUFFER_BYTES = 0,
    parameter int STORE_BUFFER_DEPTH = 4,
+   parameter bit PIPELINED_STORES = 1,
    // Optional side-effect-free cacheable window and L1 sizes in 16-byte lines
    // (0 disables that cache).
    parameter logic [31:0] CACHE_BASE = 0, CACHE_BYTES = 0,
@@ -89,6 +90,11 @@ module riscv_top #(
    logic core_inst_line_valid, fence_i_retire, cache_busy;
    logic [127:0] core_inst_line_data;
    localparam bit EARLY_CACHE_READS = L1D_LINES != 0 && RAM_BYTES == 0;
+   localparam bit CACHE_STORE_PIPELINE =
+        PIPELINED_STORES && BUS_TIMEOUT == 0 && L1D_LINES != 0
+      && STORE_BUFFER_BASE >= CACHE_BASE
+      && ({1'b0, STORE_BUFFER_BASE} + {1'b0, STORE_BUFFER_BYTES}
+         <= {1'b0, CACHE_BASE} + {1'b0, CACHE_BYTES});
    localparam logic [31:0] EXU_RAM_BASE = EARLY_CACHE_READS ? CACHE_BASE : RAM_BASE;
    localparam logic [31:0] EXU_RAM_BYTES = EARLY_CACHE_READS ? CACHE_BYTES : RAM_BYTES;
 
@@ -181,7 +187,8 @@ module riscv_top #(
    riscv_exu #(
       .BUS_TIMEOUT(BUS_TIMEOUT), .RAM_BASE(EXU_RAM_BASE), .RAM_BYTES(EXU_RAM_BYTES),
       .STORE_BUFFER_BASE(STORE_BUFFER_BASE), .STORE_BUFFER_BYTES(STORE_BUFFER_BYTES),
-      .STORE_BUFFER_DEPTH(STORE_BUFFER_DEPTH), .SPECULATE_ALU(FETCH_LINES), .ALU_UNITS(ALU_UNITS)
+      .STORE_BUFFER_DEPTH(STORE_BUFFER_DEPTH), .PIPELINED_STORES(CACHE_STORE_PIPELINE),
+      .SPECULATE_ALU(FETCH_LINES), .ALU_UNITS(ALU_UNITS)
    ) riscv_exu (
       .clock(clock),
       .reset(reset),

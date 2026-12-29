@@ -45,6 +45,7 @@ def build_simulator(args):
         defines=["EXTERNAL_CLOCK", *(["FETCH_LINES"] if args.fetch_lines else []),
                  *(["EXU_ALU_UNITS=" + str(args.alu_units)] if args.alu_units != 1 else []),
                  *(["STORE_BUFFER"] if args.store_buffer else []),
+                 *([f"STORE_PIPELINE={args.store_pipeline}"] if args.store_pipeline is not None else []),
                  *(["NO_RAM_READS"] if args.no_ram_reads else []),
                  *([f"L1_LINES={args.l1_lines}"] if args.l1_lines else [])])
     print(exe)
@@ -135,6 +136,8 @@ def main():
     parser.add_argument("--fetch-lines", action="store_true", help="use the 128-bit instruction-line model")
     parser.add_argument("--alu-units", type=int, default=1, help="number of ALU execution lanes")
     parser.add_argument("--store-buffer", action="store_true", help="buffer stores to the test memory")
+    parser.add_argument("--store-pipeline", type=int, choices=(0, 1),
+                        help="disable the testbench bus watchdog and select serial (0) or pipelined (1) drains")
     parser.add_argument("--no-ram-reads", action="store_true",
                         help="disable pipelined RAM reads (every load waits for the ROB head)")
     parser.add_argument("--l1-lines", type=int, default=0,
@@ -158,7 +161,8 @@ def main():
     if not args.mdir_given:
         args.mdir = args.mdir.with_name(args.mdir.name + "-sb" * args.store_buffer
                                         + "-noram" * args.no_ram_reads
-                                        + (f"-l1x{args.l1_lines}" if args.l1_lines else ""))
+                                        + (f"-l1x{args.l1_lines}" if args.l1_lines else "")
+                                        + (f"-pipe{args.store_pipeline}" if args.store_pipeline is not None else ""))
     if args.l1_lines and (args.l1_lines < 2 or args.l1_lines & (args.l1_lines - 1)):
         parser.error("L1 lines must be a power of two of at least 2")
     if (args.jobs < 1 or args.alu_units < 1 or not 0 < args.iterations < 2**31

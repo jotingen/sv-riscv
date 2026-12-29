@@ -9,6 +9,9 @@ set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to clock
 
 set_instance_assignment -name VIRTUAL_PIN ON -to reset
 set_instance_assignment -name VIRTUAL_PIN ON -to bus_*
+set_instance_assignment -name VIRTUAL_PIN ON -to line_*
+set_instance_assignment -name VIRTUAL_PIN ON -to cache_*
+set_instance_assignment -name VIRTUAL_PIN ON -to l1_events*
 set_instance_assignment -name VIRTUAL_PIN ON -to unsupported_instruction
 set_instance_assignment -name VIRTUAL_PIN ON -to irq_*
 set_instance_assignment -name VIRTUAL_PIN ON -to mtime*

@@ -11,6 +11,13 @@ module riscv_tests_tb
 `endif
    ;
    localparam int MEMORY_BYTES = 1 << 18;
+`ifdef STORE_PIPELINE
+   localparam bit USE_STORE_PIPELINE = `STORE_PIPELINE;
+   localparam int USE_BUS_TIMEOUT = 0;
+`else
+   localparam bit USE_STORE_PIPELINE = 1;
+   localparam int USE_BUS_TIMEOUT = 1024;
+`endif
 `ifdef FETCH_LINES
    localparam bit USE_FETCH_LINES = 1;
 `else
@@ -88,8 +95,14 @@ module riscv_tests_tb
    longint unsigned retired = 0;
    logic trace = 0;
    logic profile = 0;
+   int unsigned line_delay = 0, line_wait[2];
+   wishbone_pkg::dst_req_t line_pending[2];
+   logic measure = 0, measure_started = 0;
+   logic [31:0] measure_start_pc, measure_end_pc;
+   longint unsigned measure_start_cycle, measure_start_retired;
 
    riscv_top #(
+      .BUS_TIMEOUT(USE_BUS_TIMEOUT), .PIPELINED_STORES(USE_STORE_PIPELINE),
       .RAM_BYTES(USE_RAM_BYTES), .STORE_BUFFER_BYTES(USE_STORE_BUFFER_BYTES),
       .CACHE_BYTES(USE_CACHE_BYTES), .L1I_LINES(USE_L1_LINES), .L1D_LINES(USE_L1_LINES),
       .FETCH_LINES(USE_FETCH_LINES), .ALU_UNITS(USE_ALU_UNITS)
@@ -143,6 +156,7 @@ module riscv_tests_tb
          bus_rsp[1] <= '0;
          line_rsp[0] <= '0;
          line_rsp[1] <= '0;
+         line_wait <= '{default:0};
       end else begin
          // Zero-wait-state memory shared by both ports; unmapped addresses return ERR.
          // Writes are blocking so a same-cycle fetch on port 1 sees a port 0 store.
@@ -169,21 +183,29 @@ module riscv_tests_tb
                end
             end
          end
-         // Zero-wait line memory behind the L1s (port 0 data, port 1 instruction).
+         // Line memory (port 0 data, port 1 instruction), optionally delayed.
          for (int port = 0; port < 2; port++) begin
             logic [31:0] line_base;
-            line_base = {line_req[port].Adr[31:4], 4'b0};
+            wishbone_pkg::dst_req_t req;
+            req = line_delay == 0 ? line_req[port] : line_pending[port];
+            line_base = {req.Adr[31:4], 4'b0};
             line_rsp[port].Ack <= 1'b0;
             line_rsp[port].Err <= 1'b0;
-            if (line_req[port].Cyc && line_req[port].Stb) begin
+            if (line_wait[port] != 0) line_wait[port] <= line_wait[port] - 1;
+            else if (line_delay != 0 && line_req[port].Cyc && line_req[port].Stb) begin
+               line_pending[port] <= line_req[port];
+               line_wait[port] <= line_delay;
+            end
+            if (line_req[port].Cyc
+                && (line_delay == 0 ? line_req[port].Stb : line_wait[port] == 1)) begin
                if (!mapped(line_base)) begin
                   line_rsp[port].Err <= 1'b1;
                end else begin
                   line_rsp[port].Ack <= 1'b1;
                   for (int byte_idx = 0; byte_idx < 16; byte_idx++) begin
                      line_rsp[port].Data[8*byte_idx+:8] <= memory[line_base + byte_idx];
-                     if (line_req[port].We)
-                        memory[line_base + byte_idx] = line_req[port].Data[8*byte_idx+:8];
+                     if (req.We)
+                        memory[line_base + byte_idx] = req.Data[8*byte_idx+:8];
                   end
                end
             end
@@ -201,6 +223,16 @@ module riscv_tests_tb
          cycles++;
          if (rvfi_valid[0]) begin
             retired++;
+            if (measure && rvfi[0].pc_rdata == measure_start_pc) begin
+               measure_start_cycle = cycles;
+               measure_start_retired = retired;
+               measure_started = 1;
+            end
+            if (measure && rvfi[0].pc_rdata == measure_end_pc) begin
+               if (!measure_started) $fatal(1, "benchmark end before start");
+               $display("Benchmark window: %0d cycles, %0d instructions",
+                        cycles - measure_start_cycle, retired - measure_start_retired);
+            end
             if (trace)
                $display("%0d pc=%h insn=%h rd=x%0d=%h trap=%b next=%h", retired, rvfi[0].pc_rdata,
                         rvfi[0].insn, rvfi[0].rd_addr, rvfi[0].rd_wdata, rvfi[0].trap, rvfi[0].pc_wdata);
@@ -225,6 +257,7 @@ module riscv_tests_tb
    longint unsigned prof[P_COUNT];
    longint unsigned ready_hist[4];
    longint unsigned iq_backlog = 0;
+   int unsigned drain_outstanding = 0, drain_overlapped = 0;
    logic refilling = 0;
 
    // Performance counters and report
@@ -241,6 +274,13 @@ module riscv_tests_tb
    always @(posedge clock) begin
       if (profile && !reset) begin
          int ready;
+         logic drain_accept;
+         drain_accept =
+              dut.riscv_exu.exec_stage.drain_bus_req.Cyc
+            & dut.riscv_exu.exec_stage.drain_bus_req.Stb
+            & ~dut.riscv_exu.exec_stage.drain_bus_rsp.Stall;
+         if (drain_accept && drain_outstanding != 0) drain_overlapped++;
+         drain_outstanding += int'(drain_accept) - int'(dut.riscv_exu.exec_stage.drain_done);
          if (dut.riscv_exu.dispatch) begin
             if (dut.riscv_exu.is_branch) prof[D_BRANCH]++;
             else if (dut.riscv_exu.alu_supported) prof[D_ALU]++;
@@ -326,6 +366,7 @@ module riscv_tests_tb
       $display("  ready queued ALU ops per cycle: 0=%0d 1=%0d 2=%0d 3+=%0d",
                ready_hist[0], ready_hist[1], ready_hist[2], ready_hist[3]);
       $display("  ready ALU ops left waiting for an ALU lane (op-cycles): %0d", iq_backlog);
+      $display("  store drain accepts with a previous response pending: %0d", drain_overlapped);
    endtask
 
    // Test image loading and run control
@@ -339,6 +380,10 @@ module riscv_tests_tb
       void'($value$plusargs("timeout=%d", timeout));
       trace = $test$plusargs("trace");
       profile = $test$plusargs("profile");
+      void'($value$plusargs("line-delay=%d", line_delay));
+      measure = $value$plusargs("measure-start=%h", measure_start_pc);
+      if (measure != $value$plusargs("measure-end=%h", measure_end_pc))
+         $fatal(1, "benchmark needs both measurement PCs");
       $readmemh(hex, memory);
       void'($value$plusargs("entry=%h", entry));
       if (entry != riscv_pkg::RESET_PC) begin

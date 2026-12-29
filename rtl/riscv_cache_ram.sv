@@ -14,11 +14,12 @@ module riscv_cache_ram #(
    input logic [WIDTH-1:0] wdata,
    input logic [(BYTE_EN ? WIDTH/8 : 1)-1:0] be
 );
+   genvar i;
    generate
       if (BYTE_EN) begin : g_be
          // One RAM per byte lane; Quartus does not infer byte enables from a
          // packed-array loop.
-         for (genvar i = 0; i < WIDTH / 8; i++) begin : g_lane
+         for (i = 0; i < WIDTH / 8; i++) begin : g_lane
             (* ramstyle = "M10K, no_rw_check" *) logic [7:0] mem [0:DEPTH-1];
             always_ff @(posedge clock) begin
                if (we && be[i]) mem[waddr] <= wdata[i*8+:8];

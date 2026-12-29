@@ -23,6 +23,7 @@ match the DE10-Nano project's 32-bit Wishbone package.
 | Native 128-bit instruction fetch, four-entry decode queue, and speculative ALU dispatch | Performance: 124.304 (3 iterations). Validation: 123.885 (1 iteration). Both seed sets matched reference CRCs. | 1.243 (preliminary) | 57.47 MHz | 71.44 |
 | Timing pass: registered flush/restart and predictor lookup, issue-queue ready bits, flush-independent writeback | Performance: 123.515 (3 iterations). Validation: 123.035 (1 iteration). Both seed sets matched reference CRCs. | 1.235 (preliminary) | 78.92 MHz | 97.47 |
 | Line-fetch speculation, branch ALU execution, byte forwarding, and parallel free-list allocation | Performance: 159.868 (3 iterations). Validation: 159.298 (1 iteration). Both matched reference CRCs; preliminary (<10 guest seconds). | 1.599 (preliminary) | 76.42 MHz | 122.17 |
+| Pipelined 8 KiB L1I/L1D, early cacheable loads, and four-entry store buffer (changed cached-memory interface) | Performance: 145.297 (3 iterations). Validation: 144.606 (1 iteration). Both matched reference CRCs; preliminary (<10 guest seconds). | 1.453 (preliminary) | 66.58 MHz | 96.74 |
 
 The baseline used Verilator 5.054 and xPack GCC 15.2.0 with
 `-O2 -march=rv32imc_zicsr -mabi=ilp32`. CoreMark/MHz is performance
@@ -30,9 +31,10 @@ iterations multiplied by one million and divided by measured core cycles.
 CoreMark at Fmax is the estimated real-time score, CoreMark/MHz multiplied by
 Fmax, so it reflects both per-cycle gains and clock-rate losses.
 CoreMark was simulated at 100 MHz with the RV32IMAC core and zero-wait-state
-Wishbone RAM. Fmax is the worst-corner TimeQuest result from a fit with a
-150 MHz goal, deliberately above what the design achieves so the fitter
-optimizes as far as it can. It is not a measurement from a DE10-Nano board.
+backing memory, behind the L1 caches when enabled. Fmax is the worst-corner
+TimeQuest result from a fit with a 150 MHz goal, deliberately above what the
+design achieves so the fitter optimizes as far as it can. It is not a
+measurement from a DE10-Nano board.
 
 Branches now resolve on ALU lanes, so the former control-pending dispatch stall
 is nearly eliminated; a resolved misprediction blocks dispatch until its ROB
@@ -161,7 +163,8 @@ store buffer (`STORE_BUFFER_DEPTH` entries, default 4; disabled by default with
 `STORE_BUFFER_BYTES=0`). Plain aligned, untranslated stores in the window
 complete as soon as they reach the head of the memory queue, retire without
 waiting for the bus, and drain in order through a dedicated Wishbone driver
-while later instructions continue. A flush drops entries that have not
+while later instructions continue. A successful write frees its entry on
+the bus acknowledgement cycle. A flush drops entries that have not
 retired. Loads in the window take fully covered bytes from the buffer, bypass
 non-overlapping entries (a waiting load wins the bus over a drain unless the
 buffer is full), and wait on partial overlaps. Other memory operations, CSR
@@ -169,6 +172,11 @@ accesses, and fences wait until the buffer is empty. Enable it only for
 memory without read or write side effects; because stores retire before the
 bus responds, a drain error cannot trap and is reported imprecisely through
 RERI.
+With L1D enabled, a store window entirely inside the cacheable window, and
+`BUS_TIMEOUT=0`, `PIPELINED_STORES` (default on) lets up to three committed
+writes await ordered responses. The buffer retains each store for forwarding
+until the response and stops extending a burst when an early load is ready.
+Other configurations keep the single-outstanding drain and its watchdog.
 System, CSR, and fence instructions dispatch only into an empty ROB.
 Retirement commits the mapping, frees the register it replaced, and
 emits architectural writeback, redirects, traps, and RVFI on channel 0. A
@@ -571,12 +579,21 @@ word-mode run. The ISA suite supports the same mode via
 Use `--alu-units 2` on both CoreMark commands to compare a two-ALU configuration;
 the default remains one ALU lane.
 Add `--store-buffer` to enable the store buffer over the test memory, and
-`--no-ram-reads` to disable the pipelined RAM read window so every load takes
-the serial path, as on a cache-backed SoC. Both select separate model
-directories, and the ISA suite accepts `-StoreBuffer` and `-NoRamReads`.
+`--no-ram-reads` to disable the separate pipelined RAM read window. Without
+L1D this leaves loads on the serial path; with L1D, early loads automatically
+use the cacheable window. Both flags select separate model directories, and
+the ISA suite accepts `-StoreBuffer` and `-NoRamReads`.
 `--l1-lines N` (ISA suite: `-L1Lines N`) caches the test memory in L1I/L1D
 caches of N lines behind a line-memory model. With `--fetch-lines
 --no-ram-reads`, 512 lines raised preliminary CoreMark/MHz from 1.063 to 1.417.
+
+To reproduce the table's L1 and store-buffer row:
+
+```powershell
+python util\run-coremark.py --fetch-lines --no-ram-reads --store-buffer --l1-lines 512 --build-simulator
+python util\run-coremark.py --fetch-lines --no-ram-reads --store-buffer --l1-lines 512 --iterations 3
+python util\run-coremark.py --fetch-lines --no-ram-reads --store-buffer --l1-lines 512 --mode validation
+```
 
 VS Code provides **Build: CPU simulator (Verilator)** and **CoreMark**
 tasks for both performance and validation. Each smoke task runs one
@@ -587,6 +604,27 @@ Images and logs are in `dv\sim\coremark`. Use `--iterations` and `--cycles`
 to extend a run. Both seed sets must match reference CRCs, and a reportable
 score requires at least 10 guest seconds (one billion cycles at the harness's
 100 MHz). Smoke runs report preliminary values only.
+
+### Core-only memory benchmarks
+
+```powershell
+python util\run-memory-bench.py
+python util\run-memory-bench.py --reuse-simulator --workload render --line-delay 0
+```
+
+The suite compares single-outstanding and pipelined store draining with 8 KiB
+L1I/L1D, a four-entry store buffer, and a fixed backing-memory delay (eight
+additional cycles by default). It measures a 64 KiB copy and shuffled table
+lookups for Doom startup, strided column stores and a 64 KiB copy for rendering,
+and dependent loads across 24 Sv32 pages in supervisor mode for Linux. The
+runner checks the results and reports cycles and retired instructions between
+guest markers, excluding initialization and result checking. Profiles and
+images are under `build\memory-bench`. These are workload proxies, not a model
+of the DE10-Nano's DDR controller or display.
+
+With the default line delay, pipelined draining cut startup cycles from
+461,963 to 429,212 (7.1%) and rendering cycles from 622,658 to 557,136 (10.5%).
+The timed Sv32 pointer chase was unchanged at 32,045 cycles.
 
 ### Quartus timing on Cyclone V
 
@@ -606,15 +644,19 @@ python util\run-quartus-timing.py
 python util\run-quartus-timing.py --ram-bytes 262144
 python util\run-quartus-timing.py --ram-bytes 262144 --no-branch-prediction
 python util\run-quartus-timing.py --ram-bytes 262144 --fetch-lines
+python util\run-quartus-timing.py --fetch-lines --store-buffer --l1-lines 512
+python util\run-quartus-timing.py --elaborate --fetch-lines --store-buffer --l1-lines 512 --no-bus-timeout
 python util\run-quartus-timing.py --goal-mhz 100
 ```
 
 Use `--elaborate` (or **Quartus: Elaborate core** in VS Code) for a quick
 compile check during RTL iteration. **Quartus: Fit core and report timing**
 fits the working tree; `--ref` fits the specified Git revision using the same
-constraints. `--ram-bytes 262144` enables the same data path as CoreMark,
+constraints. `--ram-bytes 262144` enables the original uncached CoreMark RAM window,
 `--no-branch-prediction` gives the memory-queue-only comparison, and
-`--fetch-lines` enables the native-line frontend. Reports
+`--fetch-lines` enables the native-line frontend. `--l1-lines 512` enables
+8 KiB each of L1I and L1D over the 256 KiB CoreMark window, and `--store-buffer`
+enables the default four-entry buffer over the same window. Reports
 and logs under `build\quartus-timing` are separated by revision, frequency
 goal, and configuration. The TimeQuest report (`core_timing.sta.rpt`)
 lists the 20 worst setup paths per corner. Use Quartus Prime Standard or Lite
@@ -651,7 +693,21 @@ The final line-fetch fit with speculative branches and the 256 KiB RAM window
 used 21,041 ALMs, 1 M10K, and 3 DSP blocks. Worst-corner Fmax was 76.42 MHz,
 with -6.419 ns setup slack at 150 MHz and +0.082 ns worst hold slack. All 20
 reported worst setup paths ran from decode-queue head bits into the physical
-register map, making decode-to-rename the current timing bottleneck.
+register map, making decode-to-rename the timing bottleneck in that fit.
+
+The L1 and store-buffer fit used 23,717 ALMs (including 1,238 containing
+virtual pins), 28 M10Ks, and 3 DSP blocks. Worst-corner Fmax was 66.58 MHz,
+with -8.353 ns setup slack at 150 MHz and +0.093 ns worst hold slack. The
+worst setup path ran from the early-read request count into the ROB's
+writeback record. The preceding row bypasses L1 and uses zero-wait-state
+RAM directly, so the table does not measure a speedup on the DE10-Nano's
+DDR path.
+
+Removing the extra store-buffer response cycle reduced the DE10-Nano Doom
+startup time to `R_InitTextures` from 28.93M to 28.58M core cycles (1.2%) in
+headless RTL simulation with both L1s and the four-entry store buffer.
+Cache-enabled CoreMark remained at about 1.45 per MHz. This measures startup,
+not gameplay or board timing.
 
 ## Known gaps
 

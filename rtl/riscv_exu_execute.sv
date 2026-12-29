@@ -10,6 +10,7 @@ module riscv_exu_execute #(
    parameter logic [31:0] RAM_BASE = 0, RAM_BYTES = 0,
    parameter logic [31:0] STORE_BUFFER_BASE = 0, STORE_BUFFER_BYTES = 0,
    parameter int STORE_BUFFER_DEPTH = 4,
+   parameter bit PIPELINED_STORES = 0,
    parameter int TAG_BITS = 4,
    parameter int PD_BITS = 6,
    parameter int ALU_UNITS = 1,
@@ -451,8 +452,75 @@ module riscv_exu_execute #(
    end
 
    generate
-      if (SB_ENABLED) begin : g_store_buffer
-         riscv_wishbone_driver #(.TIMEOUT(BUS_TIMEOUT), .UNIT(riscv_pkg::RAS_UNIT_LSU_BUS)) drain (
+      if (SB_ENABLED && PIPELINED_STORES) begin : g_pipelined_store_buffer
+         logic active, held, accept;
+         logic [1:0] sent, sent_next;
+         logic [2:0] terms;
+         store_t next_store;
+
+         // Accepted stores remain visible to load forwarding until they respond.
+         // Yield to reads at a burst boundary, but never withdraw a stalled beat.
+         assign drain_idle = !active;
+         always_comb begin
+            next_store = '0;
+            for (int s = 0; s < SB_DEPTH && s < 3; s++)
+               if (int'(sent) == s) next_store = sb[s];
+            drain_bus_req = '0;
+            drain_bus_req.Cyc = active && !reset;
+            drain_bus_req.Stb =
+                 drain_bus_req.Cyc
+               && int'(sent) < int'(sb_committed)
+               && sent != 3
+               && (held || sent == 0 || !ram_pick);
+            drain_bus_req.We = 1'b1;
+            drain_bus_req.Adr = next_store.addr;
+            drain_bus_req.Data = next_store.data;
+            drain_bus_req.Sel = next_store.sel;
+         end
+         assign accept = drain_bus_req.Stb && !drain_bus_rsp.Stall;
+         assign terms = {drain_bus_rsp.Rty, drain_bus_rsp.Err, drain_bus_rsp.Ack};
+         assign drain_done = active && (sent != 0 || accept) && terms != 0;
+         assign drain_err = drain_done && terms != 3'b001;
+         assign drain_addr = sb[0].addr;
+         assign sent_next = sent + 2'(accept) - 2'(drain_done);
+         always_comb begin
+            drain_error.detail = {12'b0, drain_bus_rsp.Stall, terms};
+            case (terms)
+               3'b001: drain_error.status = riscv_pkg::BUS_OK;
+               3'b010: drain_error.status = riscv_pkg::BUS_ERR;
+               3'b100: drain_error.status = riscv_pkg::BUS_RTY;
+               default: drain_error.status = riscv_pkg::BUS_MULTI;
+            endcase
+            drain_driver_ras = '0;
+            if (active && terms != 0 && !drain_done) begin
+               drain_driver_ras.valid = 1'b1;
+               drain_driver_ras.sev = riscv_pkg::RAS_UED;
+               drain_driver_ras.ec = riscv_pkg::RAS_EC_PROTOCOL_STATE;
+               drain_driver_ras.unit = riscv_pkg::RAS_UNIT_LSU_BUS;
+               drain_driver_ras.site = riscv_pkg::RAS_SITE_BUS_SPURIOUS;
+               drain_driver_ras.addr = drain_addr;
+               drain_driver_ras.detail = drain_error.detail;
+            end
+         end
+         always_ff @(posedge clock) begin
+            if (reset) begin
+               active <= 1'b0;
+               held <= 1'b0;
+               sent <= '0;
+               drain_fault <= 1'b0;
+            end else begin
+               held <= drain_bus_req.Stb && drain_bus_rsp.Stall;
+               sent <= sent_next;
+               if (drain_claim) active <= 1'b1;
+               else if (sent_next == 0 && !(drain_bus_req.Stb && drain_bus_rsp.Stall))
+                  active <= 1'b0;
+               if (drain_err) drain_fault <= 1'b1;
+            end
+         end
+      end else if (SB_ENABLED) begin : g_store_buffer
+         riscv_wishbone_driver #(
+            .TIMEOUT(BUS_TIMEOUT), .UNIT(riscv_pkg::RAS_UNIT_LSU_BUS), .FAST_WRITE_ACK(1'b1)
+         ) drain (
             .clock(clock), .reset(reset), .flush(1'b0), .bus_pause(bus_pause),
             .req_vld(drain_claim), .req_rnw(1'b0), .req_addr(sb[0].addr), .req_data(sb[0].data),
             .req_sel(sb[0].sel), .req_ack(),

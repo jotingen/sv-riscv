@@ -115,6 +115,9 @@ module riscv_store_buffer_tb;
 
          if (bus_data_rsp.Ack || bus_data_rsp.Err) begin
             busy <= 0;
+            if (bus_data_rsp.Ack && pending.We && pending.Adr < WINDOW
+               && !dut.riscv_exu.exec_stage.sb_pop)
+               $fatal(1, "store buffer did not free the entry on Ack");
             if (pending.We && bus_data_rsp.Ack)
                for (int b = 0; b < 4; b++)
                   if (pending.Sel[b]) memory[pending.Adr[8:0] + b] <= pending.Data[8*b+:8];

@@ -12,7 +12,9 @@ param(
    # Disable pipelined RAM reads, so every load waits for the ROB head.
    [switch]$NoRamReads,
    # Cache the test memory in L1I/L1D caches of this many 16-byte lines (0 disables).
-   [int]$L1Lines = 0
+   [int]$L1Lines = 0,
+   # Exercise the SoC's pipelined drain with the watchdog disabled.
+   [switch]$PipelinedStores
 )
 
 # Builds riscv-tests p-environment programs with a bare-metal RISC-V GCC, linked at the
@@ -20,6 +22,9 @@ param(
 # model shared with util\run-coremark.py) or Questa.
 
 $ErrorActionPreference = 'Stop'
+if ($PipelinedStores -and (!$StoreBuffer -or !$L1Lines)) {
+   throw 'PipelinedStores requires StoreBuffer and L1Lines.'
+}
 $root = Split-Path -Parent $PSScriptRoot
 $testsRoot = Join-Path $root 'vendor\riscv-tests'
 
@@ -200,6 +205,10 @@ try {
          $modelDir += "-l1x$L1Lines"
          $modelArgs += @('--l1-lines', "$L1Lines")
       }
+      if ($PipelinedStores) {
+         $modelDir += '-pipe1'
+         $modelArgs += @('--store-pipeline', '1')
+      }
       if ($Waves) {
          # A separate traced model keeps the CoreMark model fast.
          $modelDir = Join-Path $workDir "$(Split-Path -Leaf $modelDir)-waves"
@@ -219,6 +228,7 @@ try {
       if ($StoreBuffer) { $defines += '+define+STORE_BUFFER' }
       if ($NoRamReads) { $defines += '+define+NO_RAM_READS' }
       if ($L1Lines) { $defines += "+define+L1_LINES=$L1Lines" }
+      if ($PipelinedStores) { $defines += '+define+STORE_PIPELINE=1' }
       & (Join-Path $questaBin 'vlog.exe') -sv -work work -quiet @defines @sources
       if ($LASTEXITCODE -ne 0) { throw 'Questa compilation failed.' }
       & (Join-Path $questaBin 'vopt.exe') -quiet 'work.riscv_tests_tb' -o 'riscv_tests_opt' | Out-Null

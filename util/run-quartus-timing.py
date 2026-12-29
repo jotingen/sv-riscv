@@ -16,6 +16,7 @@ from tool_env import setup_tool_path
 ROOT = Path(__file__).resolve().parents[1]
 WORK = ROOT / "build" / "quartus-timing"
 PROJECT = "core_timing"
+COREMARK_MEMORY_BYTES = 1 << 18
 
 
 def quartus():
@@ -36,7 +37,7 @@ def quartus():
     raise ValueError("quartus_sh not found; add it to PATH or set QUARTUS_ROOTDIR")
 
 
-def prepare(work, ref, goal_mhz, ram_bytes, no_branch_prediction, fetch_lines):
+def prepare(work, ref, goal_mhz, parameters):
     config = ROOT / "fpga" / "timing"
     sources = work / "dv" / "sim" / "riscv.prj"
     if ref:
@@ -54,12 +55,7 @@ def prepare(work, ref, goal_mhz, ram_bytes, no_branch_prediction, fetch_lines):
     (work / f"{PROJECT}.qpf").write_text(f'PROJECT_REVISION = "{PROJECT}"\n')
     qsf = [config.joinpath("core.qsf").read_text(),
            "set_global_assignment -name SDC_FILE core.sdc"]
-    if ram_bytes:
-        qsf.append(f"set_parameter -name RAM_BYTES {ram_bytes}")
-    if no_branch_prediction:
-        qsf.append("set_parameter -name PREDICT_BRANCHES 0")
-    if fetch_lines:
-        qsf.append("set_parameter -name FETCH_LINES 1")
+    qsf.extend(f"set_parameter -name {name} {value}" for name, value in parameters.items())
     for line in sources.read_text().splitlines():
         if len(fields := line.split()) == 3 and fields[0] == "sv" and fields[2].startswith("../../rtl/"):
             path = (sources.parent / fields[2]).resolve().relative_to(work.resolve())
@@ -88,11 +84,17 @@ def main():
     parser.add_argument("--no-branch-prediction", action="store_true",
                         help="fit the core with the branch predictor disabled")
     parser.add_argument("--fetch-lines", action="store_true", help="enable the 128-bit instruction-line frontend")
+    parser.add_argument("--store-buffer", action="store_true", help="buffer stores to the 256 KiB CoreMark window")
+    parser.add_argument("--no-bus-timeout", action="store_true", help="match the SoC with the bus watchdog disabled")
+    parser.add_argument("--l1-lines", type=int, default=0,
+                        help="cache the 256 KiB CoreMark window in L1I/L1D caches of this many 16-byte lines each")
     args = parser.parse_args()
     if args.goal_mhz <= 0:
         parser.error("--goal-mhz must be positive")
     if not 0 <= args.ram_bytes < 2**32 or args.ram_bytes % 4:
         parser.error("--ram-bytes must be a nonnegative multiple of four below 2**32")
+    if args.l1_lines and (args.l1_lines < 2 or args.l1_lines & (args.l1_lines - 1)):
+        parser.error("--l1-lines must be a power of two of at least 2")
     try:
         tool = Path(quartus())
         ref = None
@@ -102,12 +104,25 @@ def main():
                 cwd=ROOT, text=True,
             ).strip()
         config = f"{args.goal_mhz}mhz"
+        parameters = {}
         if args.ram_bytes:
             config += f"-ram{args.ram_bytes}"
+            parameters["RAM_BYTES"] = args.ram_bytes
         if args.no_branch_prediction:
             config += "-no-br"
+            parameters["PREDICT_BRANCHES"] = 0
         if args.fetch_lines:
             config += "-lines"
+            parameters["FETCH_LINES"] = 1
+        if args.store_buffer:
+            config += "-sb"
+            parameters["STORE_BUFFER_BYTES"] = COREMARK_MEMORY_BYTES
+        if args.no_bus_timeout:
+            config += "-no-watchdog"
+            parameters["BUS_TIMEOUT"] = 0
+        if args.l1_lines:
+            config += f"-l1x{args.l1_lines}"
+            parameters.update(CACHE_BYTES=COREMARK_MEMORY_BYTES, L1I_LINES=args.l1_lines, L1D_LINES=args.l1_lines)
         results = WORK / ("elaborate" if args.elaborate else "fit") / (ref[:12] if ref else "worktree") / config
         results.mkdir(parents=True, exist_ok=True)
         report = results / f"{PROJECT}.sta.rpt"
@@ -122,7 +137,7 @@ def main():
         # on a local temp volume rather than under a potentially synced checkout.
         with tempfile.TemporaryDirectory(prefix="sv-riscv-quartus-") as temp:
             work = Path(temp)
-            prepare(work, ref, args.goal_mhz, args.ram_bytes, args.no_branch_prediction, args.fetch_lines)
+            prepare(work, ref, args.goal_mhz, parameters)
             print(f"Quartus output: {log.relative_to(ROOT)}", flush=True)
             with log.open("w") as stream:
                 result = subprocess.run(command, cwd=work, stdout=stream, stderr=subprocess.STDOUT)
