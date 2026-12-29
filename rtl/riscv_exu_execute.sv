@@ -497,7 +497,13 @@ module riscv_exu_execute #(
                default: drain_error.status = riscv_pkg::BUS_MULTI;
             endcase
             drain_driver_ras = '0;
-            if ((active && terms != 0 && !drain_done) || stalled_term) begin
+            // A termination of a still-stalled beat completes that store without
+            // waiting on Stall (timing); the write may be lost, so it is critical.
+            if (stalled_term)
+               drain_driver_ras = riscv_pkg::bus_stalled_ras(
+                  riscv_pkg::RAS_UNIT_LSU_BUS, 1'b1, 1'b1, drain_addr, drain_error.detail
+               );
+            else if (active && terms != 0 && !drain_done) begin
                drain_driver_ras.valid = 1'b1;
                drain_driver_ras.sev = riscv_pkg::RAS_UED;
                drain_driver_ras.ec = riscv_pkg::RAS_EC_PROTOCOL_STATE;
@@ -519,7 +525,7 @@ module riscv_exu_execute #(
                if (drain_claim) active <= 1'b1;
                else if (sent_next == 0 && !(drain_bus_req.Stb && drain_bus_rsp.Stall))
                   active <= 1'b0;
-               if (drain_err) drain_fault <= 1'b1;
+               if (drain_err || stalled_term) drain_fault <= 1'b1;
             end
          end
       end else if (SB_ENABLED) begin : g_store_buffer

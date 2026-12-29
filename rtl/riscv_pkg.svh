@@ -148,6 +148,7 @@ package riscv_pkg;
    // Bus driver sites 1-4 equal the BUS_* status of the failed termination.
    localparam logic [7:0] RAS_SITE_BUS_SPURIOUS = 8'd5;  // Termination with no cycle
    localparam logic [7:0] RAS_SITE_BUS_STATE = 8'd6;  // Illegal driver FSM state
+   localparam logic [7:0] RAS_SITE_BUS_STALLED = 8'd7;  // Termination of a stalled beat
    localparam logic [7:0] RAS_SITE_EXU_DECODE = 8'd1;  // op not one-hot or unsupported
    localparam logic [7:0] RAS_SITE_EXU_PC = 8'd2;  // Issued PC != architectural PC
    localparam logic [7:0] RAS_SITE_EXU_SEQ = 8'd3;  // Issued seq != retirement order
@@ -201,6 +202,30 @@ package riscv_pkg;
       bus_ras.unit = unit;
       bus_ras.site = {5'b0, error.status};
       bus_ras.detail = error.detail;
+   endfunction
+
+   // RERI event for a termination of a beat the target had not accepted (still
+   // stalled). Requesters complete on the termination without waiting on that
+   // cycle's Stall, so the beat was consumed as answered. A consumed one is
+   // critical and not containable; a discarded one is deferred.
+   function automatic ras_error_t bus_stalled_ras(
+      input logic [7:0] unit,
+      input logic consumed,
+      input logic write,
+      input logic [31:0] addr,
+      input logic [15:0] detail
+   );
+      bus_stalled_ras = '0;
+      bus_stalled_ras.valid = 1'b1;
+      bus_stalled_ras.sev = consumed ? RAS_UEC : RAS_UED;
+      bus_stalled_ras.pri = 2'd3;
+      bus_stalled_ras.ec = RAS_EC_PROTOCOL_STATE;
+      bus_stalled_ras.tt = write ? RAS_TT_WRITE : RAS_TT_READ;
+      bus_stalled_ras.ait = RAS_AIT_SPA;
+      bus_stalled_ras.addr = addr;
+      bus_stalled_ras.unit = unit;
+      bus_stalled_ras.site = RAS_SITE_BUS_STALLED;
+      bus_stalled_ras.detail = detail;
    endfunction
 
    // Single RERI event per cycle: keeps the more severe (then higher priority)

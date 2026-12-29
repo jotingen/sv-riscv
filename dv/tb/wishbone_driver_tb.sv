@@ -303,6 +303,22 @@ module wishbone_driver_tb;
                 32'h00000740, "illegal state not logged");
       check(!last_ras.c && last_ras.pri == 3 && last_ras.detail == 3, "illegal state fields");
       reset_driver();
+
+      // A termination of a still-stalled beat violates the protocol: the read is
+      // answered with a multiple-termination error for the requester to report.
+      bus_rsp.Stall = 1;
+      start_request(1, 32'h00000800, 0, 4'b1111);
+      bus_rsp.Ack = 1;
+      step();
+      bus_rsp = '0;
+      check(fault && rsp_vld && rsp_err && rsp_error.status == riscv_pkg::BUS_MULTI
+            && rsp_error.detail[3:0] == 4'b1001 && !bus_req.Cyc,
+            "stalled ACK was not returned as a multiple-termination error");
+      rsp_ack = 1;
+      step();
+      rsp_ack = 0;
+      check(ras_count == 4, "consumed stalled ACK logged by the driver");
+      reset_driver();
       start_request(1, 32'h00000600, 0, 4'b1111);
       bus_rsp.Ack = 1;
       step();

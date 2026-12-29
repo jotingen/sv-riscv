@@ -55,10 +55,10 @@ module riscv_wishbone_driver #(
    logic fault_seen;
    // Cycles spent in BUS for the current request (saturating).
    logic [11:0] wait_count;
-   logic live, terminated, timed_out, drop, write_ack;
+   logic live, terminated, stalled_term, timed_out, drop, write_ack;
    logic [2:0] terminations;
    riscv_pkg::bus_error_t outcome;
-   riscv_pkg::ras_error_t spurious, dropped, event_next;
+   riscv_pkg::ras_error_t spurious, stalled, dropped, event_next;
 
    // ---------------------
    // Transaction interface
@@ -84,10 +84,14 @@ module riscv_wishbone_driver #(
    end
    // Pipelined Wishbone allows the response in the same cycle as acceptance. A
    // target only terminates a beat it accepted, so a termination while Stb is
-   // up answers it; live does not wait on this cycle's Stall.
+   // up answers it; live does not wait on this cycle's Stall. A termination of a
+   // still-stalled beat is a protocol violation: the registered response becomes
+   // BUS_MULTI, and a fast write ack (not delayed by Stall) is reported as an
+   // uncontained error.
    assign live = state == BUS;
    assign terminations = {bus_rsp.Rty, bus_rsp.Err, bus_rsp.Ack};
    assign terminated = terminations != 0;
+   assign stalled_term = live && terminated && bus_req.Stb && bus_rsp.Stall;
    assign timed_out =
         TIMEOUT != 0 && state == BUS && !(live && terminated) && !bus_pause
       && wait_count >= 12'(TIMEOUT - 1);
@@ -104,7 +108,8 @@ module riscv_wishbone_driver #(
    always_comb begin
       outcome.detail = {wait_count, bus_rsp.Stall, terminations};
       if (timed_out) outcome.status = riscv_pkg::BUS_TIMEOUT;
-      else if ((terminations & (terminations - 3'd1)) != 0) outcome.status = riscv_pkg::BUS_MULTI;
+      else if (stalled_term || (terminations & (terminations - 3'd1)) != 0)
+         outcome.status = riscv_pkg::BUS_MULTI;
       else if (bus_rsp.Err) outcome.status = riscv_pkg::BUS_ERR;
       else if (bus_rsp.Rty) outcome.status = riscv_pkg::BUS_RTY;
       else outcome.status = riscv_pkg::BUS_OK;
@@ -124,7 +129,10 @@ module riscv_wishbone_driver #(
       spurious.addr = address;
       spurious.detail = {10'b0, state, bus_rsp.Stall, terminations};
 
-      event_next = riscv_pkg::ras_merge(dropped, spurious);
+      stalled = riscv_pkg::bus_stalled_ras(UNIT, 1'b1, 1'b1, address, outcome.detail);
+      stalled.valid = stalled_term && write_ack;
+
+      event_next = riscv_pkg::ras_merge(dropped, riscv_pkg::ras_merge(stalled, spurious));
       // An illegal FSM state may have lost an in-flight transaction: critical and
       // not containable. The driver recovers to IDLE.
       if (!(state == IDLE || state == BUS || state == RESPONSE)) begin
@@ -178,7 +186,7 @@ module riscv_wishbone_driver #(
                if (bus_req.Stb && !bus_rsp.Stall) accepted <= 1'b1;
                if (wait_count != '1 && !bus_pause) wait_count <= wait_count + 1'b1;
                if ((live && terminated) || timed_out) begin
-                  if (bus_rsp.Err || bus_rsp.Rty) fault_seen <= 1'b1;
+                  if (bus_rsp.Err || bus_rsp.Rty || stalled_term) fault_seen <= 1'b1;
                   if (drop || write_ack) begin
                      state <= IDLE;
                   end else begin

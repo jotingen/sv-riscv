@@ -36,7 +36,7 @@ module riscv_ram_reads #(
    logic at_limit;
    logic discarded, push, accept, live, terminated, stalled_term, finish, timeout;
    logic [2:0] terms;
-   riscv_pkg::ras_error_t dropped, spurious;
+   riscv_pkg::ras_error_t dropped, spurious, stalled;
 
    // ----------------
    // Request handshakes
@@ -55,7 +55,9 @@ module riscv_ram_reads #(
 
    // Response handshakes. A target only terminates beats it accepted, so with
    // none outstanding a termination answers the beat on the bus; live does not
-   // wait on this cycle's Stall. A termination while stalled is a protocol error.
+   // wait on this cycle's Stall. A termination of a beat still stalled is a
+   // protocol violation: the response stays independent of Stall (timing), so the
+   // beat is consumed as answered and reported as an uncontained error.
    assign accept = bus_req.Stb && !bus_rsp.Stall;
    assign live = busy && (sent != 0 || bus_req.Stb);
    assign terms = {bus_rsp.Rty, bus_rsp.Err, bus_rsp.Ack};
@@ -83,17 +85,17 @@ module riscv_ram_reads #(
       dropped = riscv_pkg::bus_ras(rsp_error, riscv_pkg::RAS_UNIT_LSU_BUS, 1'b0, 1'b0, queue[0].addr);
       dropped.valid = dropped.valid && finish && (discarded || flush);
       spurious = '0;
-      spurious.valid =
-           (  (terms != 0)
-            & ~live
-           )
-         | stalled_term;
+      spurious.valid = terms != 0 && !live;
       spurious.sev = riscv_pkg::RAS_UED;
       spurious.ec = riscv_pkg::RAS_EC_PROTOCOL_STATE;
       spurious.unit = riscv_pkg::RAS_UNIT_LSU_BUS;
       spurious.site = riscv_pkg::RAS_SITE_BUS_SPURIOUS;
       spurious.addr = queue[0].addr;
       spurious.detail = {10'b0, count, bus_rsp.Stall, terms};
+      stalled = riscv_pkg::bus_stalled_ras(
+         riscv_pkg::RAS_UNIT_LSU_BUS, !(discarded || flush), 1'b0, queue[0].addr, rsp_error.detail
+      );
+      stalled.valid = stalled_term;
    end
 
    // Queue and timeout state
@@ -107,8 +109,8 @@ module riscv_ram_reads #(
          bus_fault <= 1'b0;
          ras_error <= '0;
       end else begin
-         ras_error <= riscv_pkg::ras_merge(dropped, spurious);
-         if (terminated && (bus_rsp.Err || bus_rsp.Rty)) bus_fault <= 1'b1;
+         ras_error <= riscv_pkg::ras_merge(dropped, riscv_pkg::ras_merge(stalled, spurious));
+         if (terminated && (bus_rsp.Err || bus_rsp.Rty || stalled_term)) bus_fault <= 1'b1;
          if (finish || !busy) begin
             wait_count <= '0;
             at_limit <= LIMIT == 0;
