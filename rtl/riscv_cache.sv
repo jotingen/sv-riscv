@@ -61,9 +61,10 @@ module riscv_cache #(
    // ----------------------
    // Maintenance sequencing
    // ----------------------
+   // Registered only: a same-cycle fence_i term puts retire on the IFU's bus
+   // Stall path. A fetch accepted in the retire cycle is flushed by the redirect.
    assign inst_hold =
-        fence_i
-         | fence_pending
+        fence_pending
       | (  (state != M_IDLE)
          & (op == OP_FENCE_I)
         );
