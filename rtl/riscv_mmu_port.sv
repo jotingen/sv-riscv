@@ -15,7 +15,9 @@ module riscv_mmu_port #(
    parameter int TIMEOUT = 1024,
    parameter logic [7:0] UNIT = riscv_pkg::RAS_UNIT_LSU_BUS,
    parameter bit FETCH = 1'b0,
-   parameter int TLB_ENTRIES = 8
+   parameter int TLB_ENTRIES = 8,
+   // See riscv_wishbone_driver.
+   parameter bit FAST_READ_ACK = 1'b0
 ) (
    input logic clock,
    input logic reset,
@@ -126,7 +128,8 @@ module riscv_mmu_port #(
 
    riscv_wishbone_driver #(
       .TIMEOUT(TIMEOUT),
-      .UNIT(UNIT)
+      .UNIT(UNIT),
+      .FAST_READ_ACK(FAST_READ_ACK)
    ) bus_driver (
       .clock(clock),
       .reset(reset),

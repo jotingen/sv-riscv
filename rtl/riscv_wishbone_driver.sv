@@ -11,7 +11,10 @@ module riscv_wishbone_driver #(
    parameter int TIMEOUT = 1024,
    parameter logic [7:0] UNIT = riscv_pkg::RAS_UNIT_LSU_BUS,
    // For an always-ready consumer: deliver successful writes on the bus Ack.
-   parameter bit FAST_WRITE_ACK = 0
+   parameter bit FAST_WRITE_ACK = 0,
+   // Deliver a clean read Ack of an already-accepted beat directly, skipping
+   // RESPONSE. Data and error are selected by state, so only rsp_vld follows Ack.
+   parameter bit FAST_READ_ACK = 0
 ) (
    input logic clock,
    input logic reset,
@@ -55,7 +58,7 @@ module riscv_wishbone_driver #(
    logic fault_seen;
    // Cycles spent in BUS for the current request (saturating).
    logic [11:0] wait_count;
-   logic live, terminated, stalled_term, timed_out, drop, write_ack;
+   logic live, terminated, stalled_term, timed_out, drop, write_ack, read_ack, fast_bus;
    logic [2:0] terminations;
    riscv_pkg::bus_error_t outcome;
    riscv_pkg::ras_error_t spurious, stalled, dropped, event_next;
@@ -65,11 +68,16 @@ module riscv_wishbone_driver #(
    // ---------------------
    // state is reset, so these handshakes need no reset term.
    assign req_ack = !flush && state == IDLE && req_vld;
-   assign rsp_vld = !flush && (state == RESPONSE || write_ack);
+   assign rsp_vld = !flush && (state == RESPONSE || write_ack || read_ack);
    assign rsp_err = rsp_error.status != riscv_pkg::BUS_OK;
-   assign rsp_error = write_ack ? '0 : response_error;
+   // A read in BUS can only be delivered by read_ack, which is always clean.
+   assign fast_bus =
+        FAST_READ_ACK
+      & ~write_request
+      & (state == BUS);
+   assign rsp_error = write_ack || fast_bus ? '0 : response_error;
    assign rsp_addr = address;
-   assign rsp_data = write_ack ? bus_rsp.Data : response_data;
+   assign rsp_data = write_ack || fast_bus ? bus_rsp.Data : response_data;
    assign idle = state == IDLE;
    assign fault = fault_seen;
 
@@ -102,6 +110,13 @@ module riscv_wishbone_driver #(
       && rsp_ack
       && !drop
       && live
+      && terminations == 3'b001;
+   // Only for a beat accepted in an earlier cycle, so Stall plays no part.
+   assign read_ack =
+        fast_bus
+      && rsp_ack
+      && !drop
+      && accepted
       && terminations == 3'b001;
 
    // Response classification and RAS events
@@ -187,7 +202,7 @@ module riscv_wishbone_driver #(
                if (wait_count != '1 && !bus_pause) wait_count <= wait_count + 1'b1;
                if ((live && terminated) || timed_out) begin
                   if (bus_rsp.Err || bus_rsp.Rty || stalled_term) fault_seen <= 1'b1;
-                  if (drop || write_ack) begin
+                  if (drop || write_ack || read_ack) begin
                      state <= IDLE;
                   end else begin
                      response_data <= timed_out ? '0 : bus_rsp.Data;

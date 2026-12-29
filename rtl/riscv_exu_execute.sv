@@ -714,7 +714,8 @@ module riscv_exu_execute #(
       );
    riscv_exu_lsu #(.BUS_TIMEOUT(BUS_TIMEOUT), .DTLB_ENTRIES(DTLB_ENTRIES)) serial_lsu (
       .clock(clock), .reset(reset), .bus_pause(bus_pause), .idu_vld(serial_start),
-      .idu(mem_queue[0].idu), .rs1_data(mem_queue[0].rs1), .rs2_data(mem_queue[0].rs2),
+      .idu(mem_queue[0].idu), .idu_addr(mem_queue[0].addr), .rs1_data(mem_queue[0].rs1),
+      .rs2_data(mem_queue[0].rs2),
       .mmu(lsu_mmu), .tlb_flush(tlb_flush), .reservation_clear(reservation_clear),
       .walk_req(lsu_walk_req), .walk_ready(lsu_walk_ready), .walk_rsp(lsu_walk_rsp),
       .bus_rsp(lsu_bus_rsp), .bus_req(lsu_bus_req), .bus_fault(lsu_bus_fault),

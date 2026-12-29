@@ -17,7 +17,7 @@ WORK = ROOT / "build" / "memory-bench"
 PORT = ROOT / "dv" / "sw" / "coremark"
 SOURCE = PORT.parent / "memory-bench" / "memory_bench.c"
 SV32_PAGES = {"sv32": 24, "sv32-fit": 6, "sv32-mid": 12}
-WORKLOADS = ("startup", "render", *SV32_PAGES)
+WORKLOADS = ("startup", "render", "mmio", "memset", *SV32_PAGES)
 
 
 def run(*args):
@@ -84,7 +84,8 @@ def main():
                 if result.returncode or f"riscv_tests_tb {workload} passed" not in text or len(windows) != 1:
                     raise ValueError(f"{workload}/{config} did not complete correctly; see {log}")
                 overlap = re.search(r"store drain accepts with a previous response pending: (\d+)", text)
-                if not overlap or (workload not in SV32_PAGES and (int(overlap[1]) > 0) != (drain == "pipelined")):
+                if not overlap or (workload in ("startup", "render")
+                                   and (int(overlap[1]) > 0) != (drain == "pipelined")):
                     raise ValueError(f"{workload}/{config} did not exercise the selected drain mode; see {log}")
                 cycles, instructions, walks = windows[0]
                 print(f"{workload:8} {config:16} {cycles:>9} cycles  {instructions:>8} instructions"

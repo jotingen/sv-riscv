@@ -20,6 +20,8 @@ module riscv_exu_lsu #(
    input riscv_pkg::walk_rsp_t walk_rsp,
    input logic idu_vld,
    input riscv_pkg::idu_t idu,
+   // Effective byte address, rs1_data + idu.immed (precomputed by the issuer).
+   input logic [31:0] idu_addr,
    input logic [31:0] rs1_data,
    input logic [31:0] rs2_data,
    input logic reservation_clear,
@@ -35,9 +37,11 @@ module riscv_exu_lsu #(
    // Imprecise events from the bus driver (not tied to the current instruction).
    output riscv_pkg::ras_error_t bus_ras_error
 );
-   // IDLE captures the operation and checks alignment/SC reservation, REQUEST waits
-   // for the bus to accept a beat, WAIT_RESPONSE collects it (an AMO loops back to
-   // REQUEST once for its write beat), and COMPLETE reports the result for one cycle.
+   // IDLE captures the operation and checks alignment/SC reservation; a plain
+   // access or AMO presents its first beat in that same cycle. REQUEST waits for
+   // the bus to accept a beat and WAIT_RESPONSE collects it (an AMO loops back to
+   // REQUEST once for its write beat). A successful last beat reports the result
+   // directly; traps and SC failures report it from COMPLETE.
    typedef enum logic [1:0] {IDLE, REQUEST, WAIT_RESPONSE, COMPLETE} state_t;
    state_t state;
    riscv_pkg::idu_t pending_idu;
@@ -53,7 +57,11 @@ module riscv_exu_lsu #(
    logic reservation_valid;
    logic [31:0] reservation_addr;
    logic [31:0] access_addr, amo_result, result;
-   logic req_ack, rsp_vld, rsp_err, rsp_page_fault, driver_idle;
+   logic req_vld, req_ack, rsp_vld, rsp_err, rsp_page_fault, driver_idle;
+   logic launch, finish_fast, finish, writes_rd;
+   logic [31:0] final_word;
+   riscv_pkg::trap_t final_trap;
+   riscv_pkg::ras_error_t final_ras;
    riscv_pkg::bus_error_t rsp_error;
    logic [31:0] rsp_addr, rsp_data;
 
@@ -67,7 +75,7 @@ module riscv_exu_lsu #(
            idu.op.AMOADD_W | idu.op.AMOAND_W | idu.op.AMOMAX_W | idu.op.AMOMAXU_W
          | idu.op.AMOMIN_W | idu.op.AMOMINU_W | idu.op.AMOOR_W | idu.op.AMOSWAP_W
          | idu.op.AMOXOR_W;
-      access_addr = rs1_data + idu.immed;
+      access_addr = idu_addr;
       // SC and AMOs report store/AMO exceptions.
       store_access = idu.op.SB || idu.op.SH || idu.op.SW || is_sc || is_amo;
       access_sel = riscv_pkg::mem_byte_select(access_addr[1:0], idu.op);
@@ -82,12 +90,28 @@ module riscv_exu_lsu #(
       pending_writes_memory =
          pending_idu.op.SB || pending_idu.op.SH || pending_idu.op.SW || pending_sc || pending_amo;
 
+      // A successful last beat finishes without COMPLETE. The reported word and
+      // trap are selected by state, so only the control bits follow the response.
+      finish_fast =
+           state == WAIT_RESPONSE
+         && rsp_vld
+         && !rsp_page_fault
+         && !rsp_err
+         && !(pending_amo && !pending_write);
+      finish = state == COMPLETE || finish_fast;
+      final_word = state == WAIT_RESPONSE && !pending_write ? rsp_data : response_data;
+      final_trap = state == COMPLETE ? pending_trap : '0;
+      final_ras = state == COMPLETE ? pending_ras : '0;
+      writes_rd =
+           !final_trap.valid
+         && !(pending_idu.op.SB || pending_idu.op.SH || pending_idu.op.SW);
+
       // Loads extract their bytes from the word-aligned beat; SC returns 0 on
       // success and 1 on failure. AMOs return the original word in rd.
       result =
            pending_sc
          ? {31'b0, sc_fail}
-         : riscv_pkg::mem_load_value(response_data, pending_addr[1:0], pending_idu.op);
+         : riscv_pkg::mem_load_value(final_word, pending_addr[1:0], pending_idu.op);
 
       // New memory value for an AMO, computed from the read beat's data.
       amo_result = pending_rs2;
@@ -105,11 +129,19 @@ module riscv_exu_lsu #(
 
    // Data translation and bus access
    // LR checks load permission; SC and both AMO beats need store permission.
+   // In IDLE the request comes straight from the issuing operation (launch).
+   assign launch =
+        state == IDLE
+      && idu_vld
+      && !misaligned
+      && !is_sc;
+   assign req_vld = state == REQUEST || launch;
    riscv_mmu_port #(
       .TIMEOUT(BUS_TIMEOUT),
       .TLB_ENTRIES(DTLB_ENTRIES),
       .UNIT(riscv_pkg::RAS_UNIT_LSU_BUS),
-      .FETCH(1'b0)
+      .FETCH(1'b0),
+      .FAST_READ_ACK(1'b1)
    ) mmu_port (
       .clock(clock),
       .reset(reset),
@@ -117,12 +149,12 @@ module riscv_exu_lsu #(
       .flush(1'b0),
       .mmu(mmu),
       .tlb_flush(tlb_flush),
-      .req_vld(state == REQUEST),
-      .req_rnw(!pending_write),
-      .req_store(pending_writes_memory),
-      .req_addr({pending_addr[31:2], 2'b00}),
-      .req_data(pending_wdata),
-      .req_sel(pending_sel),
+      .req_vld(req_vld),
+      .req_rnw(state == IDLE ? !store_access || is_amo : !pending_write),
+      .req_store(state == IDLE ? store_access : pending_writes_memory),
+      .req_addr(state == IDLE ? {access_addr[31:2], 2'b00} : {pending_addr[31:2], 2'b00}),
+      .req_data(state == IDLE ? rs2_data << (8 * access_addr[1:0]) : pending_wdata),
+      .req_sel(state == IDLE ? access_sel : pending_sel),
       .req_ack(req_ack),
       .req_take(),
       .rsp_vld(rsp_vld),
@@ -170,11 +202,6 @@ module riscv_exu_lsu #(
          trap <= '0;
          ras_error <= '0;
       end else begin
-         register_write_en <= 1'b0;
-         done <= 1'b0;
-         rvfi_valid <= 1'b0;
-         trap.valid <= 1'b0;
-         ras_error.valid <= 1'b0;
          if (reservation_clear) reservation_valid <= 1'b0;
          case (state)
             IDLE: if (idu_vld) begin
@@ -207,7 +234,7 @@ module riscv_exu_lsu #(
                      pending_wrote <= 1'b0;
                      state <= COMPLETE;
                   end
-               end else state <= REQUEST;
+               end else state <= req_ack ? WAIT_RESPONSE : REQUEST;
             end
             REQUEST: if (req_ack) state <= WAIT_RESPONSE;
             WAIT_RESPONSE: if (rsp_vld) begin
@@ -237,13 +264,9 @@ module riscv_exu_lsu #(
                   pending_write <= 1'b1;
                   pending_wrote <= 1'b1;
                   state <= REQUEST;
-               end else begin
-                  if (!pending_write) response_data <= rsp_data;
-                  if (pending_lr) begin
-                     reservation_valid <= 1'b1;
-                     reservation_addr <= pending_addr;
-                  end
-                  state <= COMPLETE;
+               end else if (pending_lr) begin
+                  reservation_valid <= 1'b1;
+                  reservation_addr <= pending_addr;
                end
             end else if (driver_idle) begin
                // The driver accepted the beat but has nothing in flight and nothing
@@ -269,39 +292,34 @@ module riscv_exu_lsu #(
                pending_ras.detail <= {14'b0, pending_write, pending_amo};
                state <= COMPLETE;
             end
-            COMPLETE: begin
-               logic writes_rd;
-               writes_rd =
-                    !pending_trap.valid
-                  &&!(pending_idu.op.SB || pending_idu.op.SH || pending_idu.op.SW);
-               register_write_en <= writes_rd && pending_idu.rd != 0;
-               register_write <= writes_rd ? pending_idu.rd : 5'b0;
-               register_write_data <= writes_rd ? result : 32'b0;
-               done <= 1'b1;
-               rvfi_valid <= 1'b1;
-               trap <= pending_trap;
-               ras_error <= pending_ras;
-               rvfi <= '0;
-               rvfi.order <= pending_idu.seq;
-               rvfi.insn <= pending_idu.data;
-               rvfi.trap <= pending_trap.valid;
-               rvfi.rs1_addr <= pending_idu.rs1;
-               rvfi.rs2_addr <= pending_idu.rs2;
-               rvfi.rs1_rdata <= pending_rs1;
-               rvfi.rs2_rdata <= pending_rs2;
-               rvfi.rd_addr <= writes_rd ? pending_idu.rd : 5'b0;
-               rvfi.rd_wdata <= writes_rd && pending_idu.rd != 0 ? result : 32'b0;
-               rvfi.pc_rdata <= pending_idu.addr;
-               rvfi.pc_wdata <= pending_idu.addr_next;
-               rvfi.mem_addr <= {pending_addr[31:2], 2'b00};
-               rvfi.mem_rmask <= pending_read && !pending_trap.valid ? pending_sel : 4'b0;
-               rvfi.mem_wmask <= pending_wrote && !pending_trap.valid ? pending_sel : 4'b0;
-               rvfi.mem_rdata <= response_data;
-               rvfi.mem_wdata <= pending_wrote ? pending_wdata : 32'b0;
-               state <= IDLE;
-            end
             default: state <= IDLE;
          endcase
+         if (finish) state <= IDLE;
+         // The report is loaded every cycle; only the control bits mark it valid.
+         register_write_en <= finish && writes_rd && pending_idu.rd != 0;
+         register_write <= writes_rd ? pending_idu.rd : 5'b0;
+         register_write_data <= writes_rd ? result : 32'b0;
+         done <= finish;
+         rvfi_valid <= finish;
+         trap <= final_trap;
+         ras_error <= final_ras;
+         rvfi <= '0;
+         rvfi.order <= pending_idu.seq;
+         rvfi.insn <= pending_idu.data;
+         rvfi.trap <= final_trap.valid;
+         rvfi.rs1_addr <= pending_idu.rs1;
+         rvfi.rs2_addr <= pending_idu.rs2;
+         rvfi.rs1_rdata <= pending_rs1;
+         rvfi.rs2_rdata <= pending_rs2;
+         rvfi.rd_addr <= writes_rd ? pending_idu.rd : 5'b0;
+         rvfi.rd_wdata <= writes_rd && pending_idu.rd != 0 ? result : 32'b0;
+         rvfi.pc_rdata <= pending_idu.addr;
+         rvfi.pc_wdata <= pending_idu.addr_next;
+         rvfi.mem_addr <= {pending_addr[31:2], 2'b00};
+         rvfi.mem_rmask <= pending_read && !final_trap.valid ? pending_sel : 4'b0;
+         rvfi.mem_wmask <= pending_wrote && !final_trap.valid ? pending_sel : 4'b0;
+         rvfi.mem_rdata <= final_word;
+         rvfi.mem_wdata <= pending_wrote ? pending_wdata : 32'b0;
       end
    end
 endmodule

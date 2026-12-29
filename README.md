@@ -23,6 +23,7 @@ match the DE10-Nano project's 32-bit Wishbone package.
 | Native 128-bit instruction fetch, four-entry decode queue, and speculative ALU dispatch | Performance: 124.304 (3 iterations). Validation: 123.885 (1 iteration). Both seed sets matched reference CRCs. | 1.243 (preliminary) | 57.47 MHz | 71.44 |
 | Timing pass: registered flush/restart and predictor lookup, issue-queue ready bits, flush-independent writeback | Performance: 123.515 (3 iterations). Validation: 123.035 (1 iteration). Both seed sets matched reference CRCs. | 1.235 (preliminary) | 78.92 MHz | 97.47 |
 | Line-fetch speculation, branch ALU execution, byte forwarding, and parallel free-list allocation | Performance: 159.868 (3 iterations). Validation: 159.298 (1 iteration). Both matched reference CRCs; preliminary (<10 guest seconds). | 1.599 (preliminary) | 76.42 MHz | 122.17 |
+| L1 Imported, no more direct memory connection |
 | Pipelined 8 KiB L1I/L1D, early cacheable loads, and four-entry store buffer (changed cached-memory interface) | Performance: 145.297 (3 iterations). Validation: 144.606 (1 iteration). Both matched reference CRCs; preliminary (<10 guest seconds). | 1.453 (preliminary) | 66.58 MHz | 96.74 |
 
 The baseline used Verilator 5.054 and xPack GCC 15.2.0 with
@@ -148,7 +149,9 @@ them and owns the shared physical register file, ROB, and retirement.
 Each mul/div unit holds at most one operation. A four-entry memory queue holds
 prepared addresses, byte masks, and operands. Stores, atomics, translated
 accesses, and accesses outside the configured RAM window issue from the ROB
-head through the serial LSU. Plain untranslated RAM loads may pass buffered
+head through the serial LSU. The serial LSU presents an access's bus request in
+the cycle it starts, from the address the queue already computed, and a read
+completes in the cycle after its delayed acknowledgement. Plain untranslated RAM loads may pass buffered
 RAM stores when they do not conflict; if older stores fully cover the load's
 requested bytes, the queue forwards them directly. Partially covered overlaps
 wait for the store to complete before issuing a normal load. The pipelined
@@ -628,6 +631,8 @@ The suite compares single-outstanding and pipelined store draining with 8 KiB
 L1I/L1D, a four-entry store buffer, and a fixed backing-memory delay (eight
 additional cycles by default). It measures a 64 KiB copy and shuffled table
 lookups for Doom startup, strided column stores and a 64 KiB copy for rendering,
+uncached timer loads mixed with cached loads and stores (`mmio`), unrolled word
+stores over 4 KiB (`memset`),
 and dependent loads across 24 Sv32 pages in supervisor mode for Linux. The
 runner checks the results and reports cycles, retired instructions and accepted
 data page-table walks between guest markers, excluding initialization and
@@ -636,10 +641,17 @@ result checking. The optional `sv32-fit` and `sv32-mid` workloads run the same
 the same workload: changing the number of pages also changes the data-cache
 working set. Profiles and images are under `build\memory-bench`. These are
 workload proxies, not a model of the DE10-Nano's DDR controller or display.
+With `+profile`, the testbench also splits cycles where the ROB head is not done
+by cause (store buffer full, serial LSU wait/start/bus, early loads, and so on).
 
 With the default line delay, pipelined draining cut startup cycles from
 461,963 to 429,212 (7.1%) and rendering cycles from 622,658 to 557,136 (10.5%).
 The timed Sv32 pointer chase was unchanged at 32,045 cycles.
+Starting serial accesses in the issue cycle and finishing reads on the
+acknowledgement cut `mmio` from 114,747 to 106,559 cycles (7.1%, 2 cycles per
+iteration); startup, render, memset and CoreMark were unchanged. `memset` runs at
+45,475 cycles: the store buffer already drains one store per cycle on L1D hits,
+so it is bound by the loop's taken-branch redirect.
 
 With the same delay and pipelined draining, the DTLB sweep gives these
 **cycles / data page walks** for the same 768 loads in each run:

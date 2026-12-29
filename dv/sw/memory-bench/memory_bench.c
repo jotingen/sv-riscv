@@ -27,6 +27,11 @@ static void copy_words(volatile uint32_t *to, const volatile uint32_t *from)
 }
 #endif
 
+#if defined(MMIO) || defined(MEMSET)
+enum { WORDS = 1024 };
+static uint32_t buffer[WORDS] __attribute__((aligned(16)));
+#endif
+
 #ifdef SV32
 #ifndef SV32_PAGES
 #define SV32_PAGES 24
@@ -99,6 +104,41 @@ int main(void)
    }
    LABEL(bench_end);
    return index != 0 || sum != (PAGES - 1) * CHASES / 2;
+#elif defined(MMIO)
+   // Timer polling mixed with cached loads and stores (uncached serial loads).
+   const volatile uint32_t *timer = (const volatile uint32_t *)0x00100000u;
+   volatile uint32_t *data = buffer;
+   uint32_t previous = *timer, monotonic = 1;
+   LABEL(bench_start);
+   for (unsigned i = 0; i < 4096; ++i) {
+      uint32_t now = *timer;
+      monotonic &= now > previous;
+      previous = now;
+      data[i & (WORDS - 1)] = now + data[(i + 1) & (WORDS - 1)];
+   }
+   LABEL(bench_end);
+   return !monotonic;
+#elif defined(MEMSET)
+   // Store bursts to an L1-resident buffer (the store buffer drain on hits).
+   for (unsigned i = 0; i < WORDS; ++i)
+      ((volatile uint32_t *)buffer)[i] = 0;
+   FENCE();
+   LABEL(bench_start);
+   for (unsigned pass = 1; pass <= 16; ++pass) {
+      volatile uint32_t *to = buffer;
+      for (unsigned i = 0; i < WORDS; i += 4) {
+         to[i] = pass;
+         to[i + 1] = pass;
+         to[i + 2] = pass;
+         to[i + 3] = pass;
+      }
+   }
+   FENCE();
+   LABEL(bench_end);
+   for (unsigned i = 0; i < WORDS; ++i)
+      if (buffer[i] != 16)
+         return 1;
+   return 0;
 #else
 #error Select a memory benchmark
 #endif

@@ -2,7 +2,8 @@
 // memory behind both Wishbone ports and finishes when the program writes tohost.
 // Plusargs: +hex=<file> +tohost=<hex address> [+entry=<hex address>] [+name=<test>]
 // [+timeout=<cycles>] [+trace] [+profile]. An entry point away from RESET_PC gets a JAL trampoline.
-// Bare-metal programs can use +console=<hex address> and +strict-traps.
+// Bare-metal programs can use +console=<hex address> and +strict-traps. A read of
+// MMIO_TIMER returns the cycle count through the uncached data path.
 `timescale 1ns / 1ps
 
 module riscv_tests_tb
@@ -11,6 +12,7 @@ module riscv_tests_tb
 `endif
    ;
    localparam int MEMORY_BYTES = 1 << 18;
+   localparam logic [31:0] MMIO_TIMER = 32'h0010_0000;
 `ifdef STORE_PIPELINE
    localparam bit USE_STORE_PIPELINE = `STORE_PIPELINE;
    localparam int USE_BUS_TIMEOUT = 0;
@@ -168,7 +170,11 @@ module riscv_tests_tb
             base = {bus_req[port].Adr[31:2], 2'b00};
             bus_rsp[port].Ack <= 1'b0;
             bus_rsp[port].Err <= 1'b0;
-            if (bus_req[port].Cyc && bus_req[port].Stb) begin
+            if (bus_req[port].Cyc && bus_req[port].Stb && base == MMIO_TIMER) begin
+               // Uncached cycle counter for MMIO polling benchmarks; writes are ignored.
+               bus_rsp[port].Ack <= 1'b1;
+               bus_rsp[port].Data <= cycles[31:0];
+            end else if (bus_req[port].Cyc && bus_req[port].Stb) begin
                if (!mapped(base)) begin
                   bus_rsp[port].Err <= 1'b1;
                end else begin
@@ -266,6 +272,37 @@ module riscv_tests_tb
    int unsigned drain_outstanding = 0, drain_overlapped = 0;
    logic refilling = 0;
 
+   // ROB-head memory waits (inside the measurement window when one is given)
+   typedef enum int {
+      H_SB_FULL, H_SB_DONE, H_START_DRAIN, H_START_RAM, H_START_ORDER, H_START_OTHER,
+      H_LSU_BUS, H_LSU_OTHER, H_EARLY, H_QUEUED, H_COMPLETE, H_OTHER, H_COUNT
+   } head_wait_t;
+   longint unsigned head_wait[H_COUNT];
+   longint unsigned head_cycles = 0;
+
+   function automatic head_wait_t head_wait_cause();
+      if (dut.riscv_exu.exec_stage.serial_active
+         && dut.riscv_exu.exec_stage.serial_entry.tag == dut.riscv_exu.head)
+         return dut.riscv_exu.exec_stage.lsu_bus_req.Cyc ? H_LSU_BUS : H_LSU_OTHER;
+      if (dut.riscv_exu.exec_stage.head_ram_inflight) return H_EARLY;
+      if (dut.riscv_exu.exec_stage.sb_done_valid
+         && dut.riscv_exu.exec_stage.sb_done_entry.tag == dut.riscv_exu.head) return H_COMPLETE;
+      if (dut.riscv_exu.exec_stage.head_mem_queued) begin
+         if (dut.riscv_exu.exec_stage.mem_queue[0].sb_store)
+            return dut.riscv_exu.exec_stage.sb_done_valid ? H_SB_DONE : H_SB_FULL;
+         if (dut.riscv_exu.exec_stage.serial_waiting) begin
+            if (!dut.riscv_exu.exec_stage.serial_clear) return H_START_ORDER;
+            if (!dut.riscv_exu.exec_stage.drain_idle || dut.riscv_exu.exec_stage.drain_claim)
+               return H_START_DRAIN;
+            if (dut.riscv_exu.exec_stage.ram_busy || dut.riscv_exu.exec_stage.forward_valid)
+               return H_START_RAM;
+            return H_START_OTHER;
+         end
+         return H_QUEUED;
+      end
+      return H_OTHER;
+   endfunction
+
    typedef enum int {
       FE_RESTART, FE_DECODE, FE_LINE_INSTALL, FE_WORD_FEED, FE_L1I_MISS, FE_DISCARD,
       FE_BUS_ACK, FE_BUS_WAIT, FE_LAUNCH, FE_TRANSLATION, FE_OTHER, FE_COUNT
@@ -310,6 +347,11 @@ module riscv_tests_tb
             & ~dut.riscv_exu.exec_stage.drain_bus_rsp.Stall;
          if (drain_accept && drain_outstanding != 0) drain_overlapped++;
          drain_outstanding += int'(drain_accept) - int'(dut.riscv_exu.exec_stage.drain_done);
+         if ((!measure || measure_started) && !dut.riscv_exu.rob_empty
+            && !dut.riscv_exu.rob_done[dut.riscv_exu.head]) begin
+            head_cycles++;
+            head_wait[head_wait_cause()]++;
+         end
          if (dut.riscv_exu.dispatch) begin
             if (dut.riscv_exu.is_branch) prof[D_BRANCH]++;
             else if (dut.riscv_exu.alu_supported) prof[D_ALU]++;
@@ -406,6 +448,15 @@ module riscv_tests_tb
             "instruction bus Ack", "instruction bus wait", "IFU request launch",
             "instruction translation/fault", "other"
          };
+      string head_names[H_COUNT] =
+         '{
+            "store: store buffer full", "store: previous completion pending",
+            "serial: wait for store drain", "serial: wait for RAM read/forward",
+            "serial: wait for older buffered stores", "serial: start other",
+            "serial LSU: bus cycle", "serial LSU: handshake/translation",
+            "early read or forward in flight", "queued RAM read not started",
+            "store completion pending", "not memory or not yet queued"
+         };
       $display("EXU profile (%0d cycles, ALU_UNITS=%0d MD_UNITS=%0d):", cycles,
                dut.riscv_exu.ALU_UNITS, dut.riscv_exu.MD_UNITS);
       for (int p = 0; p < P_COUNT; p++)
@@ -421,6 +472,9 @@ module riscv_tests_tb
                ready_hist[0], ready_hist[1], ready_hist[2], ready_hist[3]);
       $display("  ready ALU ops left waiting for an ALU lane (op-cycles): %0d", iq_backlog);
       $display("  store drain accepts with a previous response pending: %0d", drain_overlapped);
+      $display("ROB head not done (%0d cycles%s):", head_cycles, measure ? ", benchmark window" : "");
+      for (int h = 0; h < H_COUNT; h++)
+         $display("  %-44s %10d", head_names[h], head_wait[h]);
    endtask
 
    // Test image loading and run control

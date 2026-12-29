@@ -7,7 +7,8 @@ module riscv_exu_lsu_tb;
    wishbone_pkg::bus_req_t bus_req;
    logic bus_fault, idu_vld, reservation_clear;
    riscv_pkg::idu_t idu;
-   logic [31:0] rs1_data, rs2_data;
+   logic [31:0] rs1_data, rs2_data, idu_addr;
+   assign idu_addr = rs1_data + idu.immed;
    logic register_write_en;
    logic [4:0] register_write;
    logic [31:0] register_write_data;
@@ -86,14 +87,14 @@ module riscv_exu_lsu_tb;
       rs1_data = 0;
       rs2_data = 0;
       if (!misaligned) begin
-         step();
+         // The beat is presented in the cycle after issue.
+         bus_rsp.Stall = 1;
          if (!bus_req.Cyc || !bus_req.Stb || bus_req.We != store
             || bus_req.Adr != (addr & ~32'd3) || bus_req.Sel != sel)
             $fatal(1, "request kind=%0d addr=%h req=%h", kind, addr, bus_req);
          if (store && bus_req.Data != (32'ha5bcdeef << (8 * addr[1:0])))
             $fatal(1, "incorrect shifted store data");
          stalled_request = bus_req;
-         bus_rsp.Stall = 1;
          repeat (3) begin
             step();
             if (bus_req !== stalled_request) $fatal(1, "request changed under stall");
