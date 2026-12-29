@@ -76,8 +76,11 @@ module riscv_exu_issue #(
    endfunction
 
    assign incoming = renamed;
-   assign renamed_r1 = prf_ready[incoming.ps1] | woken(incoming.ps1);
-   assign renamed_r2 = prf_ready[incoming.ps2] | woken(incoming.ps2);
+   // Include the wake bus that woken() reads so dispatch sees same-cycle writeback.
+   always_comb begin
+      renamed_r1 = prf_ready[incoming.ps1] | woken(incoming.ps1);
+      renamed_r2 = prf_ready[incoming.ps2] | woken(incoming.ps2);
+   end
 
    // ------------------------------
    // Issue selection and compaction
