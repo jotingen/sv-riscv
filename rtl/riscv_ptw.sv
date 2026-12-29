@@ -32,7 +32,7 @@ module riscv_ptw #(
    riscv_pkg::ras_error_t driver_ras, pte_ras;
    wishbone_pkg::bus_req_t ptw_bus_req;
    wishbone_pkg::bus_rsp_t ptw_bus_rsp;
-   logic grant_ptw, select_ptw;
+   logic grant_ptw, grant_next, select_ptw;
 
    // Walk arbitration and response ownership
    assign walk_req = lsu_walk_req.valid ? lsu_walk_req : ifu_walk_req;
@@ -45,12 +45,15 @@ module riscv_ptw #(
       ifu_walk_rsp.valid = walk_rsp.valid && !owner_lsu;
    end
 
-   // Shared bus arbitration and RAS reporting
+   // Shared bus arbitration and RAS reporting. Ownership switches one cycle after
+   // the owner releases Cyc, so the bus mux and LSU response gating depend only
+   // on a register, not on the walker's request.
    assign bus_req = select_ptw ? ptw_bus_req : lsu_bus_req;
    assign ras_error = riscv_pkg::ras_merge(pte_ras, driver_ras);
+   assign select_ptw = grant_ptw;
    always_comb begin
-      if (grant_ptw ? ptw_bus_req.Cyc : lsu_bus_req.Cyc) select_ptw = grant_ptw;
-      else select_ptw = !lsu_bus_req.Cyc && ptw_bus_req.Cyc;
+      if (grant_ptw ? ptw_bus_req.Cyc : lsu_bus_req.Cyc) grant_next = grant_ptw;
+      else grant_next = !lsu_bus_req.Cyc && ptw_bus_req.Cyc;
       lsu_bus_rsp = bus_rsp;
       ptw_bus_rsp = bus_rsp;
       if (select_ptw) begin
@@ -116,7 +119,7 @@ module riscv_ptw #(
          pte_ras <= '0;
       end else begin
          if (walk_ready && walk_req.valid) owner_lsu <= lsu_walk_req.valid;
-         grant_ptw <= select_ptw;
+         grant_ptw <= grant_next;
          // A failed PTE read becomes an access fault. Data-side walks belong to the
          // current instruction (UEC); fetch walks may be speculative (UED).
          pte_ras <=

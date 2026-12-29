@@ -20,6 +20,8 @@ module riscv_br_tage_tb;
          };
       @(negedge clock);
       update = '0;
+      // Training reads are registered; let each write land before the next read.
+      @(negedge clock);
    endtask
 
    task automatic set_history(input logic [11:0] hist);

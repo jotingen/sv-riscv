@@ -56,7 +56,7 @@ module riscv_ifu #(
    // Errors on prefetched halfwords flushed before decode were never consumed, so
    // they are logged as uncorrected deferred errors (UED) without a trap.
    riscv_pkg::ras_error_t driver_ras, flushed_ras, flushed_ras_next;
-   integer consumed, popped;
+   integer consumed, popped, lookup_pop;
    logic ifu_present, restart;
    logic [31:0] restart_addr;
    riscv_pkg::br_update_t br_train;
@@ -116,10 +116,14 @@ module riscv_ifu #(
    assign feed_error = line_pending ? '0 : rsp_error;
    // Branch predictor
    // Predictor lookup address for the next head, independent of redirects: it is
-   // exact whenever the next cycle's head is valid and not being discarded.
+   // exact whenever the next cycle's head is valid and not being discarded. It
+   // assumes the head pops whenever it is present, keeping decode's ifu_ready off
+   // the lookup path: if decode stalls instead, the head's prediction is held
+   // (prediction_held), so the next lookup is unused.
+   assign lookup_pop = ifu_present ? (compressed || buffer_fault[0] ? 1 : 2) : 0;
    assign lookup_pc =
-        popped < count
-      ? buffer_addr[popped]
+        lookup_pop < count
+      ? buffer_addr[lookup_pop]
       : {feed_addr[31:2], feed_skip, 1'b0};
 
    generate

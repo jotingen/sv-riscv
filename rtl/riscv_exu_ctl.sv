@@ -89,7 +89,7 @@ module riscv_exu_ctl (
    // -------------------------------
    // Writeback, redirects, and traps
    // -------------------------------
-   assign done = vld && !reset;
+   assign done = vld;
    assign rvfi_valid = done;
    assign csr_write_addr = csr_addr;
    assign flush_seq = idu.seq + 1'b1;

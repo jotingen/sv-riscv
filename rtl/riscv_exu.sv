@@ -403,7 +403,6 @@ module riscv_exu #(
       irq_block = |irq_enabled && !(idu.op.WFI && !idu.fault);
       irq_take =
            rob_empty
-         &&!reset
          &&!int_pending
          && |irq_enabled
          &&!(idu_vld && idu.op.WFI && !idu.fault);
@@ -441,14 +440,12 @@ module riscv_exu #(
       end
       hw_take =
            rob_empty
-         &&!reset
          &&!int_pending
          &&!irq_take
          && idu_vld
          && hw_ras.valid;
       unsupported_instruction =
            rob_empty
-         &&!reset
          &&!int_pending
          &&!irq_take
          && idu_vld
@@ -471,9 +468,9 @@ module riscv_exu #(
             && ordered_ready
             && (!is_system || (rob_empty && !wfi_wait))
            );
+      // No reset term: the IDU and ROB state it depends on are reset.
       idu_ready =
-           !reset
-         &&!int_pending
+           !int_pending
          &&!spec_block
          &&!lost_block
          &&!mem_fault_valid
@@ -554,7 +551,8 @@ module riscv_exu #(
       // Head retirement. A lost unit result retires as a Hardware Error trap at
       // that instruction (mtval = 0) that writes no register.
       head_special = spec_valid && spec_tag == head;
-      retire_valid = !reset && !int_pending && !rob_empty && rob_done[head];
+      // count and int_pending are reset, so no reset term is needed here.
+      retire_valid = !int_pending && !rob_empty && rob_done[head];
       ret_rvfi = rob_rvfi[head];
       ret_trap = '0;
       ret_ras = '0;

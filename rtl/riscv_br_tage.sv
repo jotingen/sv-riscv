@@ -40,6 +40,14 @@ module riscv_br_tage (
    logic [6:0] train_short_tag, train_long_tag;
    logic [2:0] train_counter;
    logic [1:0] train_useful;
+   // Registered training reads (see Predictor training).
+   riscv_pkg::br_update_t update_q;
+   lookup_t train_q;
+   logic [4:0] train_short_q, train_long_q;
+   logic [6:0] train_short_tag_q, train_long_tag_q;
+   logic [2:0] train_counter_q, short_counter_q;
+   logic [1:0] train_useful_q, short_useful_q, long_useful_q, base_q;
+   logic short_valid_q, long_valid_q;
    genvar port;
 
    // ---------------------
@@ -95,7 +103,7 @@ module riscv_br_tage (
    assign history_next =
         reset || invalidate
       ? '0
-      : update.conditional ? {history[riscv_pkg::BR_HISTORY_BITS-2:0], update.taken}
+      : update_q.conditional ? {history[riscv_pkg::BR_HISTORY_BITS-2:0], update_q.taken}
       : history;
 
    always_ff @(posedge clock) begin
@@ -159,11 +167,32 @@ module riscv_br_tage (
    // ------------------
    // Predictor training
    // ------------------
+   // Training reads the tables in one cycle and writes them the next, keeping the
+   // update history's index hash and table reads off the write path. Back-to-back
+   // updates to one entry may train from a stale read, which only costs accuracy.
    function automatic logic [2:0] step_counter(input logic [2:0] old, input logic up);
       if (up && old != 7) return old + 1'b1;
       if (!up && old != 0) return old - 1'b1;
       return old;
    endfunction
+
+   always_ff @(posedge clock) begin
+      if (reset || invalidate) update_q <= '0;
+      else update_q <= update;
+      train_q <= train;
+      train_short_q <= train_short;
+      train_long_q <= train_long;
+      train_short_tag_q <= train_short_tag;
+      train_long_tag_q <= train_long_tag;
+      train_counter_q <= train_counter;
+      train_useful_q <= train_useful;
+      short_counter_q <= short_table[train_short].counter;
+      short_useful_q <= short_table[train_short].useful;
+      long_useful_q <= long_table[train_long].useful;
+      short_valid_q <= short_valid[train_short];
+      long_valid_q <= long_valid[train_long];
+      base_q <= base[update.pc[6:1]];
+   end
 
    always_ff @(posedge clock) begin
       if (reset || invalidate) begin
@@ -178,46 +207,46 @@ module riscv_br_tage (
             btb_tag[update.pc[4:1]] <= update.pc[31:5];
             btb_target[update.pc[4:1]] <= update.target[31:1];
          end
-         if (update.conditional) begin
+         if (update_q.conditional) begin
             logic [1:0] useful_next;
-            history <= {history[riscv_pkg::BR_HISTORY_BITS-2:0], update.taken};
-            useful_next = train_useful;
-            if (train_counter[2] != train.alternate) begin
-               if (train_counter[2] == update.taken && train_useful != 3)
-                  useful_next = train_useful + 1'b1;
-               else if (train_counter[2] != update.taken && train_useful != 0)
-                  useful_next = train_useful - 1'b1;
+            history <= {history[riscv_pkg::BR_HISTORY_BITS-2:0], update_q.taken};
+            useful_next = train_useful_q;
+            if (train_counter_q[2] != train_q.alternate) begin
+               if (train_counter_q[2] == update_q.taken && train_useful_q != 3)
+                  useful_next = train_useful_q + 1'b1;
+               else if (train_counter_q[2] != update_q.taken && train_useful_q != 0)
+                  useful_next = train_useful_q - 1'b1;
             end
-            if (train.long_hit) begin
-               long_table[train_long].counter <= step_counter(train_counter, update.taken);
-               long_table[train_long].useful <= useful_next;
-            end else if (train.short_hit) begin
-               short_table[train_short].counter <= step_counter(train_counter, update.taken);
-               short_table[train_short].useful <= useful_next;
+            if (train_q.long_hit) begin
+               long_table[train_long_q].counter <= step_counter(train_counter_q, update_q.taken);
+               long_table[train_long_q].useful <= useful_next;
+            end else if (train_q.short_hit) begin
+               short_table[train_short_q].counter <= step_counter(train_counter_q, update_q.taken);
+               short_table[train_short_q].useful <= useful_next;
             end
-            if (train.long_hit && train.short_hit && train.use_alternate)
-               short_table[train_short].counter <= step_counter(short_table[train_short].counter, update.taken);
-            else if (!(train.short_hit || train.long_hit) || train.use_alternate) begin
-               if (update.taken && base[update.pc[6:1]] != 3)
-                  base[update.pc[6:1]] <= base[update.pc[6:1]] + 1'b1;
-               else if (!update.taken && base[update.pc[6:1]] != 0)
-                  base[update.pc[6:1]] <= base[update.pc[6:1]] - 1'b1;
+            if (train_q.long_hit && train_q.short_hit && train_q.use_alternate)
+               short_table[train_short_q].counter <= step_counter(short_counter_q, update_q.taken);
+            else if (!(train_q.short_hit || train_q.long_hit) || train_q.use_alternate) begin
+               if (update_q.taken && base_q != 3)
+                  base[update_q.pc[6:1]] <= base_q + 1'b1;
+               else if (!update_q.taken && base_q != 0)
+                  base[update_q.pc[6:1]] <= base_q - 1'b1;
             end
 
-            if (update.predicted_taken != update.taken && !train.long_hit) begin
-               if (!train.short_hit && (!short_valid[train_short] || short_table[train_short].useful == 0)) begin
-                  short_valid[train_short] <= 1'b1;
-                  short_table[train_short] <=
-                     {train_short_tag,
-                        update.taken ? 3'd4 : 3'd3, 2'd0};
-               end else if (!long_valid[train_long] || long_table[train_long].useful == 0) begin
-                  long_valid[train_long] <= 1'b1;
-                  long_table[train_long] <=
-                     {train_long_tag,
-                        update.taken ? 3'd4 : 3'd3, 2'd0};
+            if (update_q.predicted_taken != update_q.taken && !train_q.long_hit) begin
+               if (!train_q.short_hit && (!short_valid_q || short_useful_q == 0)) begin
+                  short_valid[train_short_q] <= 1'b1;
+                  short_table[train_short_q] <=
+                     {train_short_tag_q,
+                        update_q.taken ? 3'd4 : 3'd3, 2'd0};
+               end else if (!long_valid_q || long_useful_q == 0) begin
+                  long_valid[train_long_q] <= 1'b1;
+                  long_table[train_long_q] <=
+                     {train_long_tag_q,
+                        update_q.taken ? 3'd4 : 3'd3, 2'd0};
                end else begin
-                  if (!train.short_hit) short_table[train_short].useful <= short_table[train_short].useful - 1'b1;
-                  long_table[train_long].useful <= long_table[train_long].useful - 1'b1;
+                  if (!train_q.short_hit) short_table[train_short_q].useful <= short_useful_q - 1'b1;
+                  long_table[train_long_q].useful <= long_useful_q - 1'b1;
                end
             end
          end

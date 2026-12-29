@@ -99,6 +99,12 @@ module riscv_top #(
    localparam logic [31:0] EXU_RAM_BASE = EARLY_CACHE_READS ? CACHE_BASE : RAM_BASE;
    localparam logic [31:0] EXU_RAM_BYTES = EARLY_CACHE_READS ? CACHE_BYTES : RAM_BYTES;
 
+   // Local reset register. It keeps the SoC's reset net off the core's deep
+   // paths and lets the fitter duplicate it near its loads; reset takes effect
+   // and releases one cycle after the input.
+   (* maxfan = 256 *) logic core_reset;
+   always_ff @(posedge clock) core_reset <= reset;
+
    // Error aggregation
    // One RERI event per cycle; the most severe wins and a dropped one sets lost.
    assign ras_error = riscv_pkg::ras_merge(riscv_pkg::ras_merge(exu_ras, ifu_ras), ptw_ras);
@@ -134,7 +140,7 @@ module riscv_top #(
    // ---------------------------
    riscv_csr riscv_csr (
       .clock(clock),
-      .reset(reset),
+      .reset(core_reset),
       .trap(trap),
       .mret(mret),
       .sret(sret),
@@ -154,7 +160,7 @@ module riscv_top #(
       .BUS_TIMEOUT(BUS_TIMEOUT), .PREDICT_BRANCHES(PREDICT_BRANCHES), .FETCH_LINES(FETCH_LINES)
    ) riscv_ifu (
       .clock(clock),
-      .reset(reset),
+      .reset(core_reset),
       .bus_pause(cache_busy),
       .bus_rsp(core_inst_rsp),
       .bus_line_valid(core_inst_line_valid), .bus_line_data(core_inst_line_data),
@@ -175,7 +181,7 @@ module riscv_top #(
    );
    riscv_idu #(.QUEUE_DEPTH(FETCH_LINES ? 4 : 1)) riscv_idu (
       .clock(clock),
-      .reset(reset),
+      .reset(core_reset),
       .idu_ready(idu_ready),
       .ifu_ready(ifu_ready),
       .flush(flush),
@@ -193,7 +199,7 @@ module riscv_top #(
       .SPECULATE_ALU(FETCH_LINES), .ALU_UNITS(ALU_UNITS)
    ) riscv_exu (
       .clock(clock),
-      .reset(reset),
+      .reset(core_reset),
       .bus_pause(cache_busy),
       .bus_rsp(lsu_bus_rsp),
       .bus_req(lsu_bus_req),
@@ -234,7 +240,7 @@ module riscv_top #(
       .BUS_TIMEOUT(BUS_TIMEOUT)
    ) riscv_ptw (
       .clock(clock),
-      .reset(reset),
+      .reset(core_reset),
       .bus_pause(cache_busy),
       .ifu_walk_req(ifu_walk_req),
       .ifu_walk_ready(ifu_walk_ready),
@@ -255,7 +261,7 @@ module riscv_top #(
       .BASE(CACHE_BASE), .BYTES(CACHE_BYTES), .L1I_LINES(L1I_LINES), .L1D_LINES(L1D_LINES)
    ) riscv_cache (
       .clock(clock),
-      .reset(reset),
+      .reset(core_reset),
       .fence_i(fence_i_retire),
       .inst_req(core_inst_req),
       .inst_rsp(core_inst_rsp),
