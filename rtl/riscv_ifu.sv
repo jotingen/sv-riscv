@@ -157,6 +157,7 @@ module riscv_ifu #(
       .req_addr(pc),
       .req_data(32'b0),
       .req_sel(4'b1111),
+      .req_cbo_mgmt(1'b0),
       .flush(bus_redirect),
       .req_ack(req_ack),
       .req_take(req_take),

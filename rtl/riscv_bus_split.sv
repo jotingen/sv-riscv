@@ -5,7 +5,8 @@
 // hold stalls new cached requests (for example during cache maintenance).
 // Dropping Cyc abandons outstanding requests.
 module riscv_bus_split #(
-   parameter logic [31:0] BASE = 0, BYTES = 0
+   parameter logic [31:0] BASE = 0, BYTES = 0,
+   parameter bit CBO_ENABLED = 0
 ) (
    input logic clock,
    input logic reset,
@@ -20,7 +21,7 @@ module riscv_bus_split #(
    output logic rsp_cached
 );
    logic [1:0] count;
-   logic cur_cached, sel_cached, blocked, accept, terminated;
+   logic cur_cached, sel_cached, blocked, accept, terminated, local_cbo;
    wishbone_pkg::bus_rsp_t target_rsp, stall_rsp;
 
    localparam bit ALIGNED_WINDOW =
@@ -32,10 +33,11 @@ module riscv_bus_split #(
    assign sel_cached =
         ALIGNED_WINDOW ? (bus_req.Adr & ~(BYTES - 1)) == BASE
       : bus_req.Adr - BASE < BYTES;
+   assign local_cbo = CBO_ENABLED && !sel_cached && bus_req.Tgc != riscv_pkg::CBO_NONE;
    // A request may not switch targets while responses are outstanding.
    assign blocked =
         (  (count != 0)
-         & (sel_cached != cur_cached)
+         & ((sel_cached != cur_cached) | local_cbo)
         )
       | (  sel_cached
          & hold
@@ -53,7 +55,7 @@ module riscv_bus_split #(
       uncached_req.Cyc =
            bus_req.Cyc
          & (  count != 0 ? !cur_cached
-            : !sel_cached
+            : !sel_cached && !local_cbo
            );
       cached_req.Stb =
            cached_req.Cyc
@@ -70,6 +72,14 @@ module riscv_bus_split #(
    always_comb begin
       target_rsp = rsp_cached ? cached_rsp : uncached_rsp;
       stall_rsp = sel_cached ? cached_rsp : uncached_rsp;
+      // An uncached block has nothing to manage. Zero is only supported in
+      // the RAM cache window; never turn an uncached CBO into an MMIO strobe.
+      if (local_cbo && count == 0) begin
+         target_rsp = '0;
+         stall_rsp = '0;
+         target_rsp.Ack = bus_req.Cyc && bus_req.Stb && bus_req.Tgc != riscv_pkg::CBO_ZERO;
+         target_rsp.Err = bus_req.Cyc && bus_req.Stb && bus_req.Tgc == riscv_pkg::CBO_ZERO;
+      end
       bus_rsp = target_rsp;
       bus_rsp.Stall = blocked || stall_rsp.Stall;
    end

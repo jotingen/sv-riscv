@@ -53,12 +53,21 @@ def main():
         # print(inst_fields)
         # print(inst_fields["extension"])
         # print(inst)
-        extension_matched = inst in ["mret", "sret", "sfence_vma", "wfi"]
+        # This snapshot predates some ratified extensions and attributes several
+        # encodings shared by Zbb and Zbkb only to the latter.
+        extension_matched = inst in {
+            "mret", "sret", "sfence_vma", "wfi",
+            "andn", "orn", "xnor", "rol", "ror",
+        }
         for extension in inst_fields["extension"]:
             if (
                 extension.endswith("rv_zicsr")
                 or extension.endswith("rv_zifencei")
                 or (extension.endswith("rv_a") and inst.endswith("_w"))
+                or Path(extension.replace("\\", "/")).name in {
+                    "rv_zba", "rv_zbb", "rv32_zbb", "rv_zbs", "rv32_zbs",
+                    "rv_zcb", "rv_zicond", "rv_zicbo",
+                }
             ):
                 extension_matched = True
             if (

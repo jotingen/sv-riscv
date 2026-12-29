@@ -12,6 +12,7 @@ module riscv_exu_execute #(
    parameter logic [31:0] STORE_BUFFER_BASE = 0, STORE_BUFFER_BYTES = 0,
    parameter int STORE_BUFFER_DEPTH = 4,
    parameter bit PIPELINED_STORES = 0,
+   parameter bit ZICBOZ = 0, ZICBOM = 0,
    parameter int TAG_BITS = 4,
    parameter int PD_BITS = 6,
    parameter int ALU_UNITS = 1,
@@ -712,10 +713,36 @@ module riscv_exu_execute #(
          riscv_pkg::ras_merge(lsu_serial_bus_ras, ram_bus_ras),
          riscv_pkg::ras_merge(drain_ras, drain_driver_ras)
       );
+   riscv_pkg::cbo_cmd_t serial_cbo;
+   always_comb begin
+      serial_cbo = riscv_pkg::CBO_NONE;
+      if (mem_queue[0].idu.op.CBO) begin
+         case (mem_queue[0].idu.data[22:20])
+            3'd0:
+               if (ZICBOM) begin
+                  if (priv == riscv_pkg::PRIV_M) serial_cbo = riscv_pkg::CBO_INVAL;
+                  else if (csr.menvcfg.CBIE != 0 && (priv != riscv_pkg::PRIV_U || csr.senvcfg.CBIE != 0))
+                     serial_cbo =
+                          csr.menvcfg.CBIE == 1 || (priv == riscv_pkg::PRIV_U && csr.senvcfg.CBIE == 1)
+                        ? riscv_pkg::CBO_FLUSH : riscv_pkg::CBO_INVAL;
+               end
+            3'd1, 3'd2:
+               if (ZICBOM && (priv == riscv_pkg::PRIV_M
+                  || (csr.menvcfg.CBCFE && (priv != riscv_pkg::PRIV_U || csr.senvcfg.CBCFE))))
+                  serial_cbo = mem_queue[0].idu.data[20] ? riscv_pkg::CBO_CLEAN : riscv_pkg::CBO_FLUSH;
+            3'd4:
+               if (ZICBOZ && (priv == riscv_pkg::PRIV_M
+                  || (csr.menvcfg.CBZE && (priv != riscv_pkg::PRIV_U || csr.senvcfg.CBZE))))
+                  serial_cbo = riscv_pkg::CBO_ZERO;
+            default: ;
+         endcase
+      end
+   end
    riscv_exu_lsu #(.BUS_TIMEOUT(BUS_TIMEOUT), .DTLB_ENTRIES(DTLB_ENTRIES)) serial_lsu (
       .clock(clock), .reset(reset), .bus_pause(bus_pause), .idu_vld(serial_start),
       .idu(mem_queue[0].idu), .idu_addr(mem_queue[0].addr), .rs1_data(mem_queue[0].rs1),
       .rs2_data(mem_queue[0].rs2),
+      .idu_cbo(serial_cbo),
       .mmu(lsu_mmu), .tlb_flush(tlb_flush), .reservation_clear(reservation_clear),
       .walk_req(lsu_walk_req), .walk_ready(lsu_walk_ready), .walk_rsp(lsu_walk_rsp),
       .bus_rsp(lsu_bus_rsp), .bus_req(lsu_bus_req), .bus_fault(lsu_bus_fault),

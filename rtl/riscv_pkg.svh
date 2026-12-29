@@ -258,6 +258,8 @@ package riscv_pkg;
       logic BLT;
       logic BLTU;
       logic BNE;
+      logic BIT_ALU;
+      logic CBO;
       logic CSRRC;
       logic CSRRCI;
       logic CSRRS;
@@ -311,6 +313,18 @@ package riscv_pkg;
       logic ILLEGAL;
    } op;
 
+   typedef enum logic [4:0] {
+      BIT_NONE, BIT_SH1ADD, BIT_SH2ADD, BIT_SH3ADD, BIT_ANDN, BIT_ORN, BIT_XNOR,
+      BIT_CLZ, BIT_CTZ, BIT_CPOP, BIT_MIN, BIT_MINU, BIT_MAX, BIT_MAXU,
+      BIT_SEXT_B, BIT_SEXT_H, BIT_ZEXT_H, BIT_ROL, BIT_ROR, BIT_ORC_B, BIT_REV8,
+      BIT_BCLR, BIT_BEXT, BIT_BINV, BIT_BSET, BIT_CZERO_EQZ, BIT_CZERO_NEZ
+   } bit_op_t;
+
+   // Internal core-to-L1D Wishbone Tgc values, never sent to the uncached bus.
+   typedef enum logic [3:0] {
+      CBO_NONE, CBO_ZERO, CBO_CLEAN, CBO_FLUSH, CBO_INVAL
+   } cbo_cmd_t;
+
    // Memory operand helpers
    function automatic logic [3:0] mem_byte_select(input logic [1:0] offset, input op ops);
       if (ops.LB || ops.LBU || ops.SB) return 4'b0001 << offset;
@@ -363,7 +377,7 @@ package riscv_pkg;
    } ifu_t;
 
    // Decoded instruction: seq is the retirement order, addr_next the fall-through
-   // PC (+2 or +4), and compressed forms are already expanded to RV32I operands.
+   // PC (+2 or +4), and compressed forms are already expanded to base operands.
    typedef struct packed {
       logic [63:0]  seq;
       logic [31:0]  addr;
@@ -371,6 +385,7 @@ package riscv_pkg;
       logic [31:0]  data;
       br_prediction_t br;
       riscv_pkg::op op;
+      bit_op_t bit_op;
       logic         rd_used;
       logic [4:0]   rd;
       logic         rs1_used;

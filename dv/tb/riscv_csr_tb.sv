@@ -30,10 +30,18 @@ module riscv_csr_tb;
       if (!condition) $fatal(1, "%s", message);
    endtask
 
+   task automatic write_csr(input logic [11:0] addr, input logic [31:0] data);
+      csr_write_en = 1;
+      csr_write_addr = addr;
+      csr_write_data = data;
+      @(negedge clock);
+      csr_write_en = 0;
+   endtask
+
    // CSR, trap, and counter stimulus
    initial begin
       regs = CSR_RESET;
-      check(csr_read(regs, CSR_ADDR_MISA) == 32'h4014_1105, "misa reset is not RV32IMAC with S/U");
+      check(csr_read(regs, CSR_ADDR_MISA) == 32'h4014_1107, "misa reset is not RV32IMACB with S/U");
       check(regs.mstatus.MPP == 2'b11, "mstatus.MPP is not machine mode");
       check(csr_read(regs, CSR_ADDR_MSTATUS) == 32'h0000_1800, "mstatus reset value");
       check(csr_read(regs, CSR_ADDR_SATP) == '0, "satp did not reset to Bare");
@@ -147,6 +155,28 @@ module riscv_csr_tb;
       irq_timer = 1;
       @(negedge clock);
       check(!csr.mip.MSIP && csr.mip.MTIP && !csr.mip.MEIP, "mip timer input");
+
+      // RV32 Sstc compares both halves; STCE also gives hardware ownership of STIP.
+      write_csr(CSR_ADDR_MIP, 32'h20);
+      check(csr.mip.STIP, "software STIP with STCE clear");
+      write_csr(CSR_ADDR_STIMECMPH, 32'h13);
+      write_csr(CSR_ADDR_STIMECMP, 32'h0);
+      write_csr(CSR_ADDR_MENVCFGH, 32'h8000_0000);
+      check(!csr.mip.STIP, "stimecmp ignored high half");
+      write_csr(CSR_ADDR_MIP, 32'h20);
+      check(!csr.mip.STIP, "software write set hardware STIP");
+      mtime = 64'h0000_0013_0000_0000;
+      repeat (2) @(negedge clock);
+      check(csr.mip.STIP, "supervisor timer did not pend at equality");
+      write_csr(CSR_ADDR_MIP, '0);
+      check(csr.mip.STIP, "software write cleared hardware STIP");
+      write_csr(CSR_ADDR_STIMECMP, 32'd1);
+      @(negedge clock);
+      check(!csr.mip.STIP, "supervisor timer did not clear on rearm");
+      write_csr(CSR_ADDR_MENVCFGH, '0);
+      check(csr.mip.STIP, "clearing STCE did not restore software STIP");
+      write_csr(CSR_ADDR_MIP, '0);
+      check(!csr.mip.STIP, "software STIP did not clear");
 
       // Trap entry wins over a same-cycle software write.
       csr_write_en = 1;

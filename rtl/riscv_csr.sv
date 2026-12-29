@@ -3,7 +3,9 @@
 // MRET/SRET, counters, and interrupt-pending inputs.
 import riscv_pkg::*;
 
-module riscv_csr (
+module riscv_csr #(
+   parameter bit ZICBOZ = 0, ZICBOM = 0
+) (
    input logic clock,
    input logic reset,
    input riscv_pkg::trap_t trap,
@@ -23,11 +25,13 @@ module riscv_csr (
 );
    riscv_pkg::csr_t next;
    logic [1:0] priv_next;
+   logic stip_sw, stip_sw_next;
 
    // Counter, interrupt, and privilege next state
    always_comb begin
       next = csr;
       priv_next = priv;
+      stip_sw_next = stip_sw;
       if (!csr.mcountinhibit.CY)
          {next.mcycleh.COUNT, next.mcycle.COUNT} = {csr.mcycleh.COUNT, csr.mcycle.COUNT} + 1'b1;
       if (retire && !csr.mcountinhibit.IR)
@@ -70,6 +74,22 @@ module riscv_csr (
       end else if (csr_write_en) begin
          // Software writes override the same-cycle counter increment.
          next = riscv_csr_pkg::csr_write(next, csr_write_addr, csr_write_data);
+         if (csr_write_addr == riscv_csr_pkg::CSR_ADDR_MIP && !csr.menvcfgh.STCE)
+            stip_sw_next = next.mip.STIP;
+      end
+      // Use the sampled time CSR so the platform mtime input is not on the
+      // comparator path. With STCE off, keep the SBI software interrupt path.
+      next.mip.STIP =
+           next.menvcfgh.STCE
+         ? {csr.timeh.COUNT, csr.time_csr.COUNT} >= {csr.stimecmph.TIME, csr.stimecmp.TIME}
+         : stip_sw_next;
+      if (!ZICBOZ) begin
+         next.menvcfg.CBZE = 1'b0;
+         next.senvcfg.CBZE = 1'b0;
+      end
+      if (!ZICBOM) begin
+         {next.menvcfg.CBIE, next.menvcfg.CBCFE} = '0;
+         {next.senvcfg.CBIE, next.senvcfg.CBCFE} = '0;
       end
    end
 
@@ -78,9 +98,11 @@ module riscv_csr (
       if (reset) begin
          csr <= riscv_csr_pkg::CSR_RESET;
          priv <= riscv_pkg::PRIV_M;
+         stip_sw <= 1'b0;
       end else begin
          csr <= next;
          priv <= priv_next;
+         stip_sw <= stip_sw_next;
       end
    end
 endmodule : riscv_csr

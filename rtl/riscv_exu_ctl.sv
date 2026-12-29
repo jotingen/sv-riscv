@@ -32,7 +32,7 @@ module riscv_exu_ctl (
 
    logic branch_taken;
    logic [31:0] target;
-   logic csr_op, csr_imm, csr_writes, csr_legal, counter_enabled, privileged_illegal;
+   logic csr_op, csr_imm, csr_writes, csr_legal, counter_enabled, stimecmp_enabled, privileged_illegal;
    logic [11:0] csr_addr;
    logic [31:0] csr_source, csr_old, csr_value, mcounteren, scounteren;
 
@@ -63,9 +63,14 @@ module riscv_exu_ctl (
    assign counter_enabled =
         csr_addr[11:8] != 4'hC || csr_addr[6:2] != 0 || priv == PRIV_M
       || (mcounteren[csr_addr[4:0]] && (priv == PRIV_S || scounteren[csr_addr[4:0]]));
+   assign stimecmp_enabled =
+        priv == PRIV_M
+      || (csr_addr != riscv_csr_pkg::CSR_ADDR_STIMECMP && csr_addr != riscv_csr_pkg::CSR_ADDR_STIMECMPH)
+      || (csr.menvcfgh.STCE && csr.mcounteren.TM);
    assign csr_legal =
         riscv_csr_pkg::csr_access_legal(csr_addr, priv, csr_writes)
       && counter_enabled
+      && stimecmp_enabled
       &&!(csr_addr == riscv_csr_pkg::CSR_ADDR_SATP && priv == PRIV_S && csr.mstatus.TVM);
    assign csr_old = riscv_csr_pkg::csr_read(csr, csr_addr);
    always_comb begin

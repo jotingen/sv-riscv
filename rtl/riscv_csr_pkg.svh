@@ -525,7 +525,7 @@ package riscv_csr_pkg;
       logic B; // ro
       logic A; // ro
    } csr_misa_t;
-   localparam logic [31:0] CSR_MISA_RESET = 32'h4014_1105;
+   localparam logic [31:0] CSR_MISA_RESET = 32'h4014_1107;
    localparam logic [31:0] CSR_MISA_WMASK = 32'h0000_0000;
 
    // mstatus (Machine Status), layout from vendor/riscv-unified-db/spec/std/isa/csr/mstatus.yaml.
@@ -708,6 +708,31 @@ package riscv_csr_pkg;
    localparam logic [31:0] CSR_MCOUNTEREN_RESET = 32'h0000_0000;
    localparam logic [31:0] CSR_MCOUNTEREN_WMASK = 32'h0000_0007;
 
+   // menvcfg (Machine Environment Configuration), layout from vendor/riscv-unified-db/spec/std/isa/csr/menvcfg.yaml.
+   typedef struct packed {
+      logic [23:0] RSVD_31_8;
+      logic CBZE; // rw
+      logic CBCFE; // rw
+      logic [1:0] CBIE; // rw, legal 0, 1, 3
+      logic SSE; // ro
+      logic LPE; // ro
+      logic RSVD_1_1;
+      logic FIOM; // ro
+   } csr_menvcfg_t;
+   localparam logic [31:0] CSR_MENVCFG_RESET = 32'h0000_0000;
+   localparam logic [31:0] CSR_MENVCFG_WMASK = 32'h0000_00F0;
+
+   // menvcfgh (Machine Environment Configuration), layout from vendor/riscv-unified-db/spec/std/isa/csr/menvcfgh.yaml.
+   typedef struct packed {
+      logic STCE; // rw
+      logic PBMTE; // ro
+      logic ADUE; // ro
+      logic CDE; // ro
+      logic [27:0] RSVD_27_0;
+   } csr_menvcfgh_t;
+   localparam logic [31:0] CSR_MENVCFGH_RESET = 32'h0000_0000;
+   localparam logic [31:0] CSR_MENVCFGH_WMASK = 32'h8000_0000;
+
    // mscratch (Machine Scratch Register), layout from vendor/riscv-unified-db/spec/std/isa/csr/mscratch.yaml.
    typedef struct packed {
       logic [31:0] SCRATCH; // rw
@@ -863,6 +888,35 @@ package riscv_csr_pkg;
    localparam logic [31:0] CSR_SCOUNTEREN_RESET = 32'h0000_0000;
    localparam logic [31:0] CSR_SCOUNTEREN_WMASK = 32'h0000_0007;
 
+   // senvcfg (Supervisor Environment Configuration), layout from vendor/riscv-unified-db/spec/std/isa/csr/senvcfg.yaml.
+   typedef struct packed {
+      logic [22:0] RSVD_31_9;
+      logic UKTE; // ro
+      logic CBZE; // rw
+      logic CBCFE; // rw
+      logic [1:0] CBIE; // rw, legal 0, 1, 3
+      logic SSE; // ro
+      logic LPE; // ro
+      logic RSVD_1_1;
+      logic FIOM; // ro
+   } csr_senvcfg_t;
+   localparam logic [31:0] CSR_SENVCFG_RESET = 32'h0000_0000;
+   localparam logic [31:0] CSR_SENVCFG_WMASK = 32'h0000_00F0;
+
+   // stimecmp (Supervisor timer compare), layout from vendor/riscv-unified-db/spec/std/isa/csr/Sstc/stimecmp.yaml.
+   typedef struct packed {
+      logic [31:0] TIME; // rw
+   } csr_stimecmp_t;
+   localparam logic [31:0] CSR_STIMECMP_RESET = 32'hFFFF_FFFF;
+   localparam logic [31:0] CSR_STIMECMP_WMASK = 32'hFFFF_FFFF;
+
+   // stimecmph (Supervisor timer compare high), layout from vendor/riscv-unified-db/spec/std/isa/csr/Sstc/stimecmph.yaml.
+   typedef struct packed {
+      logic [31:0] TIME; // rw
+   } csr_stimecmph_t;
+   localparam logic [31:0] CSR_STIMECMPH_RESET = 32'hFFFF_FFFF;
+   localparam logic [31:0] CSR_STIMECMPH_WMASK = 32'hFFFF_FFFF;
+
    // sscratch (Supervisor Scratch Register), layout from vendor/riscv-unified-db/spec/std/isa/csr/sscratch.yaml.
    typedef struct packed {
       logic [31:0] SCRATCH; // rw
@@ -928,6 +982,8 @@ package riscv_csr_pkg;
       csr_mie_t mie;
       csr_mip_t mip;
       csr_mcounteren_t mcounteren;
+      csr_menvcfg_t menvcfg;
+      csr_menvcfgh_t menvcfgh;
       csr_mscratch_t mscratch;
       csr_mepc_t mepc;
       csr_mcause_t mcause;
@@ -941,6 +997,9 @@ package riscv_csr_pkg;
       csr_timeh_t timeh;
       csr_stvec_t stvec;
       csr_scounteren_t scounteren;
+      csr_senvcfg_t senvcfg;
+      csr_stimecmp_t stimecmp;
+      csr_stimecmph_t stimecmph;
       csr_sscratch_t sscratch;
       csr_sepc_t sepc;
       csr_scause_t scause;
@@ -963,6 +1022,8 @@ package riscv_csr_pkg;
       CSR_MIE_RESET,
       CSR_MIP_RESET,
       CSR_MCOUNTEREN_RESET,
+      CSR_MENVCFG_RESET,
+      CSR_MENVCFGH_RESET,
       CSR_MSCRATCH_RESET,
       CSR_MEPC_RESET,
       CSR_MCAUSE_RESET,
@@ -976,6 +1037,9 @@ package riscv_csr_pkg;
       CSR_TIMEH_RESET,
       CSR_STVEC_RESET,
       CSR_SCOUNTEREN_RESET,
+      CSR_SENVCFG_RESET,
+      CSR_STIMECMP_RESET,
+      CSR_STIMECMPH_RESET,
       CSR_SSCRATCH_RESET,
       CSR_SEPC_RESET,
       CSR_SCAUSE_RESET,
@@ -1006,6 +1070,8 @@ package riscv_csr_pkg;
          CSR_ADDR_MIE: implemented = 1'b1;
          CSR_ADDR_MIP: implemented = 1'b1;
          CSR_ADDR_MCOUNTEREN: implemented = 1'b1;
+         CSR_ADDR_MENVCFG: implemented = 1'b1;
+         CSR_ADDR_MENVCFGH: implemented = 1'b1;
          CSR_ADDR_MSCRATCH: implemented = 1'b1;
          CSR_ADDR_MEPC: implemented = 1'b1;
          CSR_ADDR_MCAUSE: implemented = 1'b1;
@@ -1019,6 +1085,9 @@ package riscv_csr_pkg;
          CSR_ADDR_TIMEH: implemented = 1'b1;
          CSR_ADDR_STVEC: implemented = 1'b1;
          CSR_ADDR_SCOUNTEREN: implemented = 1'b1;
+         CSR_ADDR_SENVCFG: implemented = 1'b1;
+         CSR_ADDR_STIMECMP: implemented = 1'b1;
+         CSR_ADDR_STIMECMPH: implemented = 1'b1;
          CSR_ADDR_SSCRATCH: implemented = 1'b1;
          CSR_ADDR_SEPC: implemented = 1'b1;
          CSR_ADDR_SCAUSE: implemented = 1'b1;
@@ -1057,6 +1126,8 @@ package riscv_csr_pkg;
          CSR_ADDR_MIE: return regs.mie;
          CSR_ADDR_MIP: return regs.mip;
          CSR_ADDR_MCOUNTEREN: return regs.mcounteren;
+         CSR_ADDR_MENVCFG: return regs.menvcfg;
+         CSR_ADDR_MENVCFGH: return regs.menvcfgh;
          CSR_ADDR_MSCRATCH: return regs.mscratch;
          CSR_ADDR_MEPC: return regs.mepc;
          CSR_ADDR_MCAUSE: return regs.mcause;
@@ -1070,6 +1141,9 @@ package riscv_csr_pkg;
          CSR_ADDR_TIMEH: return regs.timeh;
          CSR_ADDR_STVEC: return regs.stvec;
          CSR_ADDR_SCOUNTEREN: return regs.scounteren;
+         CSR_ADDR_SENVCFG: return regs.senvcfg;
+         CSR_ADDR_STIMECMP: return regs.stimecmp;
+         CSR_ADDR_STIMECMPH: return regs.stimecmph;
          CSR_ADDR_SSCRATCH: return regs.sscratch;
          CSR_ADDR_SEPC: return regs.sepc;
          CSR_ADDR_SCAUSE: return regs.scause;
@@ -1127,6 +1201,16 @@ package riscv_csr_pkg;
             next.mcounteren = (regs.mcounteren & ~CSR_MCOUNTEREN_WMASK)
                | (value & CSR_MCOUNTEREN_WMASK);
          end
+         CSR_ADDR_MENVCFG: begin
+            next.menvcfg = (regs.menvcfg & ~CSR_MENVCFG_WMASK)
+               | (value & CSR_MENVCFG_WMASK);
+            if (!(next.menvcfg.CBIE == 0 || next.menvcfg.CBIE == 1 || next.menvcfg.CBIE == 3))
+               next.menvcfg.CBIE = regs.menvcfg.CBIE;
+         end
+         CSR_ADDR_MENVCFGH: begin
+            next.menvcfgh = (regs.menvcfgh & ~CSR_MENVCFGH_WMASK)
+               | (value & CSR_MENVCFGH_WMASK);
+         end
          CSR_ADDR_MSCRATCH: begin
             next.mscratch = (regs.mscratch & ~CSR_MSCRATCH_WMASK)
                | (value & CSR_MSCRATCH_WMASK);
@@ -1172,6 +1256,20 @@ package riscv_csr_pkg;
          CSR_ADDR_SCOUNTEREN: begin
             next.scounteren = (regs.scounteren & ~CSR_SCOUNTEREN_WMASK)
                | (value & CSR_SCOUNTEREN_WMASK);
+         end
+         CSR_ADDR_SENVCFG: begin
+            next.senvcfg = (regs.senvcfg & ~CSR_SENVCFG_WMASK)
+               | (value & CSR_SENVCFG_WMASK);
+            if (!(next.senvcfg.CBIE == 0 || next.senvcfg.CBIE == 1 || next.senvcfg.CBIE == 3))
+               next.senvcfg.CBIE = regs.senvcfg.CBIE;
+         end
+         CSR_ADDR_STIMECMP: begin
+            next.stimecmp = (regs.stimecmp & ~CSR_STIMECMP_WMASK)
+               | (value & CSR_STIMECMP_WMASK);
+         end
+         CSR_ADDR_STIMECMPH: begin
+            next.stimecmph = (regs.stimecmph & ~CSR_STIMECMPH_WMASK)
+               | (value & CSR_STIMECMPH_WMASK);
          end
          CSR_ADDR_SSCRATCH: begin
             next.sscratch = (regs.sscratch & ~CSR_SSCRATCH_WMASK)

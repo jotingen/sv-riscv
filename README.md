@@ -1,8 +1,9 @@
 <!-- Project overview, verification guidance, and known implementation gaps. -->
 # RISC-V core
 
-This is a 32-bit RV32IMAC core with Zicsr, Zifencei, machine, supervisor and user
-privilege modes, Sv32 translation, and a CLINT.
+This is a 32-bit RV32IMAC core with Zicsr, Zifencei, Zba, Zbb, Zbs, Zcb, Zicond,
+and Zihintpause. It supports machine, supervisor and user privilege modes,
+Sv32 translation, Sstc, a CLINT, and optional cache-block operations.
 The active design has separate
 instruction and data Wishbone ports in `riscv_top`, using `bus_req_t` and
 `bus_rsp_t` from `rtl\wishbone_pkg.svh`. Their field widths and ordering
@@ -25,6 +26,8 @@ match the DE10-Nano project's 32-bit Wishbone package.
 | Line-fetch speculation, branch ALU execution, byte forwarding, and parallel free-list allocation | Performance: 159.868 (3 iterations). Validation: 159.298 (1 iteration). Both matched reference CRCs; preliminary (<10 guest seconds). | 1.599 (preliminary) | 76.42 MHz | 122.17 |
 | L1 Imported, no more direct memory connection |
 | Pipelined 8 KiB L1I/L1D, early cacheable loads, and four-entry store buffer (changed cached-memory interface) | Performance: 145.297 (3 iterations). Validation: 144.606 (1 iteration). Both matched reference CRCs; preliminary (<10 guest seconds). | 1.453 (preliminary) | 66.58 MHz | 96.74 |
+| Cached core with frontend, timing, and serial LSU improvements (`0d75caf`) | Performance: 151.575 (3 iterations). Validation: 150.644 (1 iteration). Both matched reference CRCs; preliminary (<10 guest seconds). | 1.516 (preliminary) | 69.35 MHz (68 MHz fit goal) | 105.12 |
+| Cached core with Zba/Zbb/Zbs, Zicond, Zcb, Zihintpause, Sstc, and optional cache-block operations | Performance: 151.575 (3 iterations). Validation: 150.644 (1 iteration). Both matched reference CRCs; preliminary (<10 guest seconds). | 1.516 (preliminary) | Not measured (synthesis only) | N/A |
 
 The baseline used Verilator 5.054 and xPack GCC 15.2.0 with
 `-O2 -march=rv32imc_zicsr -mabi=ilp32`. CoreMark/MHz is performance
@@ -33,9 +36,12 @@ CoreMark at Fmax is the estimated real-time score, CoreMark/MHz multiplied by
 Fmax, so it reflects both per-cycle gains and clock-rate losses.
 CoreMark was simulated at 100 MHz with the RV32IMAC core and zero-wait-state
 backing memory, behind the L1 caches when enabled. Fmax is the worst-corner
-TimeQuest result from a fit with a 150 MHz goal, deliberately above what the
-design achieves so the fitter optimizes as far as it can. It is not a
+TimeQuest result, normally from a fit with a 150 MHz goal so the fitter
+optimizes beyond the board's target frequency. It is not a
 measurement from a DE10-Nano board.
+The ISA-extension row uses the same CoreMark binary for comparison. Quartus
+25.1std synthesis at the 68 MHz goal reported 26,926 registers, 152,768 RAM
+bits, and 3 DSP blocks; ALM usage and Fmax require a fit.
 
 Branches now resolve on ALU lanes, so the former control-pending dispatch stall
 is nearly eliminated; a resolved misprediction blocks dispatch until its ROB
@@ -191,6 +197,11 @@ forms, the six Zicsr instructions, `FENCE.I`, `MRET`, and `WFI` have
 execution paths. `FENCE` completes without an additional bus operation because
 older memory transactions have already completed before the fence issues.
 `FENCE.I` flushes the fetch buffer and refetches the next instruction.
+Zba, Zbb, Zbs and Zicond execute on the integer ALU; `misa.B` advertises
+Zba/Zbb/Zbs. Zcb expands to the same integer, multiply and load/store paths
+as its uncompressed equivalents.
+`PAUSE` is a no-op hint. To use these instructions in compiled bare-metal code,
+build with `-march=rv32imac_zba_zbb_zbs_zcb_zicond_zicsr_zifencei_zihintpause -mabi=ilp32`.
 `LR.W`/`SC.W` use a single-word reservation, cleared by `SC`, traps, and
 `MRET`. AMOs are a read then a write on the data port without bus locking,
 which is sufficient for a single hart with no other bus masters; `aq`/`rl` are
@@ -214,6 +225,10 @@ counters, and the read-only `cycle`, `instret`, and `time` views. `time`
 mirrors the `mtime` input. Supervisor CSRs include the trap registers,
 `sstatus`, `sie`, `sip`, and `satp`; delegation and counter enables are
 controlled through `medeleg`, `mideleg`, `mcounteren` and `scounteren`.
+Sstc adds `stimecmp`/`stimecmph`. When firmware sets `menvcfgh.STCE`,
+`mip.STIP` is driven by `time >= stimecmp`; supervisor access to the compare
+also requires `mcounteren.TM`. With STCE clear, firmware can still set or clear
+`mip.STIP` for the SBI timer path.
 
 Machine software, timer, and external interrupts come from the `irq_software`,
 `irq_timer`, and `irq_external` inputs of `riscv_top` and appear in `mip`.
@@ -250,6 +265,17 @@ its merged line to the next lookup, so a load right behind a store to the same
 line returns the stored data. With `L1D_LINES` nonzero and `RAM_BYTES=0`, the
 EXU's pipelined read window defaults to the cache window, so plain cacheable
 loads issue before they reach the ROB head.
+
+`ZICBOZ` is on by default when L1D has a 16-byte-aligned cache window.
+`cbo.zero` waits for older buffered stores, zeros an entire 16-byte block, and
+allocates it without a fill on a miss. Dirty victims still write back.
+Zeroing outside the cache window raises a store access fault without touching
+the uncached bus. Only advertise Zicboz if all platform main memory is in that
+window. `ZICBOM` is opt-in: L1D writebacks must reach the point shared with
+noncoherent devices, and invalidating L1D must not leave a stale copy in an
+outer cache. The core does not forward management commands to outer caches,
+even on an L1D miss. `menvcfg` and `senvcfg` control lower-privilege access to
+these operations.
 
 `cache_flush_start` writes back and invalidates both L1s and pulses
 `cache_flush_done`; `cache_clean_start` writes back dirty lines in the
@@ -417,10 +443,11 @@ The instruction coverage is split across these suites:
 | Testbench | What it checks |
 | --- | --- |
 | `riscv_imc_tb` | Every RV32IMAC, Zicsr, and Zifencei operation, `MRET`, and `WFI` through decode, execution, and retirement, including divide-by-zero, signed division overflow, illegal CSR accesses, counters, LR/SC and AMOs, fetch faults, data bus errors and timeouts, `WFI` stalls, direct/vectored interrupt priority and masking, and dependent back-to-back multiply/divide chains, an interrupt raised during a divide, and hardware error traps (wrong PC, corrupted decode, lost LSU response, lost multiply/divide result) with their RERI events. Uses the RVFI ISA monitor where supported, with explicit checks elsewhere. |
-| `riscv_idu_tb` | All 49,152 encodings with a compressed instruction prefix, compared against an independent RV32I expansion for legality, register operands, and immediates. |
+| `riscv_idu_tb` | All 49,152 encodings with a compressed instruction prefix, compared against an independent RV32C/Zcb expansion for legality, register operands, and immediates. |
 | `riscv_pipeline_tb` | Actual Wishbone fetch, mixed-width calls/returns, in-order retirement, `FENCE` after a delayed store, and fetch from the trap vector. |
 | `riscv_rob_tb` | Reorder buffer, renaming, and the issue pipeline: an ALU op dependent on a divide waiting in the issue queue while a younger independent ALU op executes first, a slow load filling all 16 entries (backpressure, wraparound, and 16 in-flight renamings of one register), in-order retirement, a faulting load squashing a younger divide and its queued dependent ALU op with every issue, read, and execute stage empty after the flush, the late divide result being dropped, x0 writes, and free-list accounting every cycle. |
 | `riscv_l1_cache_tb` | Back-to-back L1D hits sustain one `Ack` per cycle at two-cycle latency, a miss stalls only later requests, store-then-load to one line returns the store data, dirty victims write back, and 20,000 random requests match a reference model under random line-side stalls with concurrent flushes and selective cleans. |
+| `riscv_cbo_tb` | Addresses within a block, store-buffer ordering, zero allocation without a fill, clean/flush/invalidate behavior, uncached isolation, and Sv32 permissions. |
 | `riscv_store_buffer_tb` | With every load on the serial path and the store buffer enabled, a load takes a buffered word, a load bypasses buffered stores, a partial overlap waits, an MMIO store waits for the buffer to drain, wrong-path stores are dropped on a mispredict, and a drain error raises an imprecise RERI event without a trap. Checks write order and byte selects. |
 | `riscv_memory_queue_tb` | Non-overlapping byte lanes bypass a buffered store, overlapping loads wait, two RAM requests are outstanding, and the oldest fault wins. Checks timeout cancellation and handler recovery. |
 | `riscv_br_tage_tb` | Standalone TAGE checks same-edge training visibility, long/short table selection, indirect target tags and invalidation, and direct target line replay. |
@@ -776,6 +803,10 @@ The upstream kernel build baseline is **RV32IMA_Zicsr_Zifencei** (or the RV64
 equivalent). C is optional; floating point and vector support can be disabled.
 This core now meets that instruction baseline.
 See the upstream [RISC-V Makefile](https://github.com/torvalds/linux/blob/master/arch/riscv/Makefile).
+Firmware must advertise the extensions present in the platform's devicetree.
+For Sstc, it must also delegate the supervisor timer interrupt and enable STCE
+and TM; for cache-block operations, advertise the 16-byte block size and
+enable the appropriate environment CSR bits.
 
 A conventional RV32 Linux system also needs supervisor/user privilege support,
 the required privileged CSRs and instructions (including trap return and

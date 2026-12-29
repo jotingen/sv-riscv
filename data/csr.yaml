@@ -39,6 +39,7 @@ csrs:
       fields:
          MXL: {reset: 1}
          A: {reset: 1}
+         B: {reset: 1}
          C: {reset: 1}
          I: {reset: 1}
          M: {reset: 1}
@@ -95,8 +96,8 @@ csrs:
          STIE: {access: rw}
          MSIE: {access: rw}
          SSIE: {access: rw}
-   # M pending bits are driven by the interrupt inputs in riscv_csr. The S bits
-   # are written by M-mode software (SEIP is also ORed with an external input).
+   # M pending bits are driven by inputs. S pending bits are software-writable
+   # except hardware STIP while STCE is set. SEIP also has an external input.
    mip:
       fields:
          MEIP: {}
@@ -110,6 +111,14 @@ csrs:
          CY: {access: rw}
          TM: {access: rw}
          IR: {access: rw}
+   menvcfg:
+      fields:
+         CBIE: {access: rw, legal: [0, 1, 3]}
+         CBCFE: {access: rw}
+         CBZE: {access: rw}
+   menvcfgh:
+      fields:
+         STCE: {access: rw}
 
    mscratch:
       fields:
@@ -185,6 +194,17 @@ csrs:
          CY: {access: rw}
          TM: {access: rw}
          IR: {access: rw}
+   senvcfg:
+      fields:
+         CBIE: {access: rw, legal: [0, 1, 3]}
+         CBCFE: {access: rw}
+         CBZE: {access: rw}
+   stimecmp:
+      fields:
+         TIME: {access: rw, reset: 0xFFFFFFFF}
+   stimecmph:
+      fields:
+         TIME: {access: rw, reset: 0xFFFFFFFF}
    sscratch:
       fields:
          SCRATCH: {access: rw}

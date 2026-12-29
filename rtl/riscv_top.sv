@@ -25,7 +25,11 @@ module riscv_top #(
    parameter bit PREDICT_BRANCHES = 1,
    parameter bit FETCH_LINES = 0,
    parameter int ALU_UNITS = 1,
-   parameter int DTLB_ENTRIES = 32
+   parameter int DTLB_ENTRIES = 32,
+   parameter bit ZICBOZ = 1,
+   // Enable only when the L1D line port reaches the platform's point of
+   // coherence for noncoherent agents.
+   parameter bit ZICBOM = 0
 ) (
    input logic clock,
    input logic reset,
@@ -91,6 +95,9 @@ module riscv_top #(
    logic core_inst_line_valid, fence_i_retire, cache_busy;
    logic [127:0] core_inst_line_data;
    localparam bit EARLY_CACHE_READS = L1D_LINES != 0 && RAM_BYTES == 0;
+   localparam bit CBO_WINDOW =
+        L1D_LINES != 0 && CACHE_BYTES >= 16
+      && CACHE_BASE[3:0] == 0 && CACHE_BYTES[3:0] == 0;
    localparam bit CACHE_STORE_PIPELINE =
         PIPELINED_STORES && BUS_TIMEOUT == 0 && L1D_LINES != 0
       && STORE_BUFFER_BASE >= CACHE_BASE
@@ -138,7 +145,7 @@ module riscv_top #(
    // ---------------------------
    // Privilege and pipeline units
    // ---------------------------
-   riscv_csr riscv_csr (
+   riscv_csr #(.ZICBOZ(ZICBOZ && CBO_WINDOW), .ZICBOM(ZICBOM && CBO_WINDOW)) riscv_csr (
       .clock(clock),
       .reset(core_reset),
       .trap(trap),
@@ -192,6 +199,7 @@ module riscv_top #(
       .idu(idu)
    );
    riscv_exu #(
+      .ZICBOZ(ZICBOZ && CBO_WINDOW), .ZICBOM(ZICBOM && CBO_WINDOW),
       .BUS_TIMEOUT(BUS_TIMEOUT), .DTLB_ENTRIES(DTLB_ENTRIES),
       .RAM_BASE(EXU_RAM_BASE), .RAM_BYTES(EXU_RAM_BYTES),
       .STORE_BUFFER_BASE(STORE_BUFFER_BASE), .STORE_BUFFER_BYTES(STORE_BUFFER_BYTES),
@@ -258,6 +266,7 @@ module riscv_top #(
 
    // Optional L1 caches
    riscv_cache #(
+      .CBO_ENABLED((ZICBOZ || ZICBOM) && CBO_WINDOW),
       .BASE(CACHE_BASE), .BYTES(CACHE_BYTES), .L1I_LINES(L1I_LINES), .L1D_LINES(L1D_LINES)
    ) riscv_cache (
       .clock(clock),

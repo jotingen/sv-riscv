@@ -14,7 +14,8 @@
 module riscv_cache #(
    parameter logic [31:0] BASE = 0, BYTES = 0,
    parameter int L1I_LINES = 0,
-   parameter int L1D_LINES = 0
+   parameter int L1D_LINES = 0,
+   parameter bit CBO_ENABLED = 0
 ) (
    input logic clock,
    input logic reset,
@@ -150,14 +151,14 @@ module riscv_cache #(
       if (L1D_LINES != 0) begin : g_l1d
          wishbone_pkg::bus_req_t cached_req;
          wishbone_pkg::bus_rsp_t cached_rsp;
-         riscv_bus_split #(.BASE(BASE), .BYTES(BYTES)) split (
+         riscv_bus_split #(.BASE(BASE), .BYTES(BYTES), .CBO_ENABLED(CBO_ENABLED)) split (
             .clock(clock), .reset(reset), .hold(1'b0),
             .bus_req(data_req), .bus_rsp(data_rsp),
             .cached_req(cached_req), .cached_rsp(cached_rsp),
             .uncached_req(bus_data_req), .uncached_rsp(bus_data_rsp),
             .rsp_cached()
          );
-         riscv_l1_cache #(.LINES(L1D_LINES), .READ_ONLY(1'b0)) l1d (
+         riscv_l1_cache #(.LINES(L1D_LINES), .READ_ONLY(1'b0), .CBO_ENABLED(CBO_ENABLED)) l1d (
             .clock(clock), .reset(reset),
             .flush_start(d_start), .flush_done(d_done), .selective(d_selective),
             .clean_first(d_first), .clean_last(d_last), .busy(d_busy),

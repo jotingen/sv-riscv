@@ -30,6 +30,8 @@ module riscv_mmu_port #(
    input logic req_rnw,
    // Check store permission (stores, SC, and both beats of an AMO).
    input logic req_store,
+   // Clean/invalidate/flush may access readable pages without a dirty PTE.
+   input logic req_cbo_mgmt,
    input logic [31:0] req_addr,
    input logic [31:0] req_data,
    input logic [3:0] req_sel,
@@ -91,7 +93,8 @@ module riscv_mmu_port #(
          end
       end
    end
-   assign permitted = riscv_pkg::sv32_permitted(hit_pte[7:0], mmu.user, mmu.sum, mmu.mxr, FETCH, req_store);
+   assign permitted =
+      riscv_pkg::sv32_permitted(hit_pte[7:0], mmu.user, mmu.sum, mmu.mxr, FETCH, req_store && !req_cbo_mgmt);
    // A leaf above 4 GiB is outside the 32-bit bus: an access fault.
    assign too_high = |hit_pte[31:30];
    assign physical_addr =

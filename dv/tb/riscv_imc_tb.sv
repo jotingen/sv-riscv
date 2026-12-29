@@ -437,7 +437,48 @@ module riscv_imc_tb;
       run_insn('h900e, 0, 0, pc+2);                  // C.ADD x0,x3
       run_insn('h0006, 0, 0, pc+2);                  // C.SLLI x0,1
       run_insn('h0005, 0, 0, pc+2);                  // C.ADDI x0,1
+      run_insn('h0100000f, 0, 0, pc+4);              // PAUSE
+      run_insn('h800000b7, 1, 'h80000000, pc+4);
+      run_insn(i(0, 1, 1, 'h81), 1, 'h80000081, pc+4);
+      run_insn(i(0, 2, 0, 3), 2, 3, pc+4);
+      run_insn(r('h10, 2), 5, 'h105, pc+4);         // SH1ADD
+      run_insn(r('h10, 4), 5, 'h207, pc+4);         // SH2ADD
+      run_insn(r('h10, 6), 5, 'h40b, pc+4);         // SH3ADD
+      run_insn(r('h20, 7), 5, 'h80000080, pc+4);    // ANDN
+      run_insn(r('h20, 6), 5, 'hfffffffd, pc+4);    // ORN
+      run_insn(r('h20, 4), 5, 'h7fffff7d, pc+4);    // XNOR
+      run_insn(i(1, 5, 0, 'h600), 5, 32, pc+4);    // CLZ of zero
+      run_insn(i(1, 5, 2, 'h600), 5, 30, pc+4);
+      run_insn(i(1, 5, 5, 'h601), 5, 1, pc+4);     // CTZ (dependent on CLZ)
+      run_insn(i(1, 5, 1, 'h602), 5, 3, pc+4);     // CPOP
+      run_insn(r(5, 4), 5, 'h80000081, pc+4);       // MIN
+      run_insn(r(5, 5), 5, 3, pc+4);               // MINU
+      run_insn(r(5, 6), 5, 3, pc+4);               // MAX
+      run_insn(r(5, 7), 5, 'h80000081, pc+4);       // MAXU
+      run_insn(i(1, 5, 1, 'h604), 5, 'hffffff81, pc+4);
+      run_insn(i(1, 5, 5, 'h605), 5, 'hffffff81, pc+4);
+      run_insn(rr(4, 4, 5, 5, 0), 5, 'hff81, pc+4); // ZEXT.H
+      run_insn(r('h30, 1), 5, 'h40c, pc+4);         // ROL
+      run_insn(r('h30, 5), 5, 'h30000010, pc+4);    // ROR
+      run_insn(i(5, 5, 1, 'h61f), 5, 'h103, pc+4); // RORI
+      run_insn(i(5, 5, 1, 'h287), 5, 'hff0000ff, pc+4);
+      run_insn(i(5, 5, 1, 'h698), 5, 'h81000080, pc+4);
+      run_insn(r('h24, 1), 5, 'h80000081, pc+4);   // BCLR
+      run_insn(i(1, 5, 1, 'h49f), 5, 'h81, pc+4);  // BCLRI
+      run_insn(r('h24, 5), 5, 0, pc+4);            // BEXT
+      run_insn(i(5, 5, 1, 'h49f), 5, 1, pc+4);     // BEXTI
+      run_insn(r('h34, 1), 5, 'h80000089, pc+4);   // BINV
+      run_insn(i(1, 5, 1, 'h680), 5, 'h80000080, pc+4);
+      run_insn(r('h14, 1), 5, 'h80000089, pc+4);   // BSET
+      run_insn(i(1, 5, 1, 'h281), 5, 'h80000083, pc+4);
+      run_insn(r(7, 5), 5, 'h80000081, pc+4);       // CZERO.EQZ
+      run_insn(rr(7, 5, 5, 1, 0), 5, 0, pc+4);
+      run_insn(r(7, 7), 5, 0, pc+4);               // CZERO.NEZ
+      run_insn(rr(7, 7, 5, 1, 0), 5, 'h80000081, pc+4);
       // Traps: mtvec is still 0, so each trapping instruction jumps to address 0.
+      run_insn('h0040a00f, 0, 0, 0, 2, 'h0040a00f); // CBO.ZERO without an L1D
+      run_insn(i(5, 5, 1, 'h620), 0, 0, 0, 2, i(5, 5, 1, 'h620)); // RV64-only RORI shamt[5]
+      run_insn(i(1, 5, 1, 'h2a0), 0, 0, 0, 2, i(1, 5, 1, 'h2a0)); // RV64-only BSETI shamt[5]
       run_insn('h00000073, 0, 0, 0, 11, 0);
       run_insn('h30200073, 0, 0, csr.mepc);          // MRET to the ECALL
       // MRET returns to MPP (M, from the ECALL trap) and sets MPP to U.
@@ -451,6 +492,17 @@ module riscv_imc_tb;
       run_insn('h10200073, 0, 0, csr.sepc);                 // SRET
       if (priv != riscv_pkg::PRIV_S || csr.mstatus.SPP || !csr.mstatus.SPIE)
          $fatal(1, "SRET privilege/sstatus update");
+      run_insn(csr_op(2, 5, 0, 'h14d), 0, 0, 0, 2, csr_op(2, 5, 0, 'h14d)); // STCE clear
+      run_insn('h80000437, 8, 'h80000000, pc+4);
+      run_insn(csr_op(1, 0, 8, 'h31a), 0, 0, pc+4);         // Set menvcfgh.STCE
+      run_insn(csr_op(7, 0, 2, 'h306), 0, 0, pc+4);         // Clear mcounteren.TM
+      run_insn('h30200073, 0, 0, csr.mepc);
+      run_insn(csr_op(2, 5, 0, 'h15d), 0, 0, 0, 2, csr_op(2, 5, 0, 'h15d)); // TM clear
+      run_insn(csr_op(6, 0, 2, 'h306), 0, 0, pc+4);
+      run_insn('h30200073, 0, 0, csr.mepc);
+      run_insn(csr_op(2, 5, 0, 'h15d), 5, '1, pc+4);        // S can read stimecmph
+      run_insn(csr_op(5, 5, 7, 'h14d), 5, '1, pc+4);
+      run_insn(csr_op(2, 5, 0, 'h14d), 5, 7, pc+4);
       run_insn('h12000073, 0, 0, pc+4);                     // SFENCE.VMA
       run_insn('h00000073, 0, 0, 0, 9, 0);                  // ECALL from S
       if (priv != riscv_pkg::PRIV_M || csr.mstatus.MPP != riscv_pkg::PRIV_S)
@@ -580,7 +632,7 @@ module riscv_imc_tb;
       run_insn(csr_op(2, 5, 0, 'h340), 5, 'h1c, pc+4);        // CSRR
       if (csr.mscratch != 'h1c) $fatal(1, "mscratch after Zicsr sequence");
       run_insn(csr_op(2, 5, 0, 'hf14), 5, 0, pc+4);           // mhartid
-      run_insn(csr_op(2, 5, 0, 'h301), 5, 'h40141105, pc+4);  // misa RV32IMAC, S, U
+      run_insn(csr_op(2, 5, 0, 'h301), 5, 'h40141107, pc+4);  // misa RV32IMACB, S, U
       run_insn(csr_op(1, 0, 6, 'hf14), 0, 0, 0, 2, csr_op(1, 0, 6, 'hf14));
       run_insn(csr_op(2, 5, 0, 'h5c0), 0, 0, 0, 2, csr_op(2, 5, 0, 'h5c0)); // unimplemented
       run_insn(csr_op(5, 0, 1, 'hc00), 0, 0, 0, 2, csr_op(5, 0, 1, 'hc00));

@@ -22,7 +22,8 @@
 module riscv_l1_cache #(
    parameter int LINES = 512,
    parameter bit READ_ONLY = 1'b0,
-   parameter int ADDR_W = 32
+   parameter int ADDR_W = 32,
+   parameter bit CBO_ENABLED = 0
 ) (
    input logic clock,
    input logic reset,
@@ -48,7 +49,9 @@ module riscv_l1_cache #(
       logic [TAG_W-1:0] tag;
    } tag_t;
 
-   typedef enum logic [2:0] {S_RUN, S_WB, S_FILL, S_WALK_RD, S_WALK_CHK} state_t;
+   import riscv_pkg::CBO_NONE, riscv_pkg::CBO_ZERO, riscv_pkg::CBO_CLEAN;
+   import riscv_pkg::CBO_FLUSH, riscv_pkg::CBO_INVAL;
+   typedef enum logic [2:0] {S_RUN, S_WB, S_FILL, S_WALK_RD, S_WALK_CHK, S_ZERO} state_t;
 
    function automatic logic [IDX_W-1:0] idx_of(input logic [31:0] adr);
       return adr[IDX_W+3:4];
@@ -81,6 +84,8 @@ module riscv_l1_cache #(
    // Request whose line is being written back and filled.
    wishbone_pkg::bus_req_t miss;
    logic accept, replay, s1_err, s1_hit, s1_miss, lookup_store;
+   logic [3:0] s1_cbo, miss_cbo;
+   logic cbo_wb, cbo_zero, cbo_inval, cbo_mgmt, cbo_wb_err;
    logic rsp_ack, rsp_err;
    logic [31:0] rsp_data;
    logic rsp_tga, rsp_tgd;
@@ -175,16 +180,30 @@ module riscv_l1_cache #(
    assign s1_hit =
         cur_tag.valid
       & (cur_tag.tag == tag_of(s1.Adr));
+   assign s1_cbo = !READ_ONLY && CBO_ENABLED ? s1.Tgc : CBO_NONE;
+   assign miss_cbo = !READ_ONLY && CBO_ENABLED && !walking ? miss.Tgc : CBO_NONE;
+   assign cbo_wb =
+        cur_tag.valid && cur_tag.dirty
+      && (  (s1_cbo == CBO_ZERO && !s1_hit)
+         || ((s1_cbo == CBO_CLEAN || s1_cbo == CBO_FLUSH) && s1_hit)
+         );
+   assign cbo_zero = state == S_RUN && s1_valid && s1_cbo == CBO_ZERO && !cbo_wb;
+   assign cbo_inval =
+        state == S_RUN && s1_valid && s1_hit
+      && (s1_cbo == CBO_INVAL || (s1_cbo == CBO_FLUSH && !cbo_wb));
+   assign cbo_mgmt = miss_cbo == CBO_CLEAN || miss_cbo == CBO_FLUSH;
+   assign cbo_wb_err = miss_cbo != CBO_NONE && (line_rsp.Err || line_rsp.Rty);
    assign s1_miss =
         (state == S_RUN)
       & s1_valid
       & ~s1_err
-      & ~s1_hit;
+      & (s1_cbo == CBO_NONE ? !s1_hit : cbo_wb);
    assign lookup_store =
         (state == S_RUN)
       & s1_valid
       & ~s1_err
       & s1_hit
+      & (s1_cbo == CBO_NONE)
       & s1.We;
    assign fill_line = merge(line_rsp.Data, miss);
 
@@ -205,7 +224,7 @@ module riscv_l1_cache #(
          line_req.Adr = 32'({victim_line, 4'd0});
          line_req.Data = victim_data;
          // The next level must not allocate a line on a clean miss.
-         line_req.Tga = walking && selective;
+         line_req.Tga = (walking && selective) || cbo_mgmt;
       end
       if (state == S_FILL) begin
          line_req.Cyc = 1'b1;
@@ -224,11 +243,19 @@ module riscv_l1_cache #(
       data_wdata = {4{s1.Data}};
       data_be = line_be(s1);
       case (state)
-         S_RUN:
-            if (!READ_ONLY && lookup_store) begin
+         S_RUN: begin
+            if (!READ_ONLY && (lookup_store || cbo_zero)) begin
                tag_we = 1'b1;
                data_we = 1'b1;
+               if (cbo_zero) begin
+                  data_wdata = '0;
+                  data_be = '1;
+               end
+            end else if (cbo_inval) begin
+               tag_we = 1'b1;
+               tag_wdata = '0;
             end
+         end
          S_FILL:
             if (line_rsp.Ack) begin
                tag_we = 1'b1;
@@ -251,6 +278,20 @@ module riscv_l1_cache #(
                tag_waddr = walk_idx;
                tag_wdata = '0;
                if (selective) tag_wdata = '{valid: 1'b1, dirty: 1'b0, tag: victim_line[ADDR_W-5:IDX_W]};
+            end else if (cbo_mgmt && line_rsp.Ack && !cbo_wb_err) begin
+               tag_we = 1'b1;
+               tag_waddr = idx_of(miss.Adr);
+               tag_wdata = '{valid: miss_cbo == CBO_CLEAN, dirty: 1'b0, tag: tag_of(miss.Adr)};
+            end
+         S_ZERO:
+            if (CBO_ENABLED && !READ_ONLY) begin
+               tag_we = 1'b1;
+               tag_waddr = idx_of(miss.Adr);
+               tag_wdata = '{valid: 1'b1, dirty: 1'b1, tag: tag_of(miss.Adr)};
+               data_we = 1'b1;
+               data_waddr = idx_of(miss.Adr);
+               data_wdata = '0;
+               data_be = '1;
             end
          default: ;
       endcase
@@ -272,7 +313,16 @@ module riscv_l1_cache #(
             if (s1_valid && s1_err) begin
                rsp_err <= 1'b1;
                rsp_data <= '0;
-            end else if (s1_valid && s1_hit) begin
+            end else if (s1_valid && s1_cbo != CBO_NONE && !cbo_wb) begin
+               rsp_ack <= 1'b1;
+               rsp_data <= '0;
+               if (cbo_zero || cbo_inval) begin
+                  fwd_valid <= 1'b1;
+                  fwd_idx <= idx_of(s1.Adr);
+                  fwd_tag <= tag_wdata;
+                  fwd_data <= '0;
+               end
+            end else if (s1_valid && s1_cbo == CBO_NONE && s1_hit) begin
                rsp_ack <= 1'b1;
                rsp_data <= cur_data[s1.Adr[3:2]*32+:32];
                if (READ_ONLY) read_line <= cur_data;
@@ -313,10 +363,20 @@ module riscv_l1_cache #(
          end
          S_WB: begin
             if (line_req.Stb && !line_rsp.Stall) line_acc <= 1'b1;
-            if (line_rsp.Ack) begin
+            if (cbo_wb_err) begin
+               line_acc <= 1'b0;
+               rsp_err <= 1'b1;
+               rsp_data <= '0;
+               state <= S_RUN;
+            end else if (line_rsp.Ack) begin
                line_acc <= 1'b0;
                state <= walking ? S_WALK_RD : S_FILL;
-               if (walking) begin
+               if (miss_cbo == CBO_ZERO) state <= S_ZERO;
+               else if (cbo_mgmt) begin
+                  rsp_ack <= 1'b1;
+                  rsp_data <= '0;
+                  state <= S_RUN;
+               end else if (walking) begin
                   walk_idx <= walk_idx + 1'b1;
                   if (walk_idx == walk_end) begin
                      walking <= 1'b0;
@@ -325,6 +385,11 @@ module riscv_l1_cache #(
                   end
                end
             end
+         end
+         S_ZERO: begin
+            rsp_ack <= 1'b1;
+            rsp_data <= '0;
+            state <= S_RUN;
          end
          S_FILL: begin
             if (line_req.Stb && !line_rsp.Stall) line_acc <= 1'b1;
@@ -381,6 +446,7 @@ module riscv_l1_cache #(
    assign lookup_done =
         (state == S_RUN)
       & s1_valid
+      & (s1_cbo == CBO_NONE)
       & ~s1_err;
    always_comb begin
       events = '0;
@@ -388,9 +454,13 @@ module riscv_l1_cache #(
       events.rd_miss = lookup_done && !s1.We && !s1_hit;
       events.wr_hit = lookup_done && s1.We && s1_hit;
       events.wr_miss = lookup_done && s1.We && !s1_hit;
-      events.victim_wb = s1_miss && cur_tag.valid && cur_tag.dirty;
+      events.victim_wb =
+           s1_miss && cur_tag.valid && cur_tag.dirty
+         && (s1_cbo == CBO_NONE || s1_cbo == CBO_ZERO);
       events.fill = line_req.Stb && !line_acc && !line_rsp.Stall && state == S_FILL;
-      events.clean_wb = state == S_WALK_CHK && walk_dirty;
+      events.clean_wb =
+           (state == S_WALK_CHK && walk_dirty)
+         || (s1_miss && (s1_cbo == CBO_CLEAN || s1_cbo == CBO_FLUSH));
       events.fill_busy = state == S_FILL;
       events.victim_busy = state == S_WB && !walking;
       events.clean_busy = state == S_WB && walking;

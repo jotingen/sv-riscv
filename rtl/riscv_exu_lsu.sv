@@ -22,6 +22,7 @@ module riscv_exu_lsu #(
    input riscv_pkg::idu_t idu,
    // Effective byte address, rs1_data + idu.immed (precomputed by the issuer).
    input logic [31:0] idu_addr,
+   input riscv_pkg::cbo_cmd_t idu_cbo,
    input logic [31:0] rs1_data,
    input logic [31:0] rs2_data,
    input logic reservation_clear,
@@ -45,6 +46,8 @@ module riscv_exu_lsu #(
    typedef enum logic [1:0] {IDLE, REQUEST, WAIT_RESPONSE, COMPLETE} state_t;
    state_t state;
    riscv_pkg::idu_t pending_idu;
+   riscv_pkg::cbo_cmd_t pending_cbo, active_cbo;
+   wishbone_pkg::bus_req_t translated_req;
    riscv_pkg::trap_t pending_trap;
    riscv_pkg::ras_error_t pending_ras;
    // pending_write selects the current beat's direction; pending_read and
@@ -77,9 +80,9 @@ module riscv_exu_lsu #(
          | idu.op.AMOXOR_W;
       access_addr = idu_addr;
       // SC and AMOs report store/AMO exceptions.
-      store_access = idu.op.SB || idu.op.SH || idu.op.SW || is_sc || is_amo;
+      store_access = idu.op.SB || idu.op.SH || idu.op.SW || is_sc || is_amo || idu.op.CBO;
       access_sel = riscv_pkg::mem_byte_select(access_addr[1:0], idu.op);
-      misaligned = riscv_pkg::mem_misaligned(access_addr[1:0], idu.op);
+      misaligned = !idu.op.CBO && riscv_pkg::mem_misaligned(access_addr[1:0], idu.op);
 
       pending_lr = pending_idu.op.LR_W;
       pending_sc = pending_idu.op.SC_W;
@@ -88,7 +91,8 @@ module riscv_exu_lsu #(
          | pending_idu.op.AMOMAXU_W | pending_idu.op.AMOMIN_W | pending_idu.op.AMOMINU_W
          | pending_idu.op.AMOOR_W | pending_idu.op.AMOSWAP_W | pending_idu.op.AMOXOR_W;
       pending_writes_memory =
-         pending_idu.op.SB || pending_idu.op.SH || pending_idu.op.SW || pending_sc || pending_amo;
+           pending_idu.op.SB || pending_idu.op.SH || pending_idu.op.SW
+         || pending_sc || pending_amo || pending_idu.op.CBO;
 
       // A successful last beat finishes without COMPLETE. The reported word and
       // trap are selected by state, so only the control bits follow the response.
@@ -104,7 +108,7 @@ module riscv_exu_lsu #(
       final_ras = state == COMPLETE ? pending_ras : '0;
       writes_rd =
            !final_trap.valid
-         && !(pending_idu.op.SB || pending_idu.op.SH || pending_idu.op.SW);
+         && !(pending_idu.op.SB || pending_idu.op.SH || pending_idu.op.SW || pending_idu.op.CBO);
 
       // Loads extract their bytes from the word-aligned beat; SC returns 0 on
       // success and 1 on failure. AMOs return the original word in rd.
@@ -134,8 +138,14 @@ module riscv_exu_lsu #(
         state == IDLE
       && idu_vld
       && !misaligned
-      && !is_sc;
+      && !is_sc
+      && (!idu.op.CBO || idu_cbo != riscv_pkg::CBO_NONE);
    assign req_vld = state == REQUEST || launch;
+   assign active_cbo = state == IDLE ? idu_cbo : pending_cbo;
+   always_comb begin
+      bus_req = translated_req;
+      if (translated_req.Cyc) bus_req.Tgc = pending_cbo;
+   end
    riscv_mmu_port #(
       .TIMEOUT(BUS_TIMEOUT),
       .TLB_ENTRIES(DTLB_ENTRIES),
@@ -152,6 +162,7 @@ module riscv_exu_lsu #(
       .req_vld(req_vld),
       .req_rnw(state == IDLE ? !store_access || is_amo : !pending_write),
       .req_store(state == IDLE ? store_access : pending_writes_memory),
+      .req_cbo_mgmt(active_cbo != riscv_pkg::CBO_NONE && active_cbo != riscv_pkg::CBO_ZERO),
       .req_addr(state == IDLE ? {access_addr[31:2], 2'b00} : {pending_addr[31:2], 2'b00}),
       .req_data(state == IDLE ? rs2_data << (8 * access_addr[1:0]) : pending_wdata),
       .req_sel(state == IDLE ? access_sel : pending_sel),
@@ -170,7 +181,7 @@ module riscv_exu_lsu #(
       .walk_req(walk_req),
       .walk_ready(walk_ready),
       .walk_rsp(walk_rsp),
-      .bus_req(bus_req),
+      .bus_req(translated_req),
       .bus_rsp(bus_rsp)
    );
 
@@ -179,6 +190,7 @@ module riscv_exu_lsu #(
       if (reset) begin
          state <= IDLE;
          pending_idu <= '0;
+         pending_cbo <= riscv_pkg::CBO_NONE;
          pending_trap <= '0;
          pending_ras <= '0;
          pending_rs1 <= '0;
@@ -206,6 +218,7 @@ module riscv_exu_lsu #(
          case (state)
             IDLE: if (idu_vld) begin
                pending_idu <= idu;
+               pending_cbo <= idu_cbo;
                pending_rs1 <= rs1_data;
                pending_rs2 <= rs2_data;
                pending_addr <= access_addr;
@@ -213,12 +226,18 @@ module riscv_exu_lsu #(
                pending_sel <= access_sel;
                pending_write <= store_access && !is_amo;
                pending_read <= !store_access || is_amo;
-               pending_wrote <= store_access && !is_amo;
+               pending_wrote <= store_access && !is_amo && !idu.op.CBO;
                sc_fail <= 1'b0;
                pending_trap <= '0;
                pending_ras <= '0;
                response_data <= '0;
-               if (misaligned) begin
+               if (idu.op.CBO && idu_cbo == riscv_pkg::CBO_NONE) begin
+                  pending_trap.valid <= 1'b1;
+                  pending_trap.pc <= idu.addr;
+                  pending_trap.cause <= 32'd2;
+                  pending_trap.value <= idu.data;
+                  state <= COMPLETE;
+               end else if (misaligned) begin
                   pending_trap.valid <= 1'b1;
                   pending_trap.pc <= idu.addr;
                   pending_trap.cause <= store_access ? 32'd6 : 32'd4;
@@ -267,6 +286,8 @@ module riscv_exu_lsu #(
                end else if (pending_lr) begin
                   reservation_valid <= 1'b1;
                   reservation_addr <= pending_addr;
+               end else if (pending_idu.op.CBO) begin
+                  reservation_valid <= 1'b0;
                end
             end else if (driver_idle) begin
                // The driver accepted the beat but has nothing in flight and nothing

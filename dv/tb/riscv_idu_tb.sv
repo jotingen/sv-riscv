@@ -1,4 +1,4 @@
-// Exhaustively compare RV32C decoding with an independent expansion into RV32I.
+// Exhaustively compare RV32C/Zcb decoding with an independent expansion.
 `timescale 1ns / 1ps
 module riscv_idu_tb;
    logic clock = 0, reset = 1;
@@ -31,9 +31,9 @@ module riscv_idu_tb;
       return {f7, rs2, rs1, f, rd, 7'h33};
    endfunction
    function automatic logic [31:0] store_insn(
-      input logic [4:0] rs1, rs2, input integer imm
+      input logic [4:0] rs1, rs2, input integer imm, input logic [2:0] f = 2
    );
-      return {imm[11:5], rs2, rs1, 3'b010, imm[4:0], 7'h23};
+      return {imm[11:5], rs2, rs1, f, imm[4:0], 7'h23};
    endfunction
    // Reference RV32C-to-RV32I expansion written from the spec tables. Reserved and
    // unsupported encodings return 32'hffffffff, which the reference decoder flags as
@@ -63,6 +63,14 @@ module riscv_idu_tb;
                if (h[15:13] == 2) result = imm_insn(3, 2, rs2p, rs1p, offset);
                else result = store_insn(rs1p, rs2p, offset);
             end
+            // Zcb byte and halfword memory encodings.
+            4: case (h[12:10])
+               0: result = imm_insn(3, 4, rs2p, rs1p, int'({h[5], h[6]}));
+               1: result = imm_insn(3, h[6] ? 3'd1 : 3'd5, rs2p, rs1p, int'(h[5]) * 2);
+               2: result = store_insn(rs1p, rs2p, int'({h[5], h[6]}), 0);
+               3: if (!h[6]) result = store_insn(rs1p, rs2p, int'(h[5]) * 2, 1);
+               default: ;
+            endcase
             default: begin end
          endcase
          1: case (h[15:13])
@@ -102,6 +110,17 @@ module riscv_idu_tb;
                   1: result = reg_insn(0, 4, rs1p, rs1p, rs2p);
                   2: result = reg_insn(0, 6, rs1p, rs1p, rs2p);
                   3: result = reg_insn(0, 7, rs1p, rs1p, rs2p);
+               endcase else case (h[6:5])
+                  2: result = reg_insn(1, 0, rs1p, rs1p, rs2p);
+                  3: case (h[4:2])
+                     0: result = imm_insn('h13, 7, rs1p, rs1p, 255);
+                     1: result = imm_insn('h13, 1, rs1p, rs1p, 'h604);
+                     2: result = reg_insn(4, 4, rs1p, rs1p, 0);
+                     3: result = imm_insn('h13, 1, rs1p, rs1p, 'h605);
+                     5: result = imm_insn('h13, 4, rs1p, rs1p, -1);
+                     default: ;
+                  endcase
+                  default: ;
                endcase
             endcase
             // C.BEQZ / C.BNEZ: offset[8|4:3] in [12:10], offset[7:6|2:1|5] in [6:2]
@@ -160,7 +179,7 @@ module riscv_idu_tb;
          #1;
          if (!actual_valid || !reference_valid || actual.data != code
             || actual.addr_next != 'h102 || !$onehot(actual.op)
-            || actual.op !== reference_idu.op)
+            || actual.op !== reference_idu.op || actual.bit_op !== reference_idu.bit_op)
             $fatal(1, "compressed decode %h expands to %h: actual=%h expected=%h",
                    code[15:0], expanded.data, actual.op, reference_idu.op);
          // The 32-bit SRAI immediate carries funct7 bit 0x400; only the shamt must match.

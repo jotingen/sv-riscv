@@ -24,6 +24,16 @@ module riscv_idu #(
    count_t count;
    logic push, pop;
 
+   logic dcd_SH1ADD, dcd_SH2ADD, dcd_SH3ADD;
+   logic dcd_ANDN, dcd_ORN, dcd_XNOR, dcd_CLZ, dcd_CTZ, dcd_CPOP;
+   logic dcd_MIN, dcd_MINU, dcd_MAX, dcd_MAXU, dcd_SEXT_B, dcd_SEXT_H, dcd_ZEXT_H;
+   logic dcd_ROL, dcd_ROR, dcd_RORI, dcd_ORC_B, dcd_REV8;
+   logic dcd_BCLR, dcd_BCLRI, dcd_BEXT, dcd_BEXTI, dcd_BINV, dcd_BINVI, dcd_BSET, dcd_BSETI;
+   logic dcd_CZERO_EQZ, dcd_CZERO_NEZ;
+   logic dcd_C_LBU, dcd_C_LH, dcd_C_LHU, dcd_C_SB, dcd_C_SH, dcd_C_MUL, dcd_C_NOT;
+   logic dcd_C_SEXT_B, dcd_C_SEXT_H, dcd_C_ZEXT_B, dcd_C_ZEXT_H, pause_hint;
+   logic dcd_CBO_ZERO, dcd_CBO_CLEAN, dcd_CBO_FLUSH, dcd_CBO_INVAL;
+
    logic        dcd_ADD;
    logic        dcd_ADDI;
    logic        dcd_AND;
@@ -173,6 +183,22 @@ module riscv_idu #(
    // Opcode and field decode
    // ---------------------
    riscv_decode decode (
+      .CBO_ZERO(dcd_CBO_ZERO), .CBO_CLEAN(dcd_CBO_CLEAN),
+      .CBO_FLUSH(dcd_CBO_FLUSH), .CBO_INVAL(dcd_CBO_INVAL),
+      .SH1ADD(dcd_SH1ADD), .SH2ADD(dcd_SH2ADD), .SH3ADD(dcd_SH3ADD),
+      .ANDN(dcd_ANDN), .ORN(dcd_ORN), .XNOR(dcd_XNOR),
+      .CLZ(dcd_CLZ), .CTZ(dcd_CTZ), .CPOP(dcd_CPOP),
+      .MIN(dcd_MIN), .MINU(dcd_MINU), .MAX(dcd_MAX), .MAXU(dcd_MAXU),
+      .SEXT_B(dcd_SEXT_B), .SEXT_H(dcd_SEXT_H), .ZEXT_H(dcd_ZEXT_H),
+      .ROL(dcd_ROL), .ROR(dcd_ROR), .RORI(dcd_RORI), .ORC_B(dcd_ORC_B), .REV8(dcd_REV8),
+      .BCLR(dcd_BCLR), .BCLRI(dcd_BCLRI), .BEXT(dcd_BEXT), .BEXTI(dcd_BEXTI),
+      .BINV(dcd_BINV), .BINVI(dcd_BINVI), .BSET(dcd_BSET), .BSETI(dcd_BSETI),
+      .CZERO_EQZ(dcd_CZERO_EQZ), .CZERO_NEZ(dcd_CZERO_NEZ),
+      .C_LBU(dcd_C_LBU), .C_LH(dcd_C_LH), .C_LHU(dcd_C_LHU),
+      .C_SB(dcd_C_SB), .C_SH(dcd_C_SH), .C_MUL(dcd_C_MUL), .C_NOT(dcd_C_NOT),
+      .C_SEXT_B(dcd_C_SEXT_B), .C_SEXT_H(dcd_C_SEXT_H),
+      .C_ZEXT_B(dcd_C_ZEXT_B), .C_ZEXT_H(dcd_C_ZEXT_H),
+      .c_uimm1(), .c_uimm2(),
       .data       (ifu.data),
       .ADD        (dcd_ADD),
       .ADDI       (dcd_ADDI),
@@ -318,6 +344,9 @@ module riscv_idu #(
       .zimm       ()
    );
 
+   // PAUSE is a FENCE hint with an empty successor set; no delay is required.
+   assign pause_hint = ifu.data == 32'h0100000f;
+
    // Operand and immediate expansion
    always_comb begin
       idu_next = '0;
@@ -333,11 +362,13 @@ module riscv_idu #(
       idu_next.data = ifu.data;
       idu_next.br = ifu.br;
 
-      // Map each compressed form onto its RV32I equivalent operation.
+      // Map compressed forms and PAUSE onto their execution operations.
       idu_next.op.ADD = dcd_ADD | dcd_C_ADD | dcd_C_MV;
-      idu_next.op.ADDI = dcd_ADDI | dcd_C_ADDI | dcd_C_ADDI16SP | dcd_C_ADDI4SPN | dcd_C_LI | dcd_C_NOP;
+      idu_next.op.ADDI =
+           dcd_ADDI | dcd_C_ADDI | dcd_C_ADDI16SP | dcd_C_ADDI4SPN
+         | dcd_C_LI | dcd_C_NOP | pause_hint;
       idu_next.op.AND = dcd_AND | dcd_C_AND;
-      idu_next.op.ANDI = dcd_ANDI | dcd_C_ANDI;
+      idu_next.op.ANDI = dcd_ANDI | dcd_C_ANDI | dcd_C_ZEXT_B;
       idu_next.op.AUIPC = dcd_AUIPC;
       idu_next.op.BEQ = dcd_BEQ | dcd_C_BEQZ;
       idu_next.op.BGE = dcd_BGE;
@@ -349,17 +380,17 @@ module riscv_idu #(
       idu_next.op.DIVU = dcd_DIVU;
       idu_next.op.EBREAK = dcd_EBREAK | dcd_C_EBREAK;
       idu_next.op.ECALL = dcd_ECALL;
-      idu_next.op.FENCE = dcd_FENCE;
+      idu_next.op.FENCE = dcd_FENCE & ~pause_hint;
       idu_next.op.JAL = dcd_JAL | dcd_C_J | dcd_C_JAL;
       idu_next.op.JALR = dcd_JALR | dcd_C_JALR | dcd_C_JR;
       idu_next.op.LB = dcd_LB;
-      idu_next.op.LBU = dcd_LBU;
-      idu_next.op.LH = dcd_LH;
-      idu_next.op.LHU = dcd_LHU;
+      idu_next.op.LBU = dcd_LBU | dcd_C_LBU;
+      idu_next.op.LH = dcd_LH | dcd_C_LH;
+      idu_next.op.LHU = dcd_LHU | dcd_C_LHU;
       idu_next.op.LUI = dcd_LUI | dcd_C_LUI;
       idu_next.op.LW = dcd_LW | dcd_C_LW | dcd_C_LWSP;
       idu_next.op.MRET = dcd_MRET;
-      idu_next.op.MUL = dcd_MUL;
+      idu_next.op.MUL = dcd_MUL | dcd_C_MUL;
       idu_next.op.MULH = dcd_MULH;
       idu_next.op.MULHSU = dcd_MULHSU;
       idu_next.op.MULHU = dcd_MULHU;
@@ -367,8 +398,8 @@ module riscv_idu #(
       idu_next.op.ORI = dcd_ORI;
       idu_next.op.REM = dcd_REM;
       idu_next.op.REMU = dcd_REMU;
-      idu_next.op.SB = dcd_SB;
-      idu_next.op.SH = dcd_SH;
+      idu_next.op.SB = dcd_SB | dcd_C_SB;
+      idu_next.op.SH = dcd_SH | dcd_C_SH;
       idu_next.op.SLL = dcd_SLL;
       idu_next.op.SLLI = dcd_SLLI | dcd_C_SLLI;
       idu_next.op.SLT = dcd_SLT;
@@ -382,7 +413,7 @@ module riscv_idu #(
       idu_next.op.SUB = dcd_SUB | dcd_C_SUB;
       idu_next.op.SW = dcd_SW | dcd_C_SW | dcd_C_SWSP;
       idu_next.op.XOR = dcd_XOR | dcd_C_XOR;
-      idu_next.op.XORI = dcd_XORI;
+      idu_next.op.XORI = dcd_XORI | dcd_C_NOT;
 
       idu_next.op.AMOADD_W = dcd_AMOADD_W;
       idu_next.op.AMOAND_W = dcd_AMOAND_W;
@@ -406,6 +437,37 @@ module riscv_idu #(
       idu_next.op.SRET = dcd_SRET;
       idu_next.op.WFI = dcd_WFI;
 
+      case (1'b1)
+         dcd_SH1ADD: idu_next.bit_op = riscv_pkg::BIT_SH1ADD;
+         dcd_SH2ADD: idu_next.bit_op = riscv_pkg::BIT_SH2ADD;
+         dcd_SH3ADD: idu_next.bit_op = riscv_pkg::BIT_SH3ADD;
+         dcd_ANDN: idu_next.bit_op = riscv_pkg::BIT_ANDN;
+         dcd_ORN: idu_next.bit_op = riscv_pkg::BIT_ORN;
+         dcd_XNOR: idu_next.bit_op = riscv_pkg::BIT_XNOR;
+         dcd_CLZ: idu_next.bit_op = riscv_pkg::BIT_CLZ;
+         dcd_CTZ: idu_next.bit_op = riscv_pkg::BIT_CTZ;
+         dcd_CPOP: idu_next.bit_op = riscv_pkg::BIT_CPOP;
+         dcd_MIN: idu_next.bit_op = riscv_pkg::BIT_MIN;
+         dcd_MINU: idu_next.bit_op = riscv_pkg::BIT_MINU;
+         dcd_MAX: idu_next.bit_op = riscv_pkg::BIT_MAX;
+         dcd_MAXU: idu_next.bit_op = riscv_pkg::BIT_MAXU;
+         dcd_SEXT_B | dcd_C_SEXT_B: idu_next.bit_op = riscv_pkg::BIT_SEXT_B;
+         dcd_SEXT_H | dcd_C_SEXT_H: idu_next.bit_op = riscv_pkg::BIT_SEXT_H;
+         dcd_ZEXT_H | dcd_C_ZEXT_H: idu_next.bit_op = riscv_pkg::BIT_ZEXT_H;
+         dcd_ROL: idu_next.bit_op = riscv_pkg::BIT_ROL;
+         dcd_ROR | dcd_RORI: idu_next.bit_op = riscv_pkg::BIT_ROR;
+         dcd_ORC_B: idu_next.bit_op = riscv_pkg::BIT_ORC_B;
+         dcd_REV8: idu_next.bit_op = riscv_pkg::BIT_REV8;
+         dcd_BCLR | dcd_BCLRI: idu_next.bit_op = riscv_pkg::BIT_BCLR;
+         dcd_BEXT | dcd_BEXTI: idu_next.bit_op = riscv_pkg::BIT_BEXT;
+         dcd_BINV | dcd_BINVI: idu_next.bit_op = riscv_pkg::BIT_BINV;
+         dcd_BSET | dcd_BSETI: idu_next.bit_op = riscv_pkg::BIT_BSET;
+         dcd_CZERO_EQZ: idu_next.bit_op = riscv_pkg::BIT_CZERO_EQZ;
+         dcd_CZERO_NEZ: idu_next.bit_op = riscv_pkg::BIT_CZERO_NEZ;
+         default: idu_next.bit_op = riscv_pkg::BIT_NONE;
+      endcase
+      idu_next.op.BIT_ALU = idu_next.bit_op != riscv_pkg::BIT_NONE;
+      idu_next.op.CBO = dcd_CBO_ZERO | dcd_CBO_CLEAN | dcd_CBO_FLUSH | dcd_CBO_INVAL;
       idu_next.op.ILLEGAL = ~dcd_defined;
 
       //Registers
@@ -461,6 +523,21 @@ module riscv_idu #(
       // sp/ra/x0, and the scrambled immediate bit orders of each RV32C format.
       if (ifu.data[1:0] != 2'b11) begin
          idu_next.data[31:16] = '0;
+         if (dcd_C_LBU || dcd_C_LH || dcd_C_LHU || dcd_C_SB || dcd_C_SH) begin
+            idu_next.rd = {2'b01, idu_next.data[4:2]};
+            idu_next.rs1 = {2'b01, idu_next.data[9:7]};
+            idu_next.rs2 = {2'b01, idu_next.data[4:2]};
+            idu_next.immed = {30'b0, idu_next.data[5], (dcd_C_LBU || dcd_C_SB) && idu_next.data[6]};
+         end
+         if (  dcd_C_MUL | dcd_C_NOT | dcd_C_SEXT_B | dcd_C_SEXT_H
+            | dcd_C_ZEXT_B | dcd_C_ZEXT_H
+         ) begin
+            idu_next.rd = {2'b01, idu_next.data[9:7]};
+            idu_next.rs1 = {2'b01, idu_next.data[9:7]};
+            idu_next.rs2 = {2'b01, idu_next.data[4:2]};
+            if (dcd_C_ZEXT_B) idu_next.immed = 32'd255;
+            if (dcd_C_NOT) idu_next.immed = '1;
+         end
          if (dcd_C_ADD) begin
             idu_next.rd = idu_next.data[11:7];
             idu_next.rs1 = idu_next.data[11:7];
@@ -695,18 +772,20 @@ module riscv_idu #(
          | idu_next.op.BEQ | idu_next.op.BNE | idu_next.op.BLT | idu_next.op.BLTU
          | idu_next.op.BGE | idu_next.op.BGEU
          | idu_next.op.SB | idu_next.op.SH | idu_next.op.SW
-         | idu_next.op.SC_W | amo;
+         | idu_next.op.SC_W | amo
+         | (idu_next.op.BIT_ALU && dcd_rs2);
       idu_next.rs1_used =
            idu_next.rs2_used
          | idu_next.op.ADDI | idu_next.op.ANDI | idu_next.op.ORI | idu_next.op.XORI
          | idu_next.op.SLLI | idu_next.op.SRLI | idu_next.op.SRAI
          | idu_next.op.SLTI | idu_next.op.SLTIU | idu_next.op.JALR
          | idu_next.op.LB | idu_next.op.LBU | idu_next.op.LH | idu_next.op.LHU | idu_next.op.LW
-         | idu_next.op.LR_W | idu_next.op.CSRRW | idu_next.op.CSRRS | idu_next.op.CSRRC;
+         | idu_next.op.LR_W | idu_next.op.CSRRW | idu_next.op.CSRRS | idu_next.op.CSRRC
+         | idu_next.op.BIT_ALU | idu_next.op.CBO;
       idu_next.rd_used =
           !(  idu_next.op.BEQ | idu_next.op.BNE | idu_next.op.BLT | idu_next.op.BLTU
            | idu_next.op.BGE | idu_next.op.BGEU
-           | idu_next.op.SB | idu_next.op.SH | idu_next.op.SW
+           | idu_next.op.SB | idu_next.op.SH | idu_next.op.SW | idu_next.op.CBO
            | idu_next.op.ECALL | idu_next.op.EBREAK | idu_next.op.FENCE | idu_next.op.MRET
            | idu_next.op.SRET | idu_next.op.SFENCE_VMA | idu_next.op.FENCE_I | idu_next.op.WFI
            | idu_next.op.ILLEGAL

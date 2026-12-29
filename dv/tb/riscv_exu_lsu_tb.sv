@@ -7,6 +7,7 @@ module riscv_exu_lsu_tb;
    wishbone_pkg::bus_req_t bus_req;
    logic bus_fault, idu_vld, reservation_clear;
    riscv_pkg::idu_t idu;
+   riscv_pkg::cbo_cmd_t idu_cbo = riscv_pkg::CBO_NONE;
    logic [31:0] rs1_data, rs2_data, idu_addr;
    assign idu_addr = rs1_data + idu.immed;
    logic register_write_en;

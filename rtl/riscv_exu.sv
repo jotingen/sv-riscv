@@ -31,6 +31,7 @@ module riscv_exu #(
    parameter logic [31:0] STORE_BUFFER_BASE = 0, STORE_BUFFER_BYTES = 0,
    parameter int STORE_BUFFER_DEPTH = 4,
    parameter bit PIPELINED_STORES = 0,
+   parameter bit ZICBOZ = 0, ZICBOM = 0,
    parameter bit SPECULATE_ALU = 0,
    parameter int ROB_DEPTH = 16,
    // At least 32 + ROB_DEPTH, so a full ROB never waits for a free register.
@@ -337,6 +338,7 @@ module riscv_exu #(
          | idu.op.SUB
          | idu.op.XOR
          | idu.op.XORI
+         | idu.op.BIT_ALU
          | is_branch;
       ctl_supported =
            is_branch
@@ -359,7 +361,7 @@ module riscv_exu #(
       is_system = ctl_supported && !is_branch;
       lsu_supported =
            idu.op.LB | idu.op.LBU | idu.op.LH | idu.op.LHU | idu.op.LW
-         | idu.op.SB | idu.op.SH | idu.op.SW
+         | idu.op.SB | idu.op.SH | idu.op.SW | idu.op.CBO
          | idu.op.LR_W | idu.op.SC_W
          | idu.op.AMOADD_W | idu.op.AMOAND_W | idu.op.AMOMAX_W | idu.op.AMOMAXU_W
          | idu.op.AMOMIN_W | idu.op.AMOMINU_W | idu.op.AMOOR_W | idu.op.AMOSWAP_W
@@ -683,6 +685,7 @@ module riscv_exu #(
       .exec_valid(exec_valid), .exec_uop(exec_payload), .rs1(exec_rs1), .rs2(exec_rs2)
    );
    riscv_exu_execute #(
+      .ZICBOZ(ZICBOZ), .ZICBOM(ZICBOM),
       .BUS_TIMEOUT(BUS_TIMEOUT), .DTLB_ENTRIES(DTLB_ENTRIES), .RAM_BASE(RAM_BASE), .RAM_BYTES(RAM_BYTES),
       .STORE_BUFFER_BASE(STORE_BUFFER_BASE), .STORE_BUFFER_BYTES(STORE_BUFFER_BYTES),
       .STORE_BUFFER_DEPTH(STORE_BUFFER_DEPTH), .PIPELINED_STORES(PIPELINED_STORES), .TAG_BITS(TAG_BITS),

@@ -428,10 +428,10 @@ bclr:
   - rs1
   - rs2
 bclri:
-  encoding: 010010-----------001-----0010011
+  encoding: 0100100----------001-----0010011
   extension:
-  - C:\Users\jotin\OneDrive\GitHub\sv-riscv\submodules\riscv-opcodes\rv64_zbs
-  mask: '0xfc00707f'
+  - rv32_zbs
+  mask: '0xfe00707f'
   match: '0x48001013'
   variable_fields:
   - rd
@@ -459,10 +459,10 @@ bext:
   - rs1
   - rs2
 bexti:
-  encoding: 010010-----------101-----0010011
+  encoding: 0100100----------101-----0010011
   extension:
-  - C:\Users\jotin\OneDrive\GitHub\sv-riscv\submodules\riscv-opcodes\rv64_zbs
-  mask: '0xfc00707f'
+  - rv32_zbs
+  mask: '0xfe00707f'
   match: '0x48005013'
   variable_fields:
   - rd
@@ -501,10 +501,10 @@ binv:
   - rs1
   - rs2
 binvi:
-  encoding: 011010-----------001-----0010011
+  encoding: 0110100----------001-----0010011
   extension:
-  - C:\Users\jotin\OneDrive\GitHub\sv-riscv\submodules\riscv-opcodes\rv64_zbs
-  mask: '0xfc00707f'
+  - rv32_zbs
+  mask: '0xfe00707f'
   match: '0x68001013'
   variable_fields:
   - rd
@@ -563,10 +563,10 @@ bset:
   - rs1
   - rs2
 bseti:
-  encoding: 001010-----------001-----0010011
+  encoding: 0010100----------001-----0010011
   extension:
-  - C:\Users\jotin\OneDrive\GitHub\sv-riscv\submodules\riscv-opcodes\rv64_zbs
-  mask: '0xfc00707f'
+  - rv32_zbs
+  mask: '0xfe00707f'
   match: '0x28001013'
   variable_fields:
   - rd
@@ -3055,11 +3055,11 @@ remw:
   - rs1
   - rs2
 rev8:
-  encoding: 011010111000-----101-----0010011
+  encoding: 011010011000-----101-----0010011
   extension:
-  - C:\Users\jotin\OneDrive\GitHub\sv-riscv\submodules\riscv-opcodes\rv64_zks
+  - rv32_zbb
   mask: '0xfff0707f'
-  match: '0x6b805013'
+  match: '0x69805013'
   variable_fields:
   - rd
   - rs1
@@ -3094,10 +3094,10 @@ ror:
   - rs1
   - rs2
 rori:
-  encoding: 011000-----------101-----0010011
+  encoding: 0110000----------101-----0010011
   extension:
-  - C:\Users\jotin\OneDrive\GitHub\sv-riscv\submodules\riscv-opcodes\rv64_zbb
-  mask: '0xfc00707f'
+  - rv32_zbb
+  mask: '0xfe00707f'
   match: '0x60005013'
   variable_fields:
   - rd
@@ -8608,14 +8608,92 @@ xperm8:
   - rs1
   - rs2
 zext_h:
-  encoding: 000010000000-----100-----0111011
+  encoding: 000010000000-----100-----0110011
   extension:
-  - C:\Users\jotin\OneDrive\GitHub\sv-riscv\submodules\riscv-opcodes\rv64_zbb
+  - rv32_zbb
   mask: '0xfff0707f'
-  match: '0x800403b'
+  match: '0x8004033'
   variable_fields:
   - rd
   - rs1
+c_lbu:
+  encoding: '----------------100000--------00'
+  extension: [rv_zcb]
+  mask: '0xfc03'
+  match: '0x8000'
+  variable_fields: [rd_p, rs1_p, c_uimm2]
+c_lhu:
+  encoding: '----------------100001---0----00'
+  extension: [rv_zcb]
+  mask: '0xfc43'
+  match: '0x8400'
+  variable_fields: [rd_p, rs1_p, c_uimm1]
+c_lh:
+  encoding: '----------------100001---1----00'
+  extension: [rv_zcb]
+  mask: '0xfc43'
+  match: '0x8440'
+  variable_fields: [rd_p, rs1_p, c_uimm1]
+c_sb:
+  encoding: '----------------100010--------00'
+  extension: [rv_zcb]
+  mask: '0xfc03'
+  match: '0x8800'
+  variable_fields: [rs2_p, rs1_p, c_uimm2]
+c_sh:
+  encoding: '----------------100011---0----00'
+  extension: [rv_zcb]
+  mask: '0xfc43'
+  match: '0x8c00'
+  variable_fields: [rs2_p, rs1_p, c_uimm1]
+c_zext_b:
+  encoding: '----------------100111---1100001'
+  extension: [rv_zcb]
+  mask: '0xfc7f'
+  match: '0x9c61'
+  variable_fields: [rd_rs1_p]
+c_sext_b:
+  encoding: '----------------100111---1100101'
+  extension: [rv_zcb]
+  mask: '0xfc7f'
+  match: '0x9c65'
+  variable_fields: [rd_rs1_p]
+c_zext_h:
+  encoding: '----------------100111---1101001'
+  extension: [rv_zcb]
+  mask: '0xfc7f'
+  match: '0x9c69'
+  variable_fields: [rd_rs1_p]
+c_sext_h:
+  encoding: '----------------100111---1101101'
+  extension: [rv_zcb]
+  mask: '0xfc7f'
+  match: '0x9c6d'
+  variable_fields: [rd_rs1_p]
+c_not:
+  encoding: '----------------100111---1110101'
+  extension: [rv_zcb]
+  mask: '0xfc7f'
+  match: '0x9c75'
+  variable_fields: [rd_rs1_p]
+c_mul:
+  encoding: '----------------100111---10---01'
+  extension: [rv_zcb]
+  mask: '0xfc63'
+  match: '0x9c41'
+  variable_fields: [rd_rs1_p, rs2_p]
+czero_eqz:
+  encoding: 0000111----------101-----0110011
+  extension: [rv_zicond]
+  mask: '0xfe00707f'
+  match: '0x0e005033'
+  variable_fields: [rd, rs1, rs2]
+czero_nez:
+  encoding: 0000111----------111-----0110011
+  extension: [rv_zicond]
+  mask: '0xfe00707f'
+  match: '0x0e007033'
+  variable_fields: [rd, rs1, rs2]
 zip:
   encoding: 000010001111-----001-----0010011
   extension:
