@@ -80,7 +80,9 @@ latches the corresponding `bus_inst_fault` or `bus_data_fault` diagnostic until
 reset. A cycle that receives no `Ack`/`Err`/`Rty` within `BUS_TIMEOUT` cycles
 (a `riscv_top` parameter, default 1024; 0 disables, maximum 4096) is aborted
 by dropping `Cyc` and completes as an error, as does a response asserting more
-than one termination signal.
+than one termination signal. The timeout does not count cycles in which the
+internal L1 caches are busy with their reset walk, a flush, a clean, or
+`FENCE.I` maintenance.
 Data-bus errors retire as load/store access-fault exceptions; `Rty` is treated
 as an access fault, not retried. The LSU releases its adapter afterward so
 the handler can access memory despite the retained diagnostic.
@@ -216,6 +218,36 @@ level-sensitive input.
 drives `mtime`, `irq_software`, and `irq_timer` for the core; unmapped
 offsets return `Err`. Its base address is chosen by the system interconnect.
 Unknown extensions decode as illegal instructions rather than stalling.
+
+## L1 caches
+
+`L1I_LINES` and `L1D_LINES` (16-byte lines, power of two; 0 disables, the
+default) add direct-mapped L1 caches inside `riscv_top` for the cacheable
+window `CACHE_BASE`/`CACHE_BYTES`. Requests in the window go to the L1s, whose
+128-bit line masters `line_inst_req/rsp` and `line_data_req/rsp`
+(`wishbone_pkg::dst_req_t`/`dst_rsp_t`) connect to an outer cache or memory;
+`bus_inst` and `bus_data` then carry only uncached traffic. A
+`riscv_bus_split` per port routes each request and keeps responses in order
+across both targets. L1D is write-back and write-allocate; L1I is read-only
+and supplies whole lines to the line-fetch frontend.
+
+L1D is pipelined: it accepts a request every cycle while lookups hit, answers
+two cycles after acceptance, and sustains one `Ack` per cycle. A miss accepts
+the request behind it and stalls only later requests while it writes back a
+dirty victim and fills the line (one line outstanding). A store hit forwards
+its merged line to the next lookup, so a load right behind a store to the same
+line returns the stored data. With `L1D_LINES` nonzero and `RAM_BYTES=0`, the
+EXU's pipelined read window defaults to the cache window, so plain cacheable
+loads issue before they reach the ROB head.
+
+`cache_flush_start` writes back and invalidates both L1s and pulses
+`cache_flush_done`; `cache_clean_start` writes back dirty lines in the
+inclusive line range `cache_clean_first`..`cache_clean_last` (address bits
+31:4, held until done), leaves them valid, and pulses `cache_clean_done`. Only
+one operation runs at a time. `FENCE.I` cleans L1D
+and invalidates L1I inside the core. `l1_events` (`riscv_pkg::l1_events_t`,
+`.d`/`.i`) reports per-cycle hit, miss, fill, victim, clean, stall, and busy
+events plus the number of outstanding requests.
 
 ## Hardware error reporting (RERI)
 
@@ -377,6 +409,7 @@ The instruction coverage is split across these suites:
 | `riscv_idu_tb` | All 49,152 encodings with a compressed instruction prefix, compared against an independent RV32I expansion for legality, register operands, and immediates. |
 | `riscv_pipeline_tb` | Actual Wishbone fetch, mixed-width calls/returns, in-order retirement, `FENCE` after a delayed store, and fetch from the trap vector. |
 | `riscv_rob_tb` | Reorder buffer, renaming, and the issue pipeline: an ALU op dependent on a divide waiting in the issue queue while a younger independent ALU op executes first, a slow load filling all 16 entries (backpressure, wraparound, and 16 in-flight renamings of one register), in-order retirement, a faulting load squashing a younger divide and its queued dependent ALU op with every issue, read, and execute stage empty after the flush, the late divide result being dropped, x0 writes, and free-list accounting every cycle. |
+| `riscv_l1_cache_tb` | Back-to-back L1D hits sustain one `Ack` per cycle at two-cycle latency, a miss stalls only later requests, store-then-load to one line returns the store data, dirty victims write back, and 20,000 random requests match a reference model under random line-side stalls with concurrent flushes and selective cleans. |
 | `riscv_store_buffer_tb` | With every load on the serial path and the store buffer enabled, a load takes a buffered word, a load bypasses buffered stores, a partial overlap waits, an MMIO store waits for the buffer to drain, wrong-path stores are dropped on a mispredict, and a drain error raises an imprecise RERI event without a trap. Checks write order and byte selects. |
 | `riscv_memory_queue_tb` | Non-overlapping byte lanes bypass a buffered store, overlapping loads wait, two RAM requests are outstanding, and the oldest fault wins. Checks timeout cancellation and handler recovery. |
 | `riscv_br_tage_tb` | Standalone TAGE checks same-edge training visibility, long/short table selection, indirect target tags and invalidation, and direct target line replay. |
@@ -541,6 +574,9 @@ Add `--store-buffer` to enable the store buffer over the test memory, and
 `--no-ram-reads` to disable the pipelined RAM read window so every load takes
 the serial path, as on a cache-backed SoC. Both select separate model
 directories, and the ISA suite accepts `-StoreBuffer` and `-NoRamReads`.
+`--l1-lines N` (ISA suite: `-L1Lines N`) caches the test memory in L1I/L1D
+caches of N lines behind a line-memory model. With `--fetch-lines
+--no-ram-reads`, 512 lines raised preliminary CoreMark/MHz from 1.063 to 1.417.
 
 VS Code provides **Build: CPU simulator (Verilator)** and **CoreMark**
 tasks for both performance and validation. Each smoke task runs one

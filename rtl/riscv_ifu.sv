@@ -9,6 +9,8 @@ module riscv_ifu #(
 ) (
    input logic clock,
    input logic reset,
+   // Pauses the bus watchdog (cache maintenance walks may stall requests).
+   input logic bus_pause,
    input wishbone_pkg::bus_rsp_t bus_rsp,
    input logic bus_line_valid,
    input logic [127:0] bus_line_data,
@@ -138,6 +140,7 @@ module riscv_ifu #(
    ) mmu_port (
       .clock(clock),
       .reset(reset),
+      .bus_pause(bus_pause),
       .mmu(mmu),
       .tlb_flush(tlb_flush),
       .req_vld(req_vld),

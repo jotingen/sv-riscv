@@ -17,6 +17,7 @@ module wishbone_driver_tb;
    wishbone_pkg::bus_rsp_t bus_rsp;
    wishbone_pkg::bus_req_t held_req;
 
+   logic bus_pause = 1'b0;
    riscv_wishbone_driver #(.TIMEOUT(16)) dut (.*);
    always #5 clock = ~clock;
    // RAS event capture

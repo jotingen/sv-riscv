@@ -21,7 +21,9 @@ module riscv_branch_tb;
    logic [31:0] expected_pc = 'h200;
    logic [63:0] expected_order = 0;
 
-   riscv_top #(.FETCH_LINES(1), .RAM_BYTES(4)) dut (.*);
+   riscv_top #(.FETCH_LINES(1), .RAM_BYTES(4)) dut (.line_inst_req(), .line_inst_rsp('0), .line_data_req(), .line_data_rsp('0),
+      .cache_flush_start(1'b0), .cache_flush_done(), .cache_clean_start(1'b0),
+      .cache_clean_first('0), .cache_clean_last('0), .cache_clean_done(), .l1_events(), .*);
    bind riscv_top riscv_assert riscv_assert_inst (.*);
    always #5 clock = ~clock;
 

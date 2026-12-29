@@ -37,6 +37,7 @@ module riscv_ifu_wishbone_case #(parameter bit FETCH_LINES = 0) (output bit done
    int ued_events = 0;
    logic [31:0] first_addr, second_addr;
 
+   logic bus_pause = 1'b0;
    riscv_ifu #(.FETCH_LINES(FETCH_LINES)) dut (.br_update('0), .br_invalidate(1'b0), .*);
    always #5 clock = ~clock;
 

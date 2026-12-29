@@ -10,7 +10,9 @@ param(
    # Buffer stores to the test memory in the post-commit store buffer.
    [switch]$StoreBuffer,
    # Disable pipelined RAM reads, so every load waits for the ROB head.
-   [switch]$NoRamReads
+   [switch]$NoRamReads,
+   # Cache the test memory in L1I/L1D caches of this many 16-byte lines (0 disables).
+   [int]$L1Lines = 0
 )
 
 # Builds riscv-tests p-environment programs with a bare-metal RISC-V GCC, linked at the
@@ -194,6 +196,10 @@ try {
          $modelDir += '-noram'
          $modelArgs += '--no-ram-reads'
       }
+      if ($L1Lines) {
+         $modelDir += "-l1x$L1Lines"
+         $modelArgs += @('--l1-lines', "$L1Lines")
+      }
       if ($Waves) {
          # A separate traced model keeps the CoreMark model fast.
          $modelDir = Join-Path $workDir "$(Split-Path -Leaf $modelDir)-waves"
@@ -212,6 +218,7 @@ try {
       if ($FetchLines) { $defines += '+define+FETCH_LINES' }
       if ($StoreBuffer) { $defines += '+define+STORE_BUFFER' }
       if ($NoRamReads) { $defines += '+define+NO_RAM_READS' }
+      if ($L1Lines) { $defines += "+define+L1_LINES=$L1Lines" }
       & (Join-Path $questaBin 'vlog.exe') -sv -work work -quiet @defines @sources
       if ($LASTEXITCODE -ne 0) { throw 'Questa compilation failed.' }
       & (Join-Path $questaBin 'vopt.exe') -quiet 'work.riscv_tests_tb' -o 'riscv_tests_opt' | Out-Null

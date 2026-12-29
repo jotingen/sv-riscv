@@ -27,7 +27,9 @@ module riscv_memory_queue_tb;
    logic stalled = 0;
 
    riscv_top #(.BUS_TIMEOUT(TIMEOUT), .RAM_BYTES(64)) dut (
-      .bus_inst_line_valid(1'b0), .bus_inst_line_data('0), .*
+      .bus_inst_line_valid(1'b0), .bus_inst_line_data('0), .line_inst_req(), .line_inst_rsp('0), .line_data_req(), .line_data_rsp('0),
+      .cache_flush_start(1'b0), .cache_flush_done(), .cache_clean_start(1'b0),
+      .cache_clean_first('0), .cache_clean_last('0), .cache_clean_done(), .l1_events(), .*
    );
    bind riscv_top riscv_assert riscv_assert_inst (.*);
    always #5 clock = ~clock;

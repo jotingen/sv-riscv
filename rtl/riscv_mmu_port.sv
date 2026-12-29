@@ -19,6 +19,8 @@ module riscv_mmu_port #(
 ) (
    input logic clock,
    input logic reset,
+   // Pauses the bus watchdog (cache maintenance walks may stall requests).
+   input logic bus_pause,
    input logic flush,
    input riscv_pkg::mmu_ctx_t mmu,
    input logic tlb_flush,
@@ -117,6 +119,7 @@ module riscv_mmu_port #(
    ) bus_driver (
       .clock(clock),
       .reset(reset),
+      .bus_pause(bus_pause),
       .flush(flush),
       .req_vld(req_vld && forward),
       .req_rnw(req_rnw),

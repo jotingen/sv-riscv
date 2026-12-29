@@ -17,6 +17,8 @@ module riscv_exu_execute #(
    parameter int CTL_UNIT = 1, LSU_UNIT = 2, MD_UNIT = 3
 ) (
    input logic clock, reset, flush,
+   // Pauses the bus watchdog (cache maintenance walks may stall requests).
+   input logic bus_pause,
    input logic [ALU_UNITS-1:0] alu_valid,
    input riscv_pkg::idu_t alu_idu[ALU_UNITS],
    input logic [31:0] alu_rs1[ALU_UNITS], alu_rs2[ALU_UNITS],
@@ -303,6 +305,19 @@ module riscv_exu_execute #(
       && !mem_queue[0].ram_load
       && !mem_queue[0].sb_store
       && mem_queue[0].tag == rob_head;
+   // Profiler probes: the ROB head's memory op is still queued, or its early read
+   // or forward is in flight (oldest RAM read or pending forward result).
+   logic head_mem_queued, head_ram_inflight;
+   assign head_mem_queued =
+        mem_count != 0
+      && mem_queue[0].tag == rob_head;
+   assign head_ram_inflight =
+        (  ram_busy
+         & ram_result.tag == rob_head
+        )
+      | (  forward_valid
+         & forward_result.tag == rob_head
+        );
    // Buffered stores are bypassed only by plain loads in the window that miss them.
    assign serial_clear = mem_queue[0].sb_load ? !head_overlap : sb_count == 0;
    assign forward_start =
@@ -438,7 +453,7 @@ module riscv_exu_execute #(
    generate
       if (SB_ENABLED) begin : g_store_buffer
          riscv_wishbone_driver #(.TIMEOUT(BUS_TIMEOUT), .UNIT(riscv_pkg::RAS_UNIT_LSU_BUS)) drain (
-            .clock(clock), .reset(reset), .flush(1'b0),
+            .clock(clock), .reset(reset), .flush(1'b0), .bus_pause(bus_pause),
             .req_vld(drain_claim), .req_rnw(1'b0), .req_addr(sb[0].addr), .req_data(sb[0].data),
             .req_sel(sb[0].sel), .req_ack(),
             .rsp_vld(drain_done), .rsp_err(drain_err), .rsp_error(drain_error), .rsp_addr(drain_addr),
@@ -532,7 +547,7 @@ module riscv_exu_execute #(
    generate
       if (RAM_BYTES >= 4) begin : g_ram
          riscv_ram_reads #(.TOKEN_BITS($bits(memory_t)), .TIMEOUT(BUS_TIMEOUT)) reads (
-            .clock(clock), .reset(reset), .flush(flush),
+            .clock(clock), .reset(reset), .flush(flush), .bus_pause(bus_pause),
             .req_valid(ram_start), .req_ready(ram_ready),
             .req_addr({mem_queue[ram_index].addr[31:2], 2'b00}), .req_sel(mem_queue[ram_index].sel),
             .req_token(mem_queue[ram_index]), .busy(ram_busy),
@@ -619,7 +634,7 @@ module riscv_exu_execute #(
          riscv_pkg::ras_merge(drain_ras, drain_driver_ras)
       );
    riscv_exu_lsu #(.BUS_TIMEOUT(BUS_TIMEOUT)) serial_lsu (
-      .clock(clock), .reset(reset), .idu_vld(serial_start),
+      .clock(clock), .reset(reset), .bus_pause(bus_pause), .idu_vld(serial_start),
       .idu(mem_queue[0].idu), .rs1_data(mem_queue[0].rs1), .rs2_data(mem_queue[0].rs2),
       .mmu(lsu_mmu), .tlb_flush(tlb_flush), .reservation_clear(reservation_clear),
       .walk_req(lsu_walk_req), .walk_ready(lsu_walk_ready), .walk_rsp(lsu_walk_rsp),

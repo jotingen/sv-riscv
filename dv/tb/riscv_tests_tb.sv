@@ -28,6 +28,15 @@ module riscv_tests_tb
 `else
    localparam logic [31:0] USE_RAM_BYTES = MEMORY_BYTES;
 `endif
+// L1_LINES=<n> caches the whole test memory in n-line L1I and L1D caches that
+// refill from a zero-wait line memory.
+`ifdef L1_LINES
+   localparam int USE_L1_LINES = `L1_LINES;
+   localparam logic [31:0] USE_CACHE_BYTES = MEMORY_BYTES;
+`else
+   localparam int USE_L1_LINES = 0;
+   localparam logic [31:0] USE_CACHE_BYTES = 0;
+`endif
 `ifdef EXU_ALU_UNITS
    localparam int USE_ALU_UNITS = `EXU_ALU_UNITS;
 `else
@@ -46,6 +55,16 @@ module riscv_tests_tb
    logic [127:0] bus_inst_line_data;
    wishbone_pkg::bus_req_t bus_req [2];
    wishbone_pkg::bus_rsp_t bus_rsp [2];
+   wishbone_pkg::dst_req_t line_inst_req, line_data_req;
+   wishbone_pkg::dst_rsp_t line_inst_rsp, line_data_rsp;
+   wishbone_pkg::dst_req_t line_req [2];
+   wishbone_pkg::dst_rsp_t line_rsp [2];
+   logic cache_flush_start = 0;
+   logic cache_clean_start = 0;
+   logic [31:4] cache_clean_first = '0;
+   logic [31:4] cache_clean_last = '0;
+   logic cache_flush_done, cache_clean_done;
+   riscv_pkg::l1_events_t l1_events;
    logic bus_inst_fault, bus_data_fault;
    logic unsupported_instruction;
    logic irq_software = 0;
@@ -72,6 +91,7 @@ module riscv_tests_tb
 
    riscv_top #(
       .RAM_BYTES(USE_RAM_BYTES), .STORE_BUFFER_BYTES(USE_STORE_BUFFER_BYTES),
+      .CACHE_BYTES(USE_CACHE_BYTES), .L1I_LINES(USE_L1_LINES), .L1D_LINES(USE_L1_LINES),
       .FETCH_LINES(USE_FETCH_LINES), .ALU_UNITS(USE_ALU_UNITS)
    ) dut (.*);
    bind riscv_top riscv_assert riscv_assert_inst (.*);
@@ -88,6 +108,10 @@ module riscv_tests_tb
    assign bus_req[1] = bus_inst_req;
    assign bus_data_rsp = bus_rsp[0];
    assign bus_inst_rsp = bus_rsp[1];
+   assign line_req[0] = line_data_req;
+   assign line_req[1] = line_inst_req;
+   assign line_data_rsp = line_rsp[0];
+   assign line_inst_rsp = line_rsp[1];
 
    always @(negedge clock) begin
       if (reset_edge_seen)
@@ -117,6 +141,8 @@ module riscv_tests_tb
       if (reset) begin
          bus_rsp[0] <= '0;
          bus_rsp[1] <= '0;
+         line_rsp[0] <= '0;
+         line_rsp[1] <= '0;
       end else begin
          // Zero-wait-state memory shared by both ports; unmapped addresses return ERR.
          // Writes are blocking so a same-cycle fetch on port 1 sees a port 0 store.
@@ -140,13 +166,36 @@ module riscv_tests_tb
                      if (bus_req[port].We && bus_req[port].Sel[lane])
                         memory[base + lane] = bus_req[port].Data[8*lane+:8];
                   end
-                  if (port == 0 && bus_req[port].We && base == tohost && bus_req[port].Data != 0)
-                     finish_test(bus_req[port].Data);
-                  if (console_enabled && port == 0 && bus_req[port].We
-                     && base == console && bus_req[port].Sel[0])
-                     $write("%c", bus_req[port].Data[7:0]);
                end
             end
+         end
+         // Zero-wait line memory behind the L1s (port 0 data, port 1 instruction).
+         for (int port = 0; port < 2; port++) begin
+            logic [31:0] line_base;
+            line_base = {line_req[port].Adr[31:4], 4'b0};
+            line_rsp[port].Ack <= 1'b0;
+            line_rsp[port].Err <= 1'b0;
+            if (line_req[port].Cyc && line_req[port].Stb) begin
+               if (!mapped(line_base)) begin
+                  line_rsp[port].Err <= 1'b1;
+               end else begin
+                  line_rsp[port].Ack <= 1'b1;
+                  for (int byte_idx = 0; byte_idx < 16; byte_idx++) begin
+                     line_rsp[port].Data[8*byte_idx+:8] <= memory[line_base + byte_idx];
+                     if (line_req[port].We)
+                        memory[line_base + byte_idx] = line_req[port].Data[8*byte_idx+:8];
+                  end
+               end
+            end
+         end
+         // Host I/O is observed where the core issues data writes, ahead of any L1D.
+         if (dut.core_data_req.Cyc && dut.core_data_req.Stb && !dut.core_data_rsp.Stall
+            && dut.core_data_req.We) begin
+            logic [31:0] base;
+            base = {dut.core_data_req.Adr[31:2], 2'b00};
+            if (base == tohost && dut.core_data_req.Data != 0) finish_test(dut.core_data_req.Data);
+            if (console_enabled && base == console && dut.core_data_req.Sel[0])
+               $write("%c", dut.core_data_req.Data[7:0]);
          end
          mtime <= mtime + 1;
          cycles++;

@@ -41,6 +41,8 @@ module riscv_exu #(
 ) (
    input logic clock,
    input logic reset,
+   // Pauses the bus watchdog (cache maintenance walks may stall requests).
+   input logic bus_pause,
    input wishbone_pkg::bus_rsp_t bus_rsp,
    output wishbone_pkg::bus_req_t bus_req,
    output logic bus_fault,
@@ -675,7 +677,7 @@ module riscv_exu #(
       .PD_BITS(PTAG_BITS), .ALU_UNITS(ALU_UNITS), .MD_UNITS(MD_UNITS),
       .CTL_UNIT(int'(UNIT_CTL)), .LSU_UNIT(int'(UNIT_LSU)), .MD_UNIT(int'(UNIT_MD))
    ) exec_stage (
-      .clock(clock), .reset(reset), .flush(flush),
+      .clock(clock), .reset(reset), .flush(flush), .bus_pause(bus_pause),
       .alu_valid(alu_exec_valid), .alu_idu(alu_idu), .alu_rs1(alu_rs1), .alu_rs2(alu_rs2),
       .ordered_valid(exec_valid[ORDERED_LANE]),
       .ordered_idu(ordered_exec.uop.idu), .ordered_rs1(ordered_exec.rs1), .ordered_rs2(ordered_exec.rs2),

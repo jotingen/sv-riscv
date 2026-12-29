@@ -8,6 +8,8 @@ module riscv_ptw #(
 ) (
    input logic clock,
    input logic reset,
+   // Pauses the bus watchdog (cache maintenance walks may stall requests).
+   input logic bus_pause,
    input riscv_pkg::walk_req_t ifu_walk_req,
    output logic ifu_walk_ready,
    output riscv_pkg::walk_rsp_t ifu_walk_rsp,
@@ -85,6 +87,7 @@ module riscv_ptw #(
    ) bus_driver (
       .clock(clock),
       .reset(reset),
+      .bus_pause(bus_pause),
       .flush(1'b0),
       .req_vld(pte_req_valid),
       .req_rnw(1'b1),

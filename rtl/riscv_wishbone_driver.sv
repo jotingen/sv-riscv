@@ -3,6 +3,7 @@
 //  - Err, Rty, or more than one of Ack/Err/Rty (protocol violation) is an error.
 //  - A cycle with no termination after TIMEOUT cycles is aborted (Cyc dropped) and
 //    answered with a timeout error; TIMEOUT = 0 disables the watchdog (max 4096).
+//    Cycles with bus_pause set are not counted.
 // Errors that no caller will consume (flushed requests), terminations with no
 // cycle outstanding, and an illegal FSM state are reported directly on ras_error.
 // fault is a sticky diagnostic of any Err/Rty.
@@ -12,6 +13,8 @@ module riscv_wishbone_driver #(
 ) (
    input logic clock,
    input logic reset,
+   // Pauses the bus watchdog (cache maintenance walks may stall requests).
+   input logic bus_pause,
    input logic flush,
    input logic req_vld,
    input logic req_rnw,
@@ -81,7 +84,7 @@ module riscv_wishbone_driver #(
    assign terminations = {bus_rsp.Rty, bus_rsp.Err, bus_rsp.Ack};
    assign terminated = terminations != 0;
    assign timed_out =
-        TIMEOUT != 0 && state == BUS && !(live && terminated)
+        TIMEOUT != 0 && state == BUS && !(live && terminated) && !bus_pause
       && wait_count >= 12'(TIMEOUT - 1);
    assign drop = discarded || flush;
 
@@ -161,7 +164,7 @@ module riscv_wishbone_driver #(
             BUS: begin
                if (flush) discarded <= 1'b1;
                if (bus_req.Stb && !bus_rsp.Stall) accepted <= 1'b1;
-               if (wait_count != '1) wait_count <= wait_count + 1'b1;
+               if (wait_count != '1 && !bus_pause) wait_count <= wait_count + 1'b1;
                if ((live && terminated) || timed_out) begin
                   if (bus_rsp.Err || bus_rsp.Rty) fault_seen <= 1'b1;
                   if (drop) begin

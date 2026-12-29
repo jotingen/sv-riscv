@@ -17,7 +17,9 @@ module riscv_sv32_tb;
    bit entered_handler = 0;
    bit passed = 0;
 
-   riscv_top #(.FETCH_LINES(1)) dut (.*);
+   riscv_top #(.FETCH_LINES(1)) dut (.line_inst_req(), .line_inst_rsp('0), .line_data_req(), .line_data_rsp('0),
+      .cache_flush_start(1'b0), .cache_flush_done(), .cache_clean_start(1'b0),
+      .cache_clean_first('0), .cache_clean_last('0), .cache_clean_done(), .l1_events(), .*);
 
    // Translation test program
    function automatic logic [31:0] instruction(input logic [31:0] addr);

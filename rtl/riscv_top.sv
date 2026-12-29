@@ -3,6 +3,11 @@
 // aborted with an access fault (0 disables; max 4096).
 // Fetch and data accesses are translated by Sv32 TLBs (riscv_mmu_port) that share
 // one page-table walker (riscv_ptw); PTE reads use the data bus.
+// Optional L1 caches (riscv_cache) serve physical addresses in the cacheable
+// window and refill over the 128-bit line ports; other addresses use the
+// Wishbone ports. With an L1D and no explicit RAM window, early (pipelined)
+// loads use the cacheable window. Requests stall during L1 reset and
+// maintenance walks; the bus watchdog does not count those cycles.
 module riscv_top #(
    parameter int BUS_TIMEOUT = 1024,
    // Optional side-effect-free physical RAM window with pipelined Wishbone reads.
@@ -11,6 +16,11 @@ module riscv_top #(
    // post-commit store buffer (STORE_BUFFER_DEPTH entries, at least 2).
    parameter logic [31:0] STORE_BUFFER_BASE = 0, STORE_BUFFER_BYTES = 0,
    parameter int STORE_BUFFER_DEPTH = 4,
+   // Optional side-effect-free cacheable window and L1 sizes in 16-byte lines
+   // (0 disables that cache).
+   parameter logic [31:0] CACHE_BASE = 0, CACHE_BYTES = 0,
+   parameter int L1I_LINES = 0,
+   parameter int L1D_LINES = 0,
    parameter bit PREDICT_BRANCHES = 1,
    parameter bit FETCH_LINES = 0,
    parameter int ALU_UNITS = 1
@@ -23,6 +33,17 @@ module riscv_top #(
    output wishbone_pkg::bus_req_t bus_inst_req,
    input wishbone_pkg::bus_rsp_t bus_data_rsp,
    output wishbone_pkg::bus_req_t bus_data_req,
+   // L1 line ports and maintenance (unused while both L1s are disabled)
+   output wishbone_pkg::dst_req_t line_inst_req,
+   input wishbone_pkg::dst_rsp_t line_inst_rsp,
+   output wishbone_pkg::dst_req_t line_data_req,
+   input wishbone_pkg::dst_rsp_t line_data_rsp,
+   input logic cache_flush_start,
+   output logic cache_flush_done,
+   input logic cache_clean_start,
+   input logic [31:4] cache_clean_first, cache_clean_last,
+   output logic cache_clean_done,
+   output riscv_pkg::l1_events_t l1_events,
    output logic bus_inst_fault,
    output logic bus_data_fault,
    output logic unsupported_instruction,
@@ -63,6 +84,13 @@ module riscv_top #(
    logic br_invalidate;
    riscv_pkg::br_update_t br_update;
    riscv_pkg::ras_error_t ifu_ras, exu_ras, ptw_ras;
+   wishbone_pkg::bus_req_t core_inst_req, core_data_req;
+   wishbone_pkg::bus_rsp_t core_inst_rsp, core_data_rsp;
+   logic core_inst_line_valid, fence_i_retire, cache_busy;
+   logic [127:0] core_inst_line_data;
+   localparam bit EARLY_CACHE_READS = L1D_LINES != 0 && RAM_BYTES == 0;
+   localparam logic [31:0] EXU_RAM_BASE = EARLY_CACHE_READS ? CACHE_BASE : RAM_BASE;
+   localparam logic [31:0] EXU_RAM_BYTES = EARLY_CACHE_READS ? CACHE_BYTES : RAM_BYTES;
 
    // Error aggregation
    // One RERI event per cycle; the most severe wins and a dropped one sets lost.
@@ -70,12 +98,13 @@ module riscv_top #(
    assign bus_data_fault = lsu_bus_fault || ptw_bus_fault;
 
    // Address translation and frontend invalidation
+   assign fence_i_retire =
+        retire
+      & (rvfi[0].insn[14:12] == 3'b001)
+      & (rvfi[0].insn[6:0] == 7'h0f);
    assign br_invalidate =
         tlb_flush
-      | (  retire
-         & (rvfi[0].insn[14:12] == 3'b001)
-         & (rvfi[0].insn[6:0] == 7'h0f)
-        );
+      | fence_i_retire;
 
    // Translation contexts. Fetch translates in S and U; data accesses use MPP as
    // their privilege when mstatus.MPRV is set in M-mode. Any satp write flushes the
@@ -119,9 +148,10 @@ module riscv_top #(
    ) riscv_ifu (
       .clock(clock),
       .reset(reset),
-      .bus_rsp(bus_inst_rsp),
-      .bus_line_valid(bus_inst_line_valid), .bus_line_data(bus_inst_line_data),
-      .bus_req(bus_inst_req),
+      .bus_pause(cache_busy),
+      .bus_rsp(core_inst_rsp),
+      .bus_line_valid(core_inst_line_valid), .bus_line_data(core_inst_line_data),
+      .bus_req(core_inst_req),
       .bus_fault(bus_inst_fault),
       .ras_error(ifu_ras),
       .mmu(ifu_mmu),
@@ -149,12 +179,13 @@ module riscv_top #(
       .idu(idu)
    );
    riscv_exu #(
-      .BUS_TIMEOUT(BUS_TIMEOUT), .RAM_BASE(RAM_BASE), .RAM_BYTES(RAM_BYTES),
+      .BUS_TIMEOUT(BUS_TIMEOUT), .RAM_BASE(EXU_RAM_BASE), .RAM_BYTES(EXU_RAM_BYTES),
       .STORE_BUFFER_BASE(STORE_BUFFER_BASE), .STORE_BUFFER_BYTES(STORE_BUFFER_BYTES),
       .STORE_BUFFER_DEPTH(STORE_BUFFER_DEPTH), .SPECULATE_ALU(FETCH_LINES), .ALU_UNITS(ALU_UNITS)
    ) riscv_exu (
       .clock(clock),
       .reset(reset),
+      .bus_pause(cache_busy),
       .bus_rsp(lsu_bus_rsp),
       .bus_req(lsu_bus_req),
       .bus_fault(lsu_bus_fault),
@@ -195,6 +226,7 @@ module riscv_top #(
    ) riscv_ptw (
       .clock(clock),
       .reset(reset),
+      .bus_pause(cache_busy),
       .ifu_walk_req(ifu_walk_req),
       .ifu_walk_ready(ifu_walk_ready),
       .ifu_walk_rsp(ifu_walk_rsp),
@@ -203,9 +235,42 @@ module riscv_top #(
       .lsu_walk_rsp(lsu_walk_rsp),
       .lsu_bus_req(lsu_bus_req),
       .lsu_bus_rsp(lsu_bus_rsp),
-      .bus_req(bus_data_req),
-      .bus_rsp(bus_data_rsp),
+      .bus_req(core_data_req),
+      .bus_rsp(core_data_rsp),
       .bus_fault(ptw_bus_fault),
       .ras_error(ptw_ras)
+   );
+
+   // Optional L1 caches
+   riscv_cache #(
+      .BASE(CACHE_BASE), .BYTES(CACHE_BYTES), .L1I_LINES(L1I_LINES), .L1D_LINES(L1D_LINES)
+   ) riscv_cache (
+      .clock(clock),
+      .reset(reset),
+      .fence_i(fence_i_retire),
+      .inst_req(core_inst_req),
+      .inst_rsp(core_inst_rsp),
+      .inst_line_valid(core_inst_line_valid),
+      .inst_line_data(core_inst_line_data),
+      .data_req(core_data_req),
+      .data_rsp(core_data_rsp),
+      .bus_inst_req(bus_inst_req),
+      .bus_inst_rsp(bus_inst_rsp),
+      .bus_inst_line_valid(bus_inst_line_valid),
+      .bus_inst_line_data(bus_inst_line_data),
+      .bus_data_req(bus_data_req),
+      .bus_data_rsp(bus_data_rsp),
+      .line_inst_req(line_inst_req),
+      .line_inst_rsp(line_inst_rsp),
+      .line_data_req(line_data_req),
+      .line_data_rsp(line_data_rsp),
+      .flush_start(cache_flush_start),
+      .flush_done(cache_flush_done),
+      .clean_start(cache_clean_start),
+      .clean_first(cache_clean_first),
+      .clean_last(cache_clean_last),
+      .clean_done(cache_clean_done),
+      .events(l1_events),
+      .busy(cache_busy)
    );
 endmodule : riscv_top

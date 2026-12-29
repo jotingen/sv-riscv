@@ -6,6 +6,8 @@ module riscv_ram_reads #(
    parameter int TIMEOUT = 1024
 ) (
    input logic clock, reset, flush,
+   // Pauses the bus watchdog (cache maintenance walks may stall requests).
+   input logic bus_pause,
    input logic req_valid,
    output logic req_ready,
    input logic [31:0] req_addr,
@@ -56,7 +58,7 @@ module riscv_ram_reads #(
    assign live = busy && (sent != 0 || accept);
    assign terms = {bus_rsp.Rty, bus_rsp.Err, bus_rsp.Ack};
    assign terminated = live && terms != 0;
-   assign timeout = TIMEOUT != 0 && busy && !terminated && at_limit;
+   assign timeout = TIMEOUT != 0 && busy && !terminated && at_limit && !bus_pause;
    assign finish = terminated || timeout;
    assign remaining = count - 2'(finish);
    assign wait_inc = wait_count != '1 ? wait_count + 1'b1 : wait_count;
@@ -103,7 +105,7 @@ module riscv_ram_reads #(
          if (finish || !busy) begin
             wait_count <= '0;
             at_limit <= LIMIT == 0;
-         end else begin
+         end else if (!bus_pause) begin
             wait_count <= wait_inc;
             at_limit <= wait_inc >= LIMIT;
          end

@@ -1,0 +1,85 @@
+// Routes a pipelined Wishbone master to a cached target (addresses in
+// [BASE, BASE + BYTES)) or an uncached target. Requests to one target may
+// overlap, but a request to the other target is stalled until every
+// outstanding request has terminated, so responses stay in request order.
+// hold stalls new cached requests (for example during cache maintenance).
+// Dropping Cyc abandons outstanding requests.
+module riscv_bus_split #(
+   parameter logic [31:0] BASE = 0, BYTES = 0
+) (
+   input logic clock,
+   input logic reset,
+   input logic hold,
+   input wishbone_pkg::bus_req_t bus_req,
+   output wishbone_pkg::bus_rsp_t bus_rsp,
+   output wishbone_pkg::bus_req_t cached_req,
+   input wishbone_pkg::bus_rsp_t cached_rsp,
+   output wishbone_pkg::bus_req_t uncached_req,
+   input wishbone_pkg::bus_rsp_t uncached_rsp,
+   // The current or most recent response came from the cached target.
+   output logic rsp_cached
+);
+   logic [1:0] count;
+   logic cur_cached, sel_cached, blocked, accept, terminated;
+   wishbone_pkg::bus_rsp_t target_rsp, stall_rsp;
+
+   assign sel_cached = bus_req.Adr - BASE < BYTES;
+   // A request may not switch targets while responses are outstanding.
+   assign blocked =
+        (  (count != 0)
+         & (sel_cached != cur_cached)
+        )
+      | (  sel_cached
+         & hold
+        );
+   assign rsp_cached = count != 0 ? cur_cached : sel_cached;
+
+   always_comb begin
+      cached_req = bus_req;
+      uncached_req = bus_req;
+      cached_req.Cyc =
+           bus_req.Cyc
+         & (  count != 0 ? cur_cached
+            : sel_cached
+           );
+      uncached_req.Cyc =
+           bus_req.Cyc
+         & (  count != 0 ? !cur_cached
+            : !sel_cached
+           );
+      cached_req.Stb =
+           cached_req.Cyc
+         & bus_req.Stb
+         & sel_cached
+         & ~blocked;
+      uncached_req.Stb =
+           uncached_req.Cyc
+         & bus_req.Stb
+         & !sel_cached
+         & ~blocked;
+   end
+
+   always_comb begin
+      target_rsp = rsp_cached ? cached_rsp : uncached_rsp;
+      stall_rsp = sel_cached ? cached_rsp : uncached_rsp;
+      bus_rsp = target_rsp;
+      bus_rsp.Stall = blocked || stall_rsp.Stall;
+   end
+
+   assign accept = bus_req.Cyc && bus_req.Stb && !bus_rsp.Stall;
+   assign terminated =
+        (  (count != 0)
+         | accept
+        )
+      & (  target_rsp.Ack
+         | target_rsp.Err
+         | target_rsp.Rty
+        );
+
+   always_ff @(posedge clock) begin
+      if (reset || !bus_req.Cyc) count <= '0;
+      else count <= count + 2'(accept) - 2'(terminated);
+      if (accept) cur_cached <= sel_cached;
+      if (reset) cur_cached <= 1'b0;
+   end
+endmodule

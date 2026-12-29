@@ -26,6 +26,7 @@ module riscv_exu_lsu_tb;
    logic [31:0] mem_word;
    integer bus_beats;
 
+   logic bus_pause = 1'b0;
    riscv_exu_lsu dut (.*);
    always #5 clock = ~clock;
    // Every bus error here is consumed by its access, so the driver reports none itself.

@@ -7,6 +7,8 @@ module riscv_exu_lsu #(
 ) (
    input logic clock,
    input logic reset,
+   // Pauses the bus watchdog (cache maintenance walks may stall requests).
+   input logic bus_pause,
    input wishbone_pkg::bus_rsp_t bus_rsp,
    output wishbone_pkg::bus_req_t bus_req,
    output logic bus_fault,
@@ -109,6 +111,7 @@ module riscv_exu_lsu #(
    ) mmu_port (
       .clock(clock),
       .reset(reset),
+      .bus_pause(bus_pause),
       .flush(1'b0),
       .mmu(mmu),
       .tlb_flush(tlb_flush),

@@ -29,7 +29,9 @@ module riscv_store_buffer_tb;
 
    riscv_top #(
       .BUS_TIMEOUT(64), .FETCH_LINES(1), .STORE_BUFFER_BASE(0), .STORE_BUFFER_BYTES(WINDOW)
-   ) dut (.*);
+   ) dut (.line_inst_req(), .line_inst_rsp('0), .line_data_req(), .line_data_rsp('0),
+      .cache_flush_start(1'b0), .cache_flush_done(), .cache_clean_start(1'b0),
+      .cache_clean_first('0), .cache_clean_last('0), .cache_clean_done(), .l1_events(), .*);
    bind riscv_top riscv_assert riscv_assert_inst (.*);
    always #5 clock = ~clock;
 

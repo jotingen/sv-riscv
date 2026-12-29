@@ -382,4 +382,28 @@ package riscv_pkg;
       logic mem_extamo;
    } rvfi_t;
 
+   // Per-cycle L1 cache events for performance counters. Lookup results and
+   // line-transfer starts pulse once per event; *_busy and stall (a presented
+   // request held by Stall) are asserted per cycle. outstanding counts accepted
+   // requests not yet answered.
+   typedef struct packed {
+      logic [1:0] outstanding;
+      logic rd_hit;
+      logic rd_miss;
+      logic wr_hit;
+      logic wr_miss;
+      logic fill;
+      logic victim_wb;
+      logic clean_wb;
+      logic fill_busy;
+      logic victim_busy;
+      logic clean_busy;
+      logic stall;
+   } l1_cache_events_t;
+
+   typedef struct packed {
+      l1_cache_events_t d;
+      l1_cache_events_t i;
+   } l1_events_t;
+
 endpackage : riscv_pkg
