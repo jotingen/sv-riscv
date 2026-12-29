@@ -99,12 +99,15 @@ module riscv_tests_tb
    wishbone_pkg::dst_req_t line_pending[2];
    logic measure = 0, measure_started = 0;
    logic [31:0] measure_start_pc, measure_end_pc;
-   longint unsigned measure_start_cycle, measure_start_retired;
+   longint unsigned measure_start_cycle, measure_start_retired, measure_data_walks;
 
    riscv_top #(
       .BUS_TIMEOUT(USE_BUS_TIMEOUT), .PIPELINED_STORES(USE_STORE_PIPELINE),
       .RAM_BYTES(USE_RAM_BYTES), .STORE_BUFFER_BYTES(USE_STORE_BUFFER_BYTES),
       .CACHE_BYTES(USE_CACHE_BYTES), .L1I_LINES(USE_L1_LINES), .L1D_LINES(USE_L1_LINES),
+`ifdef DTLB_ENTRIES
+      .DTLB_ENTRIES(`DTLB_ENTRIES),
+`endif
       .FETCH_LINES(USE_FETCH_LINES), .ALU_UNITS(USE_ALU_UNITS)
    ) dut (.*);
    bind riscv_top riscv_assert riscv_assert_inst (.*);
@@ -226,17 +229,20 @@ module riscv_tests_tb
             if (measure && rvfi[0].pc_rdata == measure_start_pc) begin
                measure_start_cycle = cycles;
                measure_start_retired = retired;
+               measure_data_walks = 0;
                measure_started = 1;
             end
             if (measure && rvfi[0].pc_rdata == measure_end_pc) begin
                if (!measure_started) $fatal(1, "benchmark end before start");
-               $display("Benchmark window: %0d cycles, %0d instructions",
-                        cycles - measure_start_cycle, retired - measure_start_retired);
+               $display("Benchmark window: %0d cycles, %0d instructions, %0d data page walks",
+                        cycles - measure_start_cycle, retired - measure_start_retired, measure_data_walks);
+               measure_started = 0;
             end
             if (trace)
                $display("%0d pc=%h insn=%h rd=x%0d=%h trap=%b next=%h", retired, rvfi[0].pc_rdata,
                         rvfi[0].insn, rvfi[0].rd_addr, rvfi[0].rd_wdata, rvfi[0].trap, rvfi[0].pc_wdata);
          end
+         if (measure_started && dut.lsu_walk_req.valid && dut.lsu_walk_ready) measure_data_walks++;
          if (cycles > timeout)
             events.hang($sformatf("%s: timeout after %0d cycles, %0d retirements", name, cycles, retired));
       end
@@ -259,6 +265,29 @@ module riscv_tests_tb
    longint unsigned iq_backlog = 0;
    int unsigned drain_outstanding = 0, drain_overlapped = 0;
    logic refilling = 0;
+
+   typedef enum int {
+      FE_RESTART, FE_DECODE, FE_LINE_INSTALL, FE_WORD_FEED, FE_L1I_MISS, FE_DISCARD,
+      FE_BUS_ACK, FE_BUS_WAIT, FE_LAUNCH, FE_TRANSLATION, FE_OTHER, FE_COUNT
+   } frontend_cause_t;
+   typedef enum int {FE_STREAM, FE_REPLAY, FE_REDIRECT, FE_FLUSH, FE_CONTEXT_COUNT} frontend_context_t;
+   frontend_context_t frontend_context = FE_STREAM;
+   longint unsigned empty_idu[FE_COUNT][FE_CONTEXT_COUNT];
+   longint unsigned empty_rob[FE_COUNT];
+
+   function automatic frontend_cause_t frontend_cause();
+      if (dut.riscv_exu.flush || dut.riscv_ifu.restart) return FE_RESTART;
+      if (dut.ifu_vld) return FE_DECODE;
+      if (dut.riscv_ifu.take_line && dut.riscv_ifu.rsp_ack) return FE_LINE_INSTALL;
+      if (dut.riscv_ifu.feed_accept) return FE_WORD_FEED;
+      if (l1_events.i.rd_miss || l1_events.i.fill_busy) return FE_L1I_MISS;
+      if (dut.riscv_ifu.mmu_port.bus_driver.discarded && dut.core_inst_req.Cyc) return FE_DISCARD;
+      if (dut.core_inst_req.Cyc) return dut.core_inst_rsp.Ack ? FE_BUS_ACK : FE_BUS_WAIT;
+      if (dut.riscv_ifu.req_ack) return FE_LAUNCH;
+      if (dut.riscv_ifu.mmu_port.walk_now || dut.ifu_walk_req.valid || !dut.riscv_ifu.mmu_port.forward)
+         return FE_TRANSLATION;
+      return FE_OTHER;
+   endfunction
 
    // Performance counters and report
    function automatic logic prof_available(input int src);
@@ -325,8 +354,19 @@ module riscv_tests_tb
          if (!dut.riscv_exu.dispatch && !dut.riscv_exu.idu_vld && !dut.riscv_exu.flush) begin
             if (refilling) prof[F_REFILL]++; else prof[F_STEADY]++;
          end
-         if (bus_inst_req.Cyc && bus_inst_req.Stb) prof[F_FETCH_REQ]++;
-         if (bus_inst_rsp.Ack) prof[F_FETCH_ACK]++;
+         if (!dut.riscv_exu.dispatch && !dut.idu_vld) begin
+            frontend_cause_t cause;
+            cause = frontend_cause();
+            empty_idu[cause][frontend_context]++;
+            if (dut.riscv_exu.rob_empty) empty_rob[cause]++;
+         end
+         // Redirect context lasts until the IFU delivers the first new instruction.
+         if (dut.riscv_exu.flush) frontend_context = FE_FLUSH;
+         else if (dut.riscv_ifu.predict_redirect)
+            frontend_context = dut.riscv_ifu.replay_line ? FE_REPLAY : FE_REDIRECT;
+         else if (dut.ifu_vld && dut.ifu_ready) frontend_context = FE_STREAM;
+         if (dut.core_inst_req.Cyc && dut.core_inst_req.Stb) prof[F_FETCH_REQ]++;
+         if (dut.core_inst_rsp.Ack) prof[F_FETCH_ACK]++;
          for (int u = 0; u < dut.riscv_exu.ALU_UNITS; u++) begin
             if (dut.riscv_exu.alu_branch_valid[u]) begin
                prof[F_BRANCH]++;
@@ -359,10 +399,24 @@ module riscv_tests_tb
             "frontend empty: steady state", "fetch request cycles (Cyc&Stb)", "fetch beats acknowledged",
             "branches/jumps resolved", "branch/jump prediction misses"
          };
+      string frontend_names[FE_COUNT] =
+         '{
+            "flush/restart", "IFU instruction ready (IDU handoff)", "fetch line install",
+            "word to halfword buffer", "L1I miss/refill", "discarded bus request",
+            "instruction bus Ack", "instruction bus wait", "IFU request launch",
+            "instruction translation/fault", "other"
+         };
       $display("EXU profile (%0d cycles, ALU_UNITS=%0d MD_UNITS=%0d):", cycles,
                dut.riscv_exu.ALU_UNITS, dut.riscv_exu.MD_UNITS);
       for (int p = 0; p < P_COUNT; p++)
          $display("  %-44s %10d  %5.1f%%", names[p], prof[p], 100.0 * prof[p] / cycles);
+      $display("Frontend empty breakdown (cycles; ROB empty is a subset of IDU empty):");
+      $display("  %-40s %10s %10s %10s %10s %10s",
+               "Immediate cause", "stream", "replay", "redirect", "flush", "ROB empty");
+      for (int f = 0; f < FE_COUNT; f++)
+         $display("  %-40s %10d %10d %10d %10d %10d", frontend_names[f],
+                  empty_idu[f][FE_STREAM], empty_idu[f][FE_REPLAY],
+                  empty_idu[f][FE_REDIRECT], empty_idu[f][FE_FLUSH], empty_rob[f]);
       $display("  ready queued ALU ops per cycle: 0=%0d 1=%0d 2=%0d 3+=%0d",
                ready_hist[0], ready_hist[1], ready_hist[2], ready_hist[3]);
       $display("  ready ALU ops left waiting for an ALU lane (op-cycles): %0d", iq_backlog);

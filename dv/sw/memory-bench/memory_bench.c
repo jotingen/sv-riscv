@@ -28,7 +28,10 @@ static void copy_words(volatile uint32_t *to, const volatile uint32_t *from)
 #endif
 
 #ifdef SV32
-enum { PAGES = 24, PAGE_WORDS = 1024, CHASES = PAGES * 32 };
+#ifndef SV32_PAGES
+#define SV32_PAGES 24
+#endif
+enum { PAGES = SV32_PAGES, PAGE_WORDS = 1024, CHASES = 768 };
 static uint32_t root[1024] __attribute__((aligned(4096)));
 static uint32_t leaves[1024] __attribute__((aligned(4096)));
 static uint32_t pages[PAGES * PAGE_WORDS] __attribute__((aligned(4096)));

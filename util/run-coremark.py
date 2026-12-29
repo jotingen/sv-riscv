@@ -47,7 +47,8 @@ def build_simulator(args):
                  *(["STORE_BUFFER"] if args.store_buffer else []),
                  *([f"STORE_PIPELINE={args.store_pipeline}"] if args.store_pipeline is not None else []),
                  *(["NO_RAM_READS"] if args.no_ram_reads else []),
-                 *([f"L1_LINES={args.l1_lines}"] if args.l1_lines else [])])
+                 *([f"L1_LINES={args.l1_lines}"] if args.l1_lines else []),
+                 *([f"DTLB_ENTRIES={args.dtlb_entries}"] if args.dtlb_entries is not None else [])])
     print(exe)
 
 
@@ -142,13 +143,14 @@ def main():
                         help="disable pipelined RAM reads (every load waits for the ROB head)")
     parser.add_argument("--l1-lines", type=int, default=0,
                         help="cache the test memory in L1I/L1D caches of this many 16-byte lines")
+    parser.add_argument("--dtlb-entries", type=int, help="override the core's data TLB capacity")
     parser.add_argument("-j", "--jobs", type=int, default=min(os.cpu_count() or 1, 8))
     parser.add_argument("--gcc", default=os.getenv("RISCV_GCC"))
     parser.add_argument("--source", type=Path, help="reuse a clean checkout at the pinned revision")
     parser.add_argument("--mode", choices=CRCS, default="performance")
     parser.add_argument("--iterations", type=int, default=1)
     parser.add_argument("--cycles", type=int, default=20_000_000)
-    parser.add_argument("--profile", action="store_true", help="print EXU stall and unit-utilization counts")
+    parser.add_argument("--profile", action="store_true", help="print frontend and EXU stall counts")
     args = parser.parse_args()
     args.mdir_given = args.mdir is not None
     if args.mdir:
@@ -162,9 +164,12 @@ def main():
         args.mdir = args.mdir.with_name(args.mdir.name + "-sb" * args.store_buffer
                                         + "-noram" * args.no_ram_reads
                                         + (f"-l1x{args.l1_lines}" if args.l1_lines else "")
+                                        + (f"-dtlb{args.dtlb_entries}" if args.dtlb_entries is not None else "")
                                         + (f"-pipe{args.store_pipeline}" if args.store_pipeline is not None else ""))
     if args.l1_lines and (args.l1_lines < 2 or args.l1_lines & (args.l1_lines - 1)):
         parser.error("L1 lines must be a power of two of at least 2")
+    if args.dtlb_entries is not None and args.dtlb_entries < 1:
+        parser.error("--dtlb-entries must be positive")
     if (args.jobs < 1 or args.alu_units < 1 or not 0 < args.iterations < 2**31
        or not 0 < args.cycles < 2**32):
         parser.error("jobs, ALU units, iterations and cycles must be positive and fit their counters")

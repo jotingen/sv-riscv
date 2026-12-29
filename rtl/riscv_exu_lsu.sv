@@ -3,7 +3,8 @@
 // beat; the core is single-hart and serialized, so no other hart can interleave.
 // Addresses are virtual: riscv_mmu_port translates each beat under Sv32.
 module riscv_exu_lsu #(
-   parameter int BUS_TIMEOUT = 1024
+   parameter int BUS_TIMEOUT = 1024,
+   parameter int DTLB_ENTRIES = 8
 ) (
    input logic clock,
    input logic reset,
@@ -106,6 +107,7 @@ module riscv_exu_lsu #(
    // LR checks load permission; SC and both AMO beats need store permission.
    riscv_mmu_port #(
       .TIMEOUT(BUS_TIMEOUT),
+      .TLB_ENTRIES(DTLB_ENTRIES),
       .UNIT(riscv_pkg::RAS_UNIT_LSU_BUS),
       .FETCH(1'b0)
    ) mmu_port (

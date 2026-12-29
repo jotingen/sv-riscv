@@ -26,6 +26,7 @@
 //    architectural PC.
 module riscv_exu #(
    parameter int BUS_TIMEOUT = 1024,
+   parameter int DTLB_ENTRIES = 8,
    parameter logic [31:0] RAM_BASE = 0, RAM_BYTES = 0,
    parameter logic [31:0] STORE_BUFFER_BASE = 0, STORE_BUFFER_BYTES = 0,
    parameter int STORE_BUFFER_DEPTH = 4,
@@ -672,7 +673,7 @@ module riscv_exu #(
       .exec_valid(exec_valid), .exec_uop(exec_payload), .rs1(exec_rs1), .rs2(exec_rs2)
    );
    riscv_exu_execute #(
-      .BUS_TIMEOUT(BUS_TIMEOUT), .RAM_BASE(RAM_BASE), .RAM_BYTES(RAM_BYTES),
+      .BUS_TIMEOUT(BUS_TIMEOUT), .DTLB_ENTRIES(DTLB_ENTRIES), .RAM_BASE(RAM_BASE), .RAM_BYTES(RAM_BYTES),
       .STORE_BUFFER_BASE(STORE_BUFFER_BASE), .STORE_BUFFER_BYTES(STORE_BUFFER_BYTES),
       .STORE_BUFFER_DEPTH(STORE_BUFFER_DEPTH), .PIPELINED_STORES(PIPELINED_STORES), .TAG_BITS(TAG_BITS),
       .PD_BITS(PTAG_BITS), .ALU_UNITS(ALU_UNITS), .MD_UNITS(MD_UNITS),

@@ -88,6 +88,7 @@ def main():
     parser.add_argument("--no-bus-timeout", action="store_true", help="match the SoC with the bus watchdog disabled")
     parser.add_argument("--l1-lines", type=int, default=0,
                         help="cache the 256 KiB CoreMark window in L1I/L1D caches of this many 16-byte lines each")
+    parser.add_argument("--dtlb-entries", type=int, help="override the core's data TLB capacity")
     args = parser.parse_args()
     if args.goal_mhz <= 0:
         parser.error("--goal-mhz must be positive")
@@ -95,6 +96,8 @@ def main():
         parser.error("--ram-bytes must be a nonnegative multiple of four below 2**32")
     if args.l1_lines and (args.l1_lines < 2 or args.l1_lines & (args.l1_lines - 1)):
         parser.error("--l1-lines must be a power of two of at least 2")
+    if args.dtlb_entries is not None and args.dtlb_entries < 1:
+        parser.error("--dtlb-entries must be positive")
     try:
         tool = Path(quartus())
         ref = None
@@ -123,6 +126,9 @@ def main():
         if args.l1_lines:
             config += f"-l1x{args.l1_lines}"
             parameters.update(CACHE_BYTES=COREMARK_MEMORY_BYTES, L1I_LINES=args.l1_lines, L1D_LINES=args.l1_lines)
+        if args.dtlb_entries is not None:
+            config += f"-dtlb{args.dtlb_entries}"
+            parameters["DTLB_ENTRIES"] = args.dtlb_entries
         results = WORK / ("elaborate" if args.elaborate else "fit") / (ref[:12] if ref else "worktree") / config
         results.mkdir(parents=True, exist_ok=True)
         report = results / f"{PROJECT}.sta.rpt"

@@ -7,6 +7,7 @@
 // buffer; other serial accesses and control operations wait for it to empty.
 module riscv_exu_execute #(
    parameter int BUS_TIMEOUT = 1024,
+   parameter int DTLB_ENTRIES = 8,
    parameter logic [31:0] RAM_BASE = 0, RAM_BYTES = 0,
    parameter logic [31:0] STORE_BUFFER_BASE = 0, STORE_BUFFER_BYTES = 0,
    parameter int STORE_BUFFER_DEPTH = 4,
@@ -701,7 +702,7 @@ module riscv_exu_execute #(
          riscv_pkg::ras_merge(lsu_serial_bus_ras, ram_bus_ras),
          riscv_pkg::ras_merge(drain_ras, drain_driver_ras)
       );
-   riscv_exu_lsu #(.BUS_TIMEOUT(BUS_TIMEOUT)) serial_lsu (
+   riscv_exu_lsu #(.BUS_TIMEOUT(BUS_TIMEOUT), .DTLB_ENTRIES(DTLB_ENTRIES)) serial_lsu (
       .clock(clock), .reset(reset), .bus_pause(bus_pause), .idu_vld(serial_start),
       .idu(mem_queue[0].idu), .rs1_data(mem_queue[0].rs1), .rs2_data(mem_queue[0].rs2),
       .mmu(lsu_mmu), .tlb_flush(tlb_flush), .reservation_clear(reservation_clear),

@@ -24,7 +24,8 @@ module riscv_top #(
    parameter int L1D_LINES = 0,
    parameter bit PREDICT_BRANCHES = 1,
    parameter bit FETCH_LINES = 0,
-   parameter int ALU_UNITS = 1
+   parameter int ALU_UNITS = 1,
+   parameter int DTLB_ENTRIES = 32
 ) (
    input logic clock,
    input logic reset,
@@ -185,7 +186,8 @@ module riscv_top #(
       .idu(idu)
    );
    riscv_exu #(
-      .BUS_TIMEOUT(BUS_TIMEOUT), .RAM_BASE(EXU_RAM_BASE), .RAM_BYTES(EXU_RAM_BYTES),
+      .BUS_TIMEOUT(BUS_TIMEOUT), .DTLB_ENTRIES(DTLB_ENTRIES),
+      .RAM_BASE(EXU_RAM_BASE), .RAM_BYTES(EXU_RAM_BYTES),
       .STORE_BUFFER_BASE(STORE_BUFFER_BASE), .STORE_BUFFER_BYTES(STORE_BUFFER_BYTES),
       .STORE_BUFFER_DEPTH(STORE_BUFFER_DEPTH), .PIPELINED_STORES(CACHE_STORE_PIPELINE),
       .SPECULATE_ALU(FETCH_LINES), .ALU_UNITS(ALU_UNITS)

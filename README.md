@@ -595,6 +595,16 @@ python util\run-coremark.py --fetch-lines --no-ram-reads --store-buffer --l1-lin
 python util\run-coremark.py --fetch-lines --no-ram-reads --store-buffer --l1-lines 512 --mode validation
 ```
 
+Add `--profile` to see why decode had nothing to dispatch: the report splits
+cycles by pipeline stage and by ordinary fetch, same-line branch
+replay, cross-line predicted redirect, or recovery after a flush. The `ROB
+empty` column counts only those cycles in which no older work remained.
+In the three-iteration 512-line run, cross-line predicted redirects accounted
+for 687,309 of 1,023,941 decode-empty cycles, while L1I misses and refills
+accounted for only 3,210. The first optimization to try is feeding the target
+word into the halfword buffer as the target line is installed, rather than
+waiting for the next cycle.
+
 VS Code provides **Build: CPU simulator (Verilator)** and **CoreMark**
 tasks for both performance and validation. Each smoke task runs one
 iteration. Each full-run task runs 750 iterations with a 1.1-billion-cycle
@@ -610,6 +620,7 @@ score requires at least 10 guest seconds (one billion cycles at the harness's
 ```powershell
 python util\run-memory-bench.py
 python util\run-memory-bench.py --reuse-simulator --workload render --line-delay 0
+python util\run-memory-bench.py --drain pipelined --workload sv32-fit --workload sv32-mid --workload sv32 --dtlb-entries 8 --dtlb-entries 16 --dtlb-entries 32
 ```
 
 The suite compares single-outstanding and pipelined store draining with 8 KiB
@@ -617,14 +628,32 @@ L1I/L1D, a four-entry store buffer, and a fixed backing-memory delay (eight
 additional cycles by default). It measures a 64 KiB copy and shuffled table
 lookups for Doom startup, strided column stores and a 64 KiB copy for rendering,
 and dependent loads across 24 Sv32 pages in supervisor mode for Linux. The
-runner checks the results and reports cycles and retired instructions between
-guest markers, excluding initialization and result checking. Profiles and
-images are under `build\memory-bench`. These are workload proxies, not a model
-of the DE10-Nano's DDR controller or display.
+runner checks the results and reports cycles, retired instructions and accepted
+data page-table walks between guest markers, excluding initialization and
+result checking. The optional `sv32-fit` and `sv32-mid` workloads run the same
+768 dependent loads across 6 and 12 pages, respectively. Compare TLB sizes on
+the same workload: changing the number of pages also changes the data-cache
+working set. Profiles and images are under `build\memory-bench`. These are
+workload proxies, not a model of the DE10-Nano's DDR controller or display.
 
 With the default line delay, pipelined draining cut startup cycles from
 461,963 to 429,212 (7.1%) and rendering cycles from 622,658 to 557,136 (10.5%).
 The timed Sv32 pointer chase was unchanged at 32,045 cycles.
+
+With the same delay and pipelined draining, the DTLB sweep gives these
+**cycles / data page walks** for the same 768 loads in each run:
+
+| Sv32 working set | 8 entries | 16 entries | 32 entries (default) |
+| --- | ---: | ---: | ---: |
+| 6 pages | 20,124 / 6 | 20,124 / 6 | 20,124 / 6 |
+| 12 pages | 33,325 / 768 | 20,221 / 12 | 20,221 / 12 |
+| 24 pages | 32,045 / 768 | 32,045 / 768 | 20,389 / 24 |
+
+These are proxy cycle counts, not Linux boot measurements. `DTLB_ENTRIES=8`
+selects the smaller configuration. On the cached Cyclone V timing project,
+Quartus synthesis went from 27,888 to 27,986 combinational ALUTs and from
+25,600 to 26,802 registers, with unchanged block memory use. Pass
+`--dtlb-entries 8` or `--dtlb-entries 32` to the Quartus runner to compare.
 
 ### Quartus timing on Cyclone V
 
@@ -711,8 +740,9 @@ not gameplay or board timing.
 
 ## Known gaps
 
-- Sv32 supports 4 KiB and 4 MiB pages using separate 8-entry instruction and
-  data TLBs and a shared page-table walker. `SFENCE.VMA` and `satp` writes flush
+- Sv32 supports 4 KiB and 4 MiB pages using an 8-entry instruction TLB, a
+  configurable data TLB (`riscv_top.DTLB_ENTRIES`, default 32), and a shared
+  page-table walker. `SFENCE.VMA` and `satp` writes flush
   both TLBs in full; there are no ASIDs. Svade faults on unset accessed/dirty
   bits rather than updating PTEs in hardware. The physical bus is limited to
   32 bits; PMP is not implemented.
