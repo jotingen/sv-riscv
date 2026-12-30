@@ -22,7 +22,7 @@ module riscv_csr_tb;
    logic [1:0] priv;
    csr_regs_t regs;
 
-   riscv_csr dut (.*);
+   riscv_csr dut (.fp_commit(1'b0), .fp_flags('0), .*);
    always #5 clock = ~clock;
 
    // Result checker
@@ -71,7 +71,7 @@ module riscv_csr_tb;
       regs = csr_write(regs, CSR_ADDR_MISA, '0);
       check(regs.misa == CSR_MISA_RESET, "misa is writable");
       regs = csr_write(regs, CSR_ADDR_MSTATUS, '1);
-      check(regs.mstatus == 32'h007e_19aa, "mstatus writable bits");
+      check(regs.mstatus == 32'h007e_79aa, "mstatus writable bits");
       regs = csr_write(regs, CSR_ADDR_MTVEC, 32'h0000_1001);
       check(regs.mtvec.BASE == 30'h400 && regs.mtvec.MODE == 2'd1, "mtvec vectored write");
       regs = csr_write(regs, CSR_ADDR_MTVEC, 32'h0000_2002);
@@ -80,6 +80,8 @@ module riscv_csr_tb;
       repeat (2) @(negedge clock);
       reset = 0;
       check(csr == CSR_RESET, "riscv_csr reset value");
+      write_csr(CSR_ADDR_MSTATUS, 32'h0000_7800);
+      check(csr.mstatus == 32'h0000_1800, "mstatus.FS must stay off without an FPU");
       regs = CSR_RESET;
       regs.mstatus.MIE = 1'b1;
       // Load MIE = 1 into the DUT for one cycle so trap entry has an enable to stack.

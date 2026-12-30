@@ -32,6 +32,7 @@ module riscv_exu #(
    parameter int STORE_BUFFER_DEPTH = 4,
    parameter bit PIPELINED_STORES = 0,
    parameter bit ZICBOZ = 0, ZICBOM = 0,
+   parameter bit FPU = 0,
    parameter bit SPECULATE_ALU = 0,
    parameter int ROB_DEPTH = 16,
    // At least 32 + ROB_DEPTH, so a full ROB never waits for a free register.
@@ -66,6 +67,8 @@ module riscv_exu #(
    output logic csr_write_en,
    output logic [11:0] csr_write_addr,
    output logic [31:0] csr_write_data,
+   output logic fp_commit,
+   output logic [4:0] fp_flags,
    input logic idu_vld,
    output logic idu_ready,
    output logic unsupported_instruction,
@@ -174,6 +177,9 @@ module riscv_exu #(
    execute_t ordered_exec;
 
    logic ctl_vld, ctl_wb_valid;
+   logic fp_busy;
+   tag_t ctl_tag;
+   ptag_t ctl_pd;
    logic [ALU_UNITS-1:0] alu_vld, alu_exec_valid;
    logic [ALU_UNITS-1:0] alu_branch_valid, alu_branch_taken, alu_branch_mispred;
    logic mem_ready, mem_pending, mem_valid, mem_lost;
@@ -356,6 +362,7 @@ module riscv_exu #(
          | idu.op.SRET
          | idu.op.SFENCE_VMA
          | idu.op.WFI
+         | (FPU && idu.op.FP)
          | idu.op.ILLEGAL
          | idu.fault;
       is_system = ctl_supported && !is_branch;
@@ -475,6 +482,7 @@ module riscv_exu #(
       idu_ready =
            !int_pending
          &&!spec_block
+         &&!fp_busy
          &&!lost_block
          &&!mem_fault_valid
          &&!branch_mispred_pending
@@ -504,8 +512,8 @@ module riscv_exu #(
       end
       wb[WB_CTL] = '0;
       wb[WB_CTL].valid = ctl_wb_valid;
-      wb[WB_CTL].tag = ordered_exec.uop.tag;
-      wb[WB_CTL].pd = ordered_exec.uop.pd;
+      wb[WB_CTL].tag = ctl_tag;
+      wb[WB_CTL].pd = ctl_pd;
       wb[WB_CTL].data = ctl_data;
       wb[WB_CTL].rvfi = ctl_rvfi;
       wb[WB_LSU] = '0;
@@ -685,6 +693,7 @@ module riscv_exu #(
       .exec_valid(exec_valid), .exec_uop(exec_payload), .rs1(exec_rs1), .rs2(exec_rs2)
    );
    riscv_exu_execute #(
+      .FPU(FPU),
       .ZICBOZ(ZICBOZ), .ZICBOM(ZICBOM),
       .BUS_TIMEOUT(BUS_TIMEOUT), .DTLB_ENTRIES(DTLB_ENTRIES), .RAM_BASE(RAM_BASE), .RAM_BYTES(RAM_BYTES),
       .STORE_BUFFER_BASE(STORE_BUFFER_BASE), .STORE_BUFFER_BYTES(STORE_BUFFER_BYTES),
@@ -709,6 +718,7 @@ module riscv_exu #(
       .alu_branch_valid(alu_branch_valid), .alu_branch_taken(alu_branch_taken),
       .alu_branch_mispred(alu_branch_mispred),
       .ctl_vld(ctl_vld), .ctl_wb_valid(ctl_wb_valid), .ctl_data(ctl_data), .ctl_rvfi(ctl_rvfi),
+      .ctl_tag(ctl_tag), .ctl_pd(ctl_pd), .fp_busy(fp_busy), .fp_commit(fp_commit), .fp_flags(fp_flags),
       .ctl_special(ctl_special_raw), .ctl_flush(ctl_flush),
       .ctl_mret(ctl_mret), .ctl_sret(ctl_sret), .ctl_sfence(ctl_sfence), .ctl_csr_write_en(ctl_csr_write_en),
       .ctl_csr_write_addr(ctl_csr_write_addr), .ctl_csr_write_data(ctl_csr_write_data),
@@ -843,7 +853,7 @@ module riscv_exu #(
          // clear) and the ROB is not empty, so its details can be captured on
          // every completion without waiting on the redirect decision.
          if (ctl_vld) begin
-            spec_tag <= ordered_exec.uop.tag;
+            spec_tag <= ctl_tag;
             spec_trap <= ctl_trap;
             spec_ras <= ctl_ras;
             spec_flush <= ctl_flush;

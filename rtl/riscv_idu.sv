@@ -1,6 +1,7 @@
 // Decode instructions and register them with ready/valid flow control.
 module riscv_idu #(
-   parameter int QUEUE_DEPTH = 1
+   parameter int QUEUE_DEPTH = 1,
+   parameter bit FPU = 0
 ) (
    input logic clock,
    input logic reset,
@@ -23,6 +24,8 @@ module riscv_idu #(
    index_t head, tail;
    count_t count;
    logic push, pop;
+   riscv_pkg::fp_dec_t fp_dec;
+   assign fp_dec = FPU ? riscv_pkg::decode_fp(ifu.data) : '0;
 
    logic dcd_SH1ADD, dcd_SH2ADD, dcd_SH3ADD;
    logic dcd_ANDN, dcd_ORN, dcd_XNOR, dcd_CLZ, dcd_CTZ, dcd_CPOP;
@@ -790,6 +793,16 @@ module riscv_idu #(
            | idu_next.op.SRET | idu_next.op.SFENCE_VMA | idu_next.op.FENCE_I | idu_next.op.WFI
            | idu_next.op.ILLEGAL
           );
+      if (FPU && fp_dec.op != riscv_pkg::FP_NONE) begin
+         idu_next.op = '0;
+         idu_next.op.FP = 1'b1;
+         idu_next.rs1_used = fp_dec.int_src;
+         idu_next.rs2_used = 1'b0;
+         idu_next.rd_used = fp_dec.int_dst;
+         idu_next.rs1 = fp_dec.rs1;
+         idu_next.rd = fp_dec.rd;
+         idu_next.immed = fp_dec.offset;
+      end
       // A fetch fault replaces the instruction so the EXU raises a precise trap.
       if (ifu.fault) begin
          idu_next.addr_next = ifu.addr + 'd2;

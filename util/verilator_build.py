@@ -12,6 +12,7 @@ import subprocess
 import sys
 
 from tool_env import setup_tool_path
+import hardfloat
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -59,6 +60,10 @@ def build(top, sources, mdir, *, timing, main_cpp=None, waves=False, verilator=N
     mdir = Path(mdir)
     mdir.mkdir(parents=True, exist_ok=True)
     sources = [Path(source) for source in sources]
+    if ROOT / hardfloat.DIVIDER in sources:
+        hardfloat.prepare(ROOT)
+        source_dir = ROOT / hardfloat.SOURCE_DIR
+        includes = (*includes, source_dir, source_dir / "RISCV")
     if waves:
         dump = mdir / "riscv_waves.sv"
         dump.write_text(

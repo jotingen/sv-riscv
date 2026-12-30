@@ -13,6 +13,7 @@ module riscv_exu_execute #(
    parameter int STORE_BUFFER_DEPTH = 4,
    parameter bit PIPELINED_STORES = 0,
    parameter bit ZICBOZ = 0, ZICBOM = 0,
+   parameter bit FPU = 0,
    parameter int TAG_BITS = 4,
    parameter int PD_BITS = 6,
    parameter int ALU_UNITS = 1,
@@ -60,6 +61,10 @@ module riscv_exu_execute #(
    output logic ctl_wb_valid,
    output logic [31:0] ctl_data,
    output riscv_pkg::rvfi_t ctl_rvfi,
+   output logic [TAG_BITS-1:0] ctl_tag,
+   output logic [PD_BITS-1:0] ctl_pd,
+   output logic fp_busy, fp_commit,
+   output logic [4:0] fp_flags,
    output logic ctl_special, ctl_flush, ctl_mret, ctl_sret, ctl_sfence, ctl_csr_write_en,
    output logic [11:0] ctl_csr_write_addr,
    output logic [31:0] ctl_csr_write_data,
@@ -84,6 +89,16 @@ module riscv_exu_execute #(
 );
    logic ordered_go;
    logic ctl_done, ctl_rvfi_valid, ctl_write_en;
+   logic ctl_issue, int_ctl_valid, fp_start, fp_done, fp_mem_start;
+   logic int_ctl_flush;
+   logic [TAG_BITS-1:0] fp_tag;
+   logic [PD_BITS-1:0] fp_pd;
+   logic [31:0] int_ctl_data, int_ctl_flush_addr, fp_mem_addr, fp_mem_rs1, fp_mem_wdata;
+   logic [63:0] int_ctl_flush_seq;
+   riscv_pkg::idu_t fp_mem_idu;
+   riscv_pkg::rvfi_t int_ctl_rvfi, fp_rvfi;
+   riscv_pkg::trap_t int_ctl_trap, fp_trap;
+   riscv_pkg::ras_error_t int_ctl_ras, fp_ras;
    logic [4:0] ctl_write;
    localparam int MEM_DEPTH = 4;
    typedef logic [$clog2(MEM_DEPTH)-1:0] mem_index_t;
@@ -142,10 +157,23 @@ module riscv_exu_execute #(
 
    // Ordered issue and control result
    assign ordered_go = ordered_valid && !flush;
-   assign ctl_wb_valid = ordered_valid && int'(ordered_unit) == CTL_UNIT;
+   assign ctl_issue = ordered_valid && int'(ordered_unit) == CTL_UNIT;
+   assign fp_start = FPU && ctl_issue && ordered_idu.op.FP && !flush;
+   assign int_ctl_valid = ctl_issue && !(FPU && ordered_idu.op.FP);
+   assign ctl_wb_valid = int_ctl_valid || fp_done;
    assign ctl_vld = ctl_wb_valid && !flush;
+   assign ctl_tag = fp_done ? fp_tag : ordered_tag;
+   assign ctl_pd = fp_done ? fp_pd : ordered_pd;
+   assign ctl_data = fp_done ? fp_rvfi.rd_wdata : int_ctl_data;
+   assign ctl_rvfi = fp_done ? fp_rvfi : int_ctl_rvfi;
+   assign ctl_trap = fp_done ? fp_trap : int_ctl_trap;
+   assign ctl_ras = fp_done ? fp_ras : int_ctl_ras;
+   assign ctl_flush = fp_done ? fp_trap.valid : int_ctl_flush;
+   assign ctl_flush_addr = fp_done ? fp_rvfi.pc_wdata : int_ctl_flush_addr;
+   assign ctl_flush_seq = fp_done ? fp_rvfi.order + 1'b1 : int_ctl_flush_seq;
    assign ctl_special =
         serial_ctl
+      | fp_done
       | ctl_flush
       | ctl_trap.valid
       | ctl_mret
@@ -739,10 +767,12 @@ module riscv_exu_execute #(
       end
    end
    riscv_exu_lsu #(.BUS_TIMEOUT(BUS_TIMEOUT), .DTLB_ENTRIES(DTLB_ENTRIES)) serial_lsu (
-      .clock(clock), .reset(reset), .bus_pause(bus_pause), .idu_vld(serial_start),
-      .idu(mem_queue[0].idu), .idu_addr(mem_queue[0].addr), .rs1_data(mem_queue[0].rs1),
-      .rs2_data(mem_queue[0].rs2),
-      .idu_cbo(serial_cbo),
+      .clock(clock), .reset(reset), .bus_pause(bus_pause), .idu_vld(serial_start || fp_mem_start),
+      .idu(fp_mem_start ? fp_mem_idu : mem_queue[0].idu),
+      .idu_addr(fp_mem_start ? fp_mem_addr : mem_queue[0].addr),
+      .rs1_data(fp_mem_start ? fp_mem_rs1 : mem_queue[0].rs1),
+      .rs2_data(fp_mem_start ? fp_mem_wdata : mem_queue[0].rs2),
+      .idu_cbo(fp_mem_start ? riscv_pkg::CBO_NONE : serial_cbo),
       .mmu(lsu_mmu), .tlb_flush(tlb_flush), .reservation_clear(reservation_clear),
       .walk_req(lsu_walk_req), .walk_ready(lsu_walk_ready), .walk_rsp(lsu_walk_rsp),
       .bus_rsp(lsu_bus_rsp), .bus_req(lsu_bus_req), .bus_fault(lsu_bus_fault),
@@ -751,29 +781,65 @@ module riscv_exu_execute #(
       .trap(lsu_trap), .ras_error(lsu_ras), .bus_ras_error(lsu_serial_bus_ras)
    );
 
+   generate
+      if (FPU) begin : g_fp
+         always_ff @(posedge clock) begin
+            if (fp_start) begin
+               fp_tag <= ordered_tag;
+               fp_pd <= ordered_pd;
+            end
+         end
+         riscv_exu_fp fp (
+            .clock(clock), .reset(reset), .start(fp_start), .retire(retire),
+            .idu(ordered_idu), .rs1_data(ordered_rs1), .csr(csr), .priv(priv),
+            .busy(fp_busy), .done(fp_done), .commit(fp_commit), .commit_flags(fp_flags),
+            .rvfi(fp_rvfi), .trap(fp_trap), .ras(fp_ras),
+            .mem_start(fp_mem_start), .mem_idu(fp_mem_idu), .mem_addr(fp_mem_addr),
+            .mem_rs1(fp_mem_rs1), .mem_wdata(fp_mem_wdata),
+            .mem_busy(lsu_busy), .mem_done(lsu_done && lsu_rvfi_valid),
+            .mem_rvfi(lsu_rvfi), .mem_trap(lsu_trap), .mem_ras(lsu_ras)
+         );
+      end else begin : g_no_fp
+         assign fp_busy = 1'b0;
+         assign fp_done = 1'b0;
+         assign fp_commit = 1'b0;
+         assign fp_flags = '0;
+         assign fp_tag = '0;
+         assign fp_pd = '0;
+         assign fp_rvfi = '0;
+         assign fp_trap = '0;
+         assign fp_ras = '0;
+         assign fp_mem_start = 1'b0;
+         assign fp_mem_idu = '0;
+         assign fp_mem_addr = '0;
+         assign fp_mem_rs1 = '0;
+         assign fp_mem_wdata = '0;
+      end
+   endgenerate
+
    // Control unit
-   riscv_exu_ctl ctl (
+   riscv_exu_ctl #(.FPU(FPU)) ctl (
       .clock(clock),
       .reset(reset),
       .csr(csr),
       .priv(priv),
       .seip_external(irq_supervisor_external),
       // Stateless: every side effect is consumed under ctl_vld or at retirement.
-      .vld(ctl_wb_valid),
+      .vld(int_ctl_valid),
       .idu(ordered_idu),
       .rs1_data(ordered_rs1),
       .rs2_data(ordered_rs2),
       .register_write_en(ctl_write_en),
       .register_write(ctl_write),
-      .register_write_data(ctl_data),
+      .register_write_data(int_ctl_data),
       .done(ctl_done),
-      .flush(ctl_flush),
-      .flush_addr(ctl_flush_addr),
-      .flush_seq(ctl_flush_seq),
+      .flush(int_ctl_flush),
+      .flush_addr(int_ctl_flush_addr),
+      .flush_seq(int_ctl_flush_seq),
       .rvfi_valid(ctl_rvfi_valid),
-      .rvfi(ctl_rvfi),
-      .trap(ctl_trap),
-      .ras_error(ctl_ras),
+      .rvfi(int_ctl_rvfi),
+      .trap(int_ctl_trap),
+      .ras_error(int_ctl_ras),
       .mret(ctl_mret),
       .sret(ctl_sret),
       .sfence(ctl_sfence),

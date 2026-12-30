@@ -37,12 +37,14 @@ def output(*command):
 def build_simulator(args):
     sources = verilator_build.project_sources(
         lambda path: path.startswith("../../rtl/")
+        or (args.fpu and path.startswith(("../../vendor/hardfloat/", "../../build/hardfloat/")))
         or Path(path).name in {"riscv_assert.sv", "riscv_event_checker.sv"})
     sources.append(ROOT / "dv" / "tb" / (TB + ".sv"))
     exe = verilator_build.build(
         TB, sources, args.mdir, timing=False, main_cpp=ROOT / "dv" / "tb" / "riscv_tests_main.cpp",
         waves=args.waves, verilator=args.verilator, cxx=args.cxx, jobs=args.jobs,
         defines=["EXTERNAL_CLOCK", *(["FETCH_LINES"] if args.fetch_lines else []),
+                 *(["ENABLE_FPU"] if args.fpu else []),
                  *(["EXU_ALU_UNITS=" + str(args.alu_units)] if args.alu_units != 1 else []),
                  *(["STORE_BUFFER"] if args.store_buffer else []),
                  *([f"STORE_PIPELINE={args.store_pipeline}"] if args.store_pipeline is not None else []),
@@ -137,6 +139,7 @@ def main():
     parser.add_argument("--fetch-lines", action="store_true", help="use the 128-bit instruction-line model")
     parser.add_argument("--alu-units", type=int, default=1, help="number of ALU execution lanes")
     parser.add_argument("--store-buffer", action="store_true", help="buffer stores to the test memory")
+    parser.add_argument("--fpu", action="store_true", help="enable scalar RV32 F+D in the simulator")
     parser.add_argument("--store-pipeline", type=int, choices=(0, 1),
                         help="disable the testbench bus watchdog and select serial (0) or pipelined (1) drains")
     parser.add_argument("--no-ram-reads", action="store_true",
@@ -163,6 +166,7 @@ def main():
     if not args.mdir_given:
         args.mdir = args.mdir.with_name(args.mdir.name + "-sb" * args.store_buffer
                                         + "-noram" * args.no_ram_reads
+                                        + "-fp" * args.fpu
                                         + (f"-l1x{args.l1_lines}" if args.l1_lines else "")
                                         + (f"-dtlb{args.dtlb_entries}" if args.dtlb_entries is not None else "")
                                         + (f"-pipe{args.store_pipeline}" if args.store_pipeline is not None else ""))

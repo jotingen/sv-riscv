@@ -6,6 +6,7 @@ param(
    [string]$Simulator = 'Verilator',
    # Verilator only: dump a VCD of each test next to its log.
    [switch]$Waves,
+   [switch]$Fpu,
    [switch]$FetchLines,
    # Buffer stores to the test memory in the post-commit store buffer.
    [switch]$StoreBuffer,
@@ -22,6 +23,8 @@ param(
 # model shared with util\run-coremark.py) or Questa.
 
 $ErrorActionPreference = 'Stop'
+$fpSuites = @('rv32uf', 'rv32ud')
+$Fpu = $Fpu -or ($Suite | Where-Object { $_ -in $fpSuites })
 if ($PipelinedStores -and (!$StoreBuffer -or !$L1Lines)) {
    throw 'PipelinedStores requires StoreBuffer and L1Lines.'
 }
@@ -129,7 +132,10 @@ foreach ($suiteName in $Suite) {
    if ($text -notmatch "(?m)^${suiteName}_sc_tests\s*=\s*(.*)$") {
       throw "No test list found in $makefrag"
    }
-   $march = if ($suiteName -eq 'rv32uc') { 'rv32imac_zicsr_zifencei' } else { 'rv32ima_zicsr_zifencei' }
+   $march = 'rv32ima'
+   if ($Fpu) { $march += 'fd' }
+   if ($suiteName -eq 'rv32uc') { $march += 'c' }
+   $march += '_zicsr_zifencei'
    foreach ($name in ($Matches[1].Trim() -split '\s+')) {
       if ($name -notlike $Test) { continue }
       $id = "$suiteName-$name"
@@ -174,7 +180,8 @@ $sources = @()
 foreach ($line in Get-Content (Join-Path $root 'dv\sim\riscv.prj')) {
    if ($line -match '^\s*sv\s+\S+\s+(\S+)\s*$') {
       $relative = $Matches[1] -replace '/', '\'
-      if ($relative -match '^\.\.\\\.\.\\rtl\\' -or $relative -eq '..\asserts\riscv_assert.sv') {
+      if ($relative -match '^\.\.\\\.\.\\rtl\\' -or $relative -eq '..\asserts\riscv_assert.sv' -or
+          ($Fpu -and $relative -match '^\.\.\\\.\.\\(vendor|build)\\hardfloat\\')) {
          $sources += [System.IO.Path]::GetFullPath((Join-Path (Join-Path $root 'dv\sim') $relative))
       }
    }
@@ -201,6 +208,10 @@ try {
          $modelDir += '-noram'
          $modelArgs += '--no-ram-reads'
       }
+      if ($Fpu) {
+         $modelDir += '-fp'
+         $modelArgs += '--fpu'
+      }
       if ($L1Lines) {
          $modelDir += "-l1x$L1Lines"
          $modelArgs += @('--l1-lines', "$L1Lines")
@@ -221,15 +232,23 @@ try {
          $verilatorSim = Join-Path $modelDir 'riscv_tests_tb'
       }
    } else {
+      $includes = @()
+      if ($Fpu) {
+         & python (Join-Path $root 'util\hardfloat.py')
+         if ($LASTEXITCODE -ne 0) { throw 'HardFloat preparation failed.' }
+         $includes += @("+incdir+$(Join-Path $root 'vendor\hardfloat\source')",
+            "+incdir+$(Join-Path $root 'vendor\hardfloat\source\RISCV')")
+      }
       if (Test-Path 'work') { Remove-Item -Recurse -Force 'work' }
       & (Join-Path $questaBin 'vlib.exe') 'work' | Out-Null
       $defines = @()
       if ($FetchLines) { $defines += '+define+FETCH_LINES' }
       if ($StoreBuffer) { $defines += '+define+STORE_BUFFER' }
       if ($NoRamReads) { $defines += '+define+NO_RAM_READS' }
+      if ($Fpu) { $defines += '+define+ENABLE_FPU' }
       if ($L1Lines) { $defines += "+define+L1_LINES=$L1Lines" }
       if ($PipelinedStores) { $defines += '+define+STORE_PIPELINE=1' }
-      & (Join-Path $questaBin 'vlog.exe') -sv -work work -quiet @defines @sources
+      & (Join-Path $questaBin 'vlog.exe') -sv -work work -quiet @includes @defines @sources
       if ($LASTEXITCODE -ne 0) { throw 'Questa compilation failed.' }
       & (Join-Path $questaBin 'vopt.exe') -quiet 'work.riscv_tests_tb' -o 'riscv_tests_opt' | Out-Null
       if ($LASTEXITCODE -ne 0) { throw 'Questa optimization failed.' }

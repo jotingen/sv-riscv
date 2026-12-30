@@ -13,3 +13,6 @@
 	path = vendor/riscv-tests
 	url = https://github.com/riscv-software-src/riscv-tests.git
 	shallow = true
+[submodule "submodules/hardfloat"]
+	path = vendor/hardfloat
+	url = https://github.com/hailinzeng/HardFloat-Verilog.git

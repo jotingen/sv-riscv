@@ -3,13 +3,68 @@
 
 This is a 32-bit RV32IMAC core with Zicsr, Zifencei, Zba, Zbb, Zbs, Zcb, Zicond,
 and Zihintpause. It supports machine, supervisor and user privilege modes,
-Sv32 translation, Sstc, a CLINT, and optional cache-block operations.
+Sv32 translation, Sstc, a CLINT, optional cache-block operations, and optional F+D.
 The active design has separate
 instruction and data Wishbone ports in `riscv_top`, using `bus_req_t` and
 `bus_rsp_t` from `rtl\wishbone_pkg.svh`. Their field widths and ordering
 match the DE10-Nano project's 32-bit Wishbone package.
 
-## CoreMark results by design
+## Performance
+
+### Current benchmarks: F+D off vs. on
+
+Both configurations use the same Verilator model settings: 128-bit line fetch,
+512 lines each in L1I and L1D, a store buffer, no direct RAM reads, and
+zero-wait-state backing memory. The F+D setting is the only RTL difference.
+Rates are normalized by core clock so they do not imply a fitted frequency.
+Neither current configuration has a measured Fmax. CoreMark uses the same
+integer binary in both configurations.
+
+| Benchmark | Matrix | Iterations per mode | F+D off cycles | F+D on cycles | F+D off rate | F+D on rate |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| CoreMark performance | — | 3 | 1,979,215 | 1,979,215 | 1.516 | 1.516 |
+| CoreMark validation | — | 1 | 663,818 | 663,818 | 1.506 | 1.506 |
+| LINPACK (double) | 16 × 16 | 1 | 817,586 | 203,986 | 0.003966 | 0.015897 |
+| LINPACK (double) | 32 × 32 | 1 | 5,656,347 | 1,402,277 | 0.004224 | 0.017039 |
+| LINPACK (double) | 64 × 64 | 1 | 43,014,292 | 10,472,504 | 0.004253 | 0.017470 |
+| SGEMM (single) | 8 × 8 | 3 | 494,212 | 98,004 | 0.006216 | 0.031346 |
+| SGEMM (single) | 16 × 16 | 2 | 2,525,425 | 505,399 | 0.006488 | 0.032418 |
+| SGEMM (single) | 32 × 32 | 2 | 19,881,730 | 3,965,879 | 0.006593 | 0.033050 |
+| DGEMM (double) | 8 × 8 | 3 | 668,057 | 114,516 | 0.004598 | 0.026826 |
+| DGEMM (double) | 16 × 16 | 2 | 3,222,296 | 590,353 | 0.005085 | 0.027753 |
+| DGEMM (double) | 32 × 32 | 2 | 26,517,486 | 4,647,055 | 0.004943 | 0.028205 |
+
+Rates are iterations/s/MHz for CoreMark (both seed sets matched their
+reference CRCs; preliminary because runs lasted under ten guest seconds)
+and MFLOP/s/MHz for the floating-point kernels.
+
+The floating-point sweep runs the same kernels with software floating point
+(`rv32imac_zicsr`) and hardware floating point (`rv32imafdc_zicsr`). Both use
+xPack GCC 15.2.0 with `-O2 -ffp-contract=off -mabi=ilp32`. Matrix setup and
+result verification are outside the timed interval. Each reported cycle
+count is the sum over the listed iterations.
+
+- **LINPACK:** a local double-precision implementation of the
+  [LINPACK dense solve](https://netlib.org/utk/papers/latbw/node10.html):
+  column-major Gaussian elimination with partial pivoting and back
+  substitution. Each solve checks the residual and the known solution.
+  The rate uses the conventional `2N^3/3 + 2N^2` operation count, not a
+  published LINPACK or HPL score.
+- **SGEMM/DGEMM:** local single-/double-precision `C = A * B` kernels with
+  transposed storage for `B`. An independent integer calculation checks each
+  output element exactly. The rate uses `2N^3` operations. These are
+  unblocked kernels, not tuned BLAS results.
+
+Run the default sweep, select sizes explicitly, or request the classic
+100 × 100 LINPACK size (slower in software floating-point simulation):
+
+```powershell
+python util\run-float-bench.py
+python util\run-float-bench.py --workload linpack --size 32 --size 64 --iterations 3
+python util\run-float-bench.py --workload linpack --size 100
+```
+
+### Historical CoreMark and FPGA timing
 
 | Design | CoreMark results (guest iter/s) | CoreMark/MHz | Cyclone V Fmax | CoreMark at Fmax |
 | --- | --- | ---: | ---: | ---: |
@@ -27,7 +82,7 @@ match the DE10-Nano project's 32-bit Wishbone package.
 | L1 Imported, no more direct memory connection |
 | Pipelined 8 KiB L1I/L1D, early cacheable loads, and four-entry store buffer (changed cached-memory interface) | Performance: 145.297 (3 iterations). Validation: 144.606 (1 iteration). Both matched reference CRCs; preliminary (<10 guest seconds). | 1.453 (preliminary) | 66.58 MHz | 96.74 |
 | Cached core with frontend, timing, and serial LSU improvements (`0d75caf`) | Performance: 151.575 (3 iterations). Validation: 150.644 (1 iteration). Both matched reference CRCs; preliminary (<10 guest seconds). | 1.516 (preliminary) | 69.35 MHz (68 MHz fit goal) | 105.12 |
-| Cached core with Zba/Zbb/Zbs, Zicond, Zcb, Zihintpause, Sstc, and optional cache-block operations | Performance: 151.575 (3 iterations). Validation: 150.644 (1 iteration). Both matched reference CRCs; preliminary (<10 guest seconds). | 1.516 (preliminary) | Not measured (synthesis only) | N/A |
+| Cached core with Zba/Zbb/Zbs, Zicond, Zcb, Zihintpause, Sstc, and optional cache-block operations (`52c7d5a`) | Performance: 151.575 (3 iterations). Validation: 150.644 (1 iteration). Both matched reference CRCs; preliminary (<10 guest seconds). | 1.516 (preliminary) | Not measured (synthesis only) | N/A |
 
 The baseline used Verilator 5.054 and xPack GCC 15.2.0 with
 `-O2 -march=rv32imc_zicsr -mabi=ilp32`. CoreMark/MHz is performance
@@ -70,7 +125,7 @@ The repository follows the lowRISC Ibex layout for an IP core:
   `instr_dict.yaml`).
 - `util\`: generators, their launchers and Python environment, and test runners.
 - `vendor\`: git submodules (`riscv-opcodes`, `riscv-unified-db`,
-  `riscv-formal`, `riscv-tests`).
+  `riscv-formal`, `riscv-tests`, and `hardfloat`).
 
 The VS Code SystemVerilog formatter settings expect
 [Verible](https://github.com/chipsalliance/verible/releases); install a release
@@ -202,6 +257,30 @@ Zba/Zbb/Zbs. Zcb expands to the same integer, multiply and load/store paths
 as its uncompressed equivalents.
 `PAUSE` is a no-op hint. To use these instructions in compiled bare-metal code,
 build with `-march=rv32imac_zba_zbb_zbs_zcb_zicond_zicsr_zifencei_zihintpause -mabi=ilp32`.
+
+Set `riscv_top.FPU=1` for scalar F+D and the RV32 compressed floating-point
+loads and stores. The default is off. When enabled, `misa.F/D` are set, and
+firmware must enable `mstatus.FS` before accessing FP registers or CSRs.
+The FPU uses Berkeley HardFloat with RISC-V rounding and accrued exception
+flags. FP instructions issue alone at the ROB head; the single/double arithmetic
+paths have registered fused multiply-add stages and iterative divide/square
+root. `FLD`/`FSD` use two 32-bit accesses through the existing LSU and Sv32
+translation. An `FLD` does not write the FP register unless both beats succeed.
+Initialize the pinned [HardFloat Release 1 mirror](https://github.com/hailinzeng/HardFloat-Verilog)
+for FPU builds:
+
+```powershell
+git submodule update --init -- vendor\hardfloat
+```
+
+The build scripts use the submodule's Verilog directly except for the divider.
+They generate `build\hardfloat\divSqrtRecFN_small.v` with one redundant
+`sqrtOpOut` declaration removed, leaving the submodule untouched.
+For external builds or direct use of `dv\sim\riscv.prj`, run
+`python util\hardfloat.py` first and add `vendor\hardfloat\source` and
+`vendor\hardfloat\source\RISCV` to the Verilog include path.
+Core-only builds with `FPU=0` can omit the HardFloat files.
+
 `LR.W`/`SC.W` use a single-word reservation, cleared by `SC`, traps, and
 `MRET`. AMOs are a read then a write on the data port without bus locking,
 which is sufficient for a single hart with no other bus masters; `aq`/`rl` are
@@ -448,6 +527,7 @@ The instruction coverage is split across these suites:
 | `riscv_rob_tb` | Reorder buffer, renaming, and the issue pipeline: an ALU op dependent on a divide waiting in the issue queue while a younger independent ALU op executes first, a slow load filling all 16 entries (backpressure, wraparound, and 16 in-flight renamings of one register), in-order retirement, a faulting load squashing a younger divide and its queued dependent ALU op with every issue, read, and execute stage empty after the flush, the late divide result being dropped, x0 writes, and free-list accounting every cycle. |
 | `riscv_l1_cache_tb` | Back-to-back L1D hits sustain one `Ack` per cycle at two-cycle latency, a miss stalls only later requests, store-then-load to one line returns the store data, dirty victims write back, and 20,000 random requests match a reference model under random line-side stalls with concurrent flushes and selective cleans. |
 | `riscv_cbo_tb` | Addresses within a block, store-buffer ordering, zero allocation without a fill, clean/flush/invalidate behavior, uncached isolation, and Sv32 permissions. |
+| `riscv_fp_tb` | Compressed FP transfers, `misa.F/D`, FS-off traps, FP CSR aliases, and a double load faulting on the second word without writeback. |
 | `riscv_store_buffer_tb` | With every load on the serial path and the store buffer enabled, a load takes a buffered word, a load bypasses buffered stores, a partial overlap waits, an MMIO store waits for the buffer to drain, wrong-path stores are dropped on a mispredict, and a drain error raises an imprecise RERI event without a trap. Checks write order and byte selects. |
 | `riscv_memory_queue_tb` | Non-overlapping byte lanes bypass a buffered store, overlapping loads wait, two RAM requests are outstanding, and the oldest fault wins. Checks timeout cancellation and handler recovery. |
 | `riscv_br_tage_tb` | Standalone TAGE checks same-edge training visibility, long/short table selection, indirect target tags and invalidation, and direct target line replay. |
@@ -564,6 +644,7 @@ are in `dv\sim\riscv-tests`.
 .\util\run-riscv-tests.ps1 -Gcc C:\path\to\riscv-none-elf-gcc.exe
 .\util\run-riscv-tests.ps1 -Suite rv32ua -Test lrsc
 .\util\run-riscv-tests.ps1 -Suite rv32ui -Test add -Waves
+.\util\run-riscv-tests.ps1 -Suite rv32uf,rv32ud
 `
 
 The default suites are `rv32ui`, `rv32um`, `rv32ua`, `rv32uc`, `rv32mi`, and
@@ -715,6 +796,7 @@ python util\run-quartus-timing.py --ram-bytes 262144 --no-branch-prediction
 python util\run-quartus-timing.py --ram-bytes 262144 --fetch-lines
 python util\run-quartus-timing.py --fetch-lines --store-buffer --l1-lines 512
 python util\run-quartus-timing.py --elaborate --fetch-lines --store-buffer --l1-lines 512 --no-bus-timeout
+python util\run-quartus-timing.py --synth --goal-mhz 68 --fetch-lines --store-buffer --l1-lines 512 --no-bus-timeout --fpu
 python util\run-quartus-timing.py --goal-mhz 100
 ```
 
