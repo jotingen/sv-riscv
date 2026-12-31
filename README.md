@@ -29,7 +29,7 @@ match the DE10-Nano project's 32-bit Wishbone package.
 | Cached core with frontend, timing, and serial LSU improvements (`0d75caf`) | Performance: 151.575 (3 iterations). Validation: 150.644 (1 iteration). Both matched reference CRCs; preliminary (<10 guest seconds). | 1.516 (preliminary) | 69.35 MHz | 105.12 |
 | Cached core with Zba/Zbb/Zbs, Zicond, Zcb, Zihintpause, Sstc, and optional cache-block operations | Performance: 151.575 (3 iterations). Validation: 150.644 (1 iteration). Both matched reference CRCs; preliminary (<10 guest seconds). | 1.516 (preliminary) | Not measured (synthesis only) | N/A |
 | Cached core with BTB-directed instruction lookahead and buffered redirect targets | Performance: 172.757 (3 iterations). Validation: 171.748 (1 iteration). Both matched reference CRCs; preliminary (<10 guest seconds). Frontend-empty cycles: 42.5% before, 25.3% after. | 1.728 (preliminary) | 57.74 MHz | 99.77 |
-| Timing pass: registered local-CBO response and memory-fault vector, FENCE.I-independent fetch pause, registered fetch translation context, redirect-independent predictor lookup | Performance: 172.757 (3 iterations); cycle count unchanged. | 1.728 (preliminary) | 71.83 MHz | 124.12 |
+| Timing pass (`d5bbefa`): registered local-CBO response and memory-fault vector, FENCE.I-independent fetch pause, registered fetch translation context, redirect-independent predictor lookup | Performance: 172.757 (1,736,541 timed cycles, 3 iterations). Validation: 171.748 (582,250 timed cycles, 1 iteration). Both matched reference CRCs. | 1.728 (preliminary) | 71.83 MHz | 124.09 |
 
 The baseline used Verilator 5.054 and xPack GCC 15.2.0 with
 `-O2 -march=rv32imc_zicsr -mabi=ilp32`. CoreMark/MHz is performance
