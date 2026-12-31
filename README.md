@@ -28,6 +28,7 @@ match the DE10-Nano project's 32-bit Wishbone package.
 | Pipelined 8 KiB L1I/L1D, early cacheable loads, and four-entry store buffer (changed cached-memory interface) | Performance: 145.297 (3 iterations). Validation: 144.606 (1 iteration). Both matched reference CRCs; preliminary (<10 guest seconds). | 1.453 (preliminary) | 66.58 MHz | 96.74 |
 | Cached core with frontend, timing, and serial LSU improvements (`0d75caf`) | Performance: 151.575 (3 iterations). Validation: 150.644 (1 iteration). Both matched reference CRCs; preliminary (<10 guest seconds). | 1.516 (preliminary) | 69.35 MHz (68 MHz fit goal) | 105.12 |
 | Cached core with Zba/Zbb/Zbs, Zicond, Zcb, Zihintpause, Sstc, and optional cache-block operations | Performance: 151.575 (3 iterations). Validation: 150.644 (1 iteration). Both matched reference CRCs; preliminary (<10 guest seconds). | 1.516 (preliminary) | Not measured (synthesis only) | N/A |
+| Cached core with BTB-directed instruction lookahead and buffered redirect targets | Performance: 172.757 (3 iterations). Validation: 171.748 (1 iteration). Both matched reference CRCs; preliminary (<10 guest seconds). Frontend-empty cycles: 42.5% before, 25.3% after. | 1.728 (preliminary) | 58.31 MHz (68 MHz fit goal) | 100.73 |
 
 The baseline used Verilator 5.054 and xPack GCC 15.2.0 with
 `-O2 -march=rv32imc_zicsr -mabi=ilp32`. CoreMark/MHz is performance
@@ -130,6 +131,14 @@ while consuming the current one. A taken prediction discards the rest of the
 stream, replaying the retained line for an in-line target or fetching the
 target line otherwise. Each line still goes through translation and execute
 permission checks; a 16-byte aligned line never crosses an Sv32 page.
+
+With a line-aligned L1I window and translation disabled, the IFU looks ahead
+up to two lines through the existing single-outstanding Wishbone port. A
+16-entry line-indexed BTB learns taken cross-line targets at retirement and
+steers lookahead; it does not override the instruction-level TAGE prediction.
+Two tagged line slots retain successful cache replies for sequential fetch
+and redirect reuse. Decode still takes one instruction per cycle in order.
+Cache maintenance and frontend invalidation clear the retained lines.
 
 Conditional branches and jumps execute on the ALU lanes. In line mode, ALU,
 load, and mul/div operations may dispatch behind unresolved branches, and

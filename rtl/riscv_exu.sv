@@ -126,7 +126,7 @@ module riscv_exu #(
    logic [4:0] rob_rd[ROB_DEPTH];
    ptag_t rob_pd[ROB_DEPTH], rob_old_pd[ROB_DEPTH];
    riscv_pkg::rvfi_t rob_rvfi[ROB_DEPTH];
-   logic [ROB_DEPTH-1:0] rob_br_cond, rob_br_indirect, rob_br_taken, rob_br_predicted;
+   logic [ROB_DEPTH-1:0] rob_br_valid, rob_br_cond, rob_br_indirect, rob_br_taken, rob_br_predicted;
    logic [ROB_DEPTH-1:0] rob_br_pending, rob_br_mispred;
    logic [riscv_pkg::BR_HISTORY_BITS-1:0] rob_br_history[ROB_DEPTH];
    // Physical register data and scoreboard shared by all issue lanes.
@@ -640,6 +640,7 @@ module riscv_exu #(
    end
 
    // Predictor feedback at retirement
+   assign br_update.valid = retire && rob_br_valid[head];
    assign br_update.conditional = retire && rob_br_cond[head];
    assign br_update.indirect = retire && rob_br_indirect[head];
    assign br_update.taken = rob_br_taken[head];
@@ -814,6 +815,7 @@ module riscv_exu #(
             rob_lost[tail] <= 1'b0;
             rob_md[tail] <= md_supported;
             rob_br_pending[tail] <= is_branch;
+            rob_br_valid[tail] <= is_branch;
             rob_br_mispred[tail] <= 1'b0;
             rob_br_cond[tail] <= is_branch && !idu.op.JAL && !idu.op.JALR;
             rob_br_indirect[tail] <= idu.op.JALR;

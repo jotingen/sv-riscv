@@ -2,15 +2,86 @@
 `timescale 1ns / 1ps
 
 module riscv_ifu_wishbone_tb;
-   logic word_done, line_done;
+   logic word_done, line_done, lookahead_done;
 
    riscv_ifu_wishbone_case #(.FETCH_LINES(0)) word_fetch (.done(word_done));
    riscv_ifu_wishbone_case #(.FETCH_LINES(1)) line_fetch (.done(line_done));
+   riscv_ifu_lookahead_case lookahead_fetch (.done(lookahead_done));
 
    initial begin
-      wait (word_done && line_done);
+      wait (word_done && line_done && lookahead_done);
       $display("riscv_ifu_wishbone_tb passed");
       $finish;
+   end
+endmodule
+
+module riscv_ifu_lookahead_case (output bit done);
+   logic clock = 0, reset = 1, flush = 0, br_invalidate = 0, ifu_vld;
+   logic [31:0] flush_addr = 0;
+   riscv_pkg::br_update_t br_update = '0;
+   riscv_pkg::ifu_t ifu;
+   wishbone_pkg::bus_req_t bus_req;
+   wishbone_pkg::bus_rsp_t bus_rsp = '0;
+   logic [127:0] bus_line_data;
+   int requests, target_requests;
+
+   riscv_ifu #(.FETCH_LINES(1), .LOOKAHEAD_BASE('h200), .LOOKAHEAD_BYTES('h100)) dut (
+      .clock(clock), .reset(reset), .bus_pause(1'b0), .bus_rsp(bus_rsp),
+      .bus_line_valid(bus_rsp.Ack), .bus_line_data(bus_line_data), .bus_req(bus_req),
+      .bus_fault(), .ras_error(), .mmu('0), .tlb_flush(1'b0), .walk_req(),
+      .walk_ready(1'b0), .walk_rsp('0), .ifu_ready(1'b0), .flush(flush),
+      .flush_addr(flush_addr), .br_invalidate(br_invalidate), .br_update(br_update),
+      .ifu_vld(ifu_vld), .ifu(ifu)
+   );
+   always #5 clock = ~clock;
+
+   always @(posedge clock) begin
+      bus_rsp.Ack <= !reset && bus_req.Cyc && bus_req.Stb;
+      if (!reset && bus_req.Cyc && bus_req.Stb) begin
+         requests <= requests + 1;
+         if (bus_req.Adr[31:4] == 'h25) target_requests <= target_requests + 1;
+         // The target starts at the high halfword of its second word.
+         bus_line_data <= bus_req.Adr[31:4] == 'h25
+            ? {64'h0001000100010001, 32'h42950001, 32'h00010001}
+            : {8{16'h0001}};
+      end
+   end
+
+   task automatic redirect(input logic [31:0] addr, input logic invalidate);
+      flush_addr = addr;
+      flush = 1;
+      br_invalidate = invalidate;
+      @(negedge clock);
+      flush = 0;
+      br_invalidate = 0;
+      do @(negedge clock); while (!ifu_vld);
+   endtask
+
+   initial begin
+      repeat (2) @(negedge clock);
+      reset = 0;
+      br_update.valid = 1;
+      br_update.taken = 1;
+      br_update.pc = 'h204;
+      br_update.target = 'h256;
+      @(negedge clock);
+      br_update = '0;
+      // Decode stays stalled. The trained target must nevertheless be fetched.
+      repeat (16) @(negedge clock);
+      if (target_requests != 1 || requests > 3 || !ifu_vld || ifu.addr != 'h200)
+         $fatal(1, "BTB lookahead did not fetch a bounded target stream");
+      redirect('h256, 0);
+      if (target_requests != 1 || ifu.addr != 'h256 || ifu.data != 'h4295)
+         $fatal(1, "buffered redirect target did not preserve its halfword offset");
+      redirect('h256, 1);
+      if (target_requests != 2 || ifu.addr != 'h256 || ifu.data != 'h4295)
+         $fatal(1, "invalidation reused a buffered instruction line");
+      done = 1;
+   end
+
+   initial begin
+      #5000;
+      if (!done) $fatal(1, "lookahead fetch test timeout");
    end
 endmodule
 

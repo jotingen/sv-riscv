@@ -164,7 +164,8 @@ module riscv_top #(
    );
 
    riscv_ifu #(
-      .BUS_TIMEOUT(BUS_TIMEOUT), .PREDICT_BRANCHES(PREDICT_BRANCHES), .FETCH_LINES(FETCH_LINES)
+      .BUS_TIMEOUT(BUS_TIMEOUT), .PREDICT_BRANCHES(PREDICT_BRANCHES), .FETCH_LINES(FETCH_LINES),
+      .LOOKAHEAD_BYTES(L1I_LINES != 0 ? CACHE_BYTES : 32'b0), .LOOKAHEAD_BASE(CACHE_BASE)
    ) riscv_ifu (
       .clock(clock),
       .reset(core_reset),

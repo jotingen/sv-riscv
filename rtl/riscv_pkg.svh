@@ -358,7 +358,7 @@ package riscv_pkg;
       logic [BR_HISTORY_BITS-1:0] history;
    } br_prediction_t;
    typedef struct packed {
-      logic conditional, indirect, taken, predicted_taken;
+      logic valid, conditional, indirect, taken, predicted_taken;
       logic [31:0] pc, target;
       logic [BR_HISTORY_BITS-1:0] history;
    } br_update_t;
