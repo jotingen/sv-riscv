@@ -28,6 +28,8 @@ module riscv_wishbone_driver #(
    input logic [3:0] req_sel,
    output logic req_ack,
    output logic rsp_vld,
+   // rsp_vld before the flush gate, for paths that are unused when flushing.
+   output logic rsp_live,
    output logic rsp_err,
    output riscv_pkg::bus_error_t rsp_error,
    output logic [31:0] rsp_addr,
@@ -68,7 +70,8 @@ module riscv_wishbone_driver #(
    // ---------------------
    // state is reset, so these handshakes need no reset term.
    assign req_ack = !flush && state == IDLE && req_vld;
-   assign rsp_vld = !flush && (state == RESPONSE || write_ack || read_ack);
+   assign rsp_live = state == RESPONSE || write_ack || read_ack;
+   assign rsp_vld = !flush && rsp_live;
    assign rsp_err = rsp_error.status != riscv_pkg::BUS_OK;
    // A read in BUS can only be delivered by read_ack, which is always clean.
    assign fast_bus =

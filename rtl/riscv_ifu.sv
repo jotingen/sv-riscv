@@ -35,7 +35,7 @@ module riscv_ifu #(
    // Set after a redirect to an odd halfword: the first beat's low half is skipped.
    logic skip_first_half;
    // req_ack is only probed by the testbench profile.
-   logic req_vld, req_ack, req_take, rsp_vld, rsp_err, rsp_page_fault, rsp_ack;
+   logic req_vld, req_ack, req_take, rsp_vld, rsp_live, rsp_err, rsp_page_fault, rsp_ack;
    riscv_pkg::bus_error_t rsp_error;
    logic [31:0] rsp_addr, rsp_data;
    // Three-entry halfword FIFO (entry 0 is oldest) with per-halfword address and
@@ -67,7 +67,8 @@ module riscv_ifu #(
    logic [31:4] line_addr;
    logic [2:0] line_word;
    logic feed_valid, feed_skip, feed_fault, feed_page_fault, feed_accept, take_line;
-   logic [31:0] feed_addr, feed_data, lookup_pc;
+   logic [31:0] feed_addr, feed_data, lookup_pc, lookup_feed_addr;
+   logic lookup_take_line;
    riscv_pkg::bus_error_t feed_error;
    localparam bit LOOKAHEAD = FETCH_LINES && LOOKAHEAD_BYTES >= 16
       && LOOKAHEAD_BASE[3:0] == 0 && LOOKAHEAD_BYTES[3:0] == 0;
@@ -154,12 +155,29 @@ module riscv_ifu #(
    // exact whenever the next cycle's head is valid and not being discarded. It
    // assumes the head pops whenever it is present, keeping decode's ifu_ready off
    // the lookup path: if decode stalls instead, the head's prediction is held
-   // (prediction_held), so the next lookup is unused.
+   // (prediction_held), so the next lookup is unused. The fed address uses the
+   // response before the bus_redirect gate: a redirect empties the buffer, so
+   // the lookup is then unused, and the prediction's target add stays off it.
    assign lookup_pop = ifu_present ? (compressed || buffer_fault[0] ? 1 : 2) : 0;
+   assign lookup_take_line =
+        FETCH_LINES
+      & rsp_live
+      & response_line
+      & ~rsp_err
+      & ~rsp_page_fault
+      & (  ~request_ahead
+         | (  ~line_pending
+            & (rsp_addr[31:4] == pc[31:4])
+           )
+        );
+   assign lookup_feed_addr =
+        line_pending ? {line_addr, line_word[1:0], 2'b00}
+      : (use_saved || (lookup_take_line && request_ahead)) ? pc
+      : rsp_addr;
    assign lookup_pc =
         lookup_pop < count
       ? buffer_addr[lookup_pop]
-      : {feed_addr[31:2], feed_skip, 1'b0};
+      : {lookup_feed_addr[31:2], feed_skip, 1'b0};
 
    generate
       if (PREDICT_BRANCHES) begin : g_br
@@ -197,6 +215,7 @@ module riscv_ifu #(
       .req_ack(req_ack),
       .req_take(req_take),
       .rsp_vld(rsp_vld),
+      .rsp_live(rsp_live),
       .rsp_err(rsp_err),
       .rsp_page_fault(rsp_page_fault),
       .rsp_error(rsp_error),

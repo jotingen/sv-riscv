@@ -169,6 +169,7 @@ module riscv_exu_lsu #(
       .req_ack(req_ack),
       .req_take(),
       .rsp_vld(rsp_vld),
+      .rsp_live(),
       .rsp_err(rsp_err),
       .rsp_page_fault(rsp_page_fault),
       .rsp_error(rsp_error),

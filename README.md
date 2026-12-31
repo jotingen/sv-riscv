@@ -26,9 +26,10 @@ match the DE10-Nano project's 32-bit Wishbone package.
 | Line-fetch speculation, branch ALU execution, byte forwarding, and parallel free-list allocation | Performance: 159.868 (3 iterations). Validation: 159.298 (1 iteration). Both matched reference CRCs; preliminary (<10 guest seconds). | 1.599 (preliminary) | 76.42 MHz | 122.17 |
 | L1 Imported, no more direct memory connection |
 | Pipelined 8 KiB L1I/L1D, early cacheable loads, and four-entry store buffer (changed cached-memory interface) | Performance: 145.297 (3 iterations). Validation: 144.606 (1 iteration). Both matched reference CRCs; preliminary (<10 guest seconds). | 1.453 (preliminary) | 66.58 MHz | 96.74 |
-| Cached core with frontend, timing, and serial LSU improvements (`0d75caf`) | Performance: 151.575 (3 iterations). Validation: 150.644 (1 iteration). Both matched reference CRCs; preliminary (<10 guest seconds). | 1.516 (preliminary) | 69.35 MHz (68 MHz fit goal) | 105.12 |
+| Cached core with frontend, timing, and serial LSU improvements (`0d75caf`) | Performance: 151.575 (3 iterations). Validation: 150.644 (1 iteration). Both matched reference CRCs; preliminary (<10 guest seconds). | 1.516 (preliminary) | 69.35 MHz | 105.12 |
 | Cached core with Zba/Zbb/Zbs, Zicond, Zcb, Zihintpause, Sstc, and optional cache-block operations | Performance: 151.575 (3 iterations). Validation: 150.644 (1 iteration). Both matched reference CRCs; preliminary (<10 guest seconds). | 1.516 (preliminary) | Not measured (synthesis only) | N/A |
-| Cached core with BTB-directed instruction lookahead and buffered redirect targets | Performance: 172.757 (3 iterations). Validation: 171.748 (1 iteration). Both matched reference CRCs; preliminary (<10 guest seconds). Frontend-empty cycles: 42.5% before, 25.3% after. | 1.728 (preliminary) | 58.31 MHz (68 MHz fit goal) | 100.73 |
+| Cached core with BTB-directed instruction lookahead and buffered redirect targets | Performance: 172.757 (3 iterations). Validation: 171.748 (1 iteration). Both matched reference CRCs; preliminary (<10 guest seconds). Frontend-empty cycles: 42.5% before, 25.3% after. | 1.728 (preliminary) | 57.74 MHz | 99.77 |
+| Timing pass: registered local-CBO response and memory-fault vector, FENCE.I-independent fetch pause, registered fetch translation context, redirect-independent predictor lookup | Performance: 172.757 (3 iterations); cycle count unchanged. | 1.728 (preliminary) | 71.83 MHz | 124.12 |
 
 The baseline used Verilator 5.054 and xPack GCC 15.2.0 with
 `-O2 -march=rv32imc_zicsr -mabi=ilp32`. CoreMark/MHz is performance
@@ -37,11 +38,12 @@ CoreMark at Fmax is the estimated real-time score, CoreMark/MHz multiplied by
 Fmax, so it reflects both per-cycle gains and clock-rate losses.
 CoreMark was simulated at 100 MHz with the RV32IMAC core and zero-wait-state
 backing memory, behind the L1 caches when enabled. Fmax is the worst-corner
-TimeQuest result, normally from a fit with a 150 MHz goal so the fitter
-optimizes beyond the board's target frequency. It is not a
+TimeQuest result from a fit with a 150 MHz constraint. The constraint is not
+a target: the only board requirement is to close above 50 MHz, and the
+over-constraint makes the fitter optimize as far as it can. It is not a
 measurement from a DE10-Nano board.
 The ISA-extension row uses the same CoreMark binary for comparison. Quartus
-25.1std synthesis at the 68 MHz goal reported 26,926 registers, 152,768 RAM
+25.1std synthesis reported 26,926 registers, 152,768 RAM
 bits, and 3 DSP blocks; ALM usage and Fmax require a fit.
 
 Branches now resolve on ALU lanes, so the former control-pending dispatch stall
@@ -708,8 +710,9 @@ Quartus synthesis went from 27,888 to 27,986 combinational ALUTs and from
 
 The timing-only project fits `riscv_top` on the DE10-Nano's
 `5CSEBA6U23I7`, with fitter seed 1 and a 150 MHz constraint by default.
-The goal should stay above the achievable Fmax so the fitter keeps optimizing;
-raise it if a design ever meets it. It is not the achieved Fmax.
+The board only needs more than 50 MHz; the constraint is deliberately set
+above the achievable Fmax so the fitter keeps optimizing. Raise it if a design
+ever meets it. It is not the achieved Fmax.
 The clock is on the board's `PIN_V11`; all other ports are virtual and board I/O paths are
 excluded from TimeQuest. This keeps the core logic in the netlist without
 requiring a board or peripherals. Compare the worst-corner core Fmax from
@@ -781,6 +784,20 @@ writeback record. The preceding row bypasses L1 and uses zero-wait-state
 RAM directly, so the table does not measure a speedup on the DE10-Nano's
 DDR path.
 
+The lookahead fit (`48fa9ed`) reached 57.74 MHz; its limiting paths ran from
+the ROB head through FENCE.I detection and cache-busy into the IFU's request
+and ITLB, and from store-buffer addresses through the L1D split's response
+mux into the trap vector and ROB PC. The following timing pass used 28,160
+ALMs (many containing virtual pins), 29,405 registers, and 28 M10Ks, and
+reached 71.83 MHz (-7.255 ns at 150 MHz, +0.112 ns hold). Its remaining path
+classes sit within 0.6 ns of each other: decode-queue head into the rename
+map, IFU pc into the lookahead address and TAGE lookup, memory-queue address
+disambiguation into the memory and RAM-read queues, and register read into
+ROB writeback. An extra EXU stage on the memory-queue path would therefore
+gain little Fmax while adding load latency. The runner also writes
+`paths_full.rpt` (10 worst paths in detail) and `paths_summary.rpt` (worst
+path to each of up to 2,000 endpoints) next to the TimeQuest report.
+
 Removing the extra store-buffer response cycle reduced the DE10-Nano Doom
 startup time to `R_InitTextures` from 28.93M to 28.58M core cycles (1.2%) in
 headless RTL simulation with both L1s and the four-entry store buffer.
@@ -791,7 +808,7 @@ not gameplay or board timing.
 
 Scalar hardware floating point (RISC-V F+D) was prototyped with Berkeley
 HardFloat and removed. Even after pipelining, the core-only Cyclone V fit
-reached 54.99 MHz against a 68 MHz target and occupied 34,359 ALMs (82% of
+reached 54.99 MHz and occupied 34,359 ALMs (82% of
 the DE10-Nano FPGA), before adding the SoC. Use a soft-float ABI on this core.
 
 - Sv32 supports 4 KiB and 4 MiB pages using an 8-entry instruction TLB, a

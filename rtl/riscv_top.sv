@@ -68,6 +68,8 @@ module riscv_top #(
    logic mret, sret, sfence, retire;
    logic [1:0] priv, data_priv;
    riscv_pkg::mmu_ctx_t ifu_mmu, lsu_mmu;
+   logic ifu_translate, ifu_user;
+   logic [21:0] ifu_root_ppn;
    logic tlb_flush;
    riscv_pkg::walk_req_t ifu_walk_req, lsu_walk_req;
    riscv_pkg::walk_rsp_t ifu_walk_rsp, lsu_walk_rsp;
@@ -130,16 +132,24 @@ module riscv_top #(
    // their privilege when mstatus.MPRV is set in M-mode. Any satp write flushes the
    // TLBs, as does SFENCE.VMA (always a full flush: ASIDs are not implemented).
    assign data_priv = csr.mstatus.MPRV && priv == riscv_pkg::PRIV_M ? csr.mstatus.MPP : priv;
-   assign ifu_mmu.translate = csr.satp.MODE && priv != riscv_pkg::PRIV_M;
-   assign ifu_mmu.user = priv == riscv_pkg::PRIV_U;
+   // Fetch's context is registered: priv and satp change only at retirements
+   // that flush the frontend, and the IFU's restart cycle holds its bus requests,
+   // so no fetch sees the one-cycle-old value. mstatus.SUM/MXR do not affect fetch.
+   always_ff @(posedge clock) begin
+      ifu_translate <= csr.satp.MODE && priv != riscv_pkg::PRIV_M;
+      ifu_user <= priv == riscv_pkg::PRIV_U;
+      ifu_root_ppn <= csr.satp.PPN;
+   end
+   assign ifu_mmu.translate = ifu_translate;
+   assign ifu_mmu.user = ifu_user;
+   assign ifu_mmu.root_ppn = ifu_root_ppn;
    assign ifu_mmu.sum = csr.mstatus.SUM;
    assign ifu_mmu.mxr = csr.mstatus.MXR;
-   assign ifu_mmu.root_ppn = csr.satp.PPN;
    assign lsu_mmu.translate = csr.satp.MODE && data_priv != riscv_pkg::PRIV_M;
    assign lsu_mmu.user = data_priv == riscv_pkg::PRIV_U;
-   assign lsu_mmu.sum = ifu_mmu.sum;
-   assign lsu_mmu.mxr = ifu_mmu.mxr;
-   assign lsu_mmu.root_ppn = ifu_mmu.root_ppn;
+   assign lsu_mmu.sum = csr.mstatus.SUM;
+   assign lsu_mmu.mxr = csr.mstatus.MXR;
+   assign lsu_mmu.root_ppn = csr.satp.PPN;
    assign tlb_flush = sfence || (csr_write_en && csr_write_addr == riscv_csr_pkg::CSR_ADDR_SATP);
 
    // ---------------------------

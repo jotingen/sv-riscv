@@ -22,6 +22,8 @@ module riscv_bus_split #(
 );
    logic [1:0] count;
    logic cur_cached, sel_cached, blocked, accept, terminated, local_cbo;
+   // An accepted uncached CBO is answered locally on the next cycle.
+   logic local_pending, local_err;
    wishbone_pkg::bus_rsp_t target_rsp, stall_rsp;
 
    localparam bit ALIGNED_WINDOW =
@@ -39,6 +41,7 @@ module riscv_bus_split #(
         (  (count != 0)
          & ((sel_cached != cur_cached) | local_cbo)
         )
+      | local_pending
       | (  sel_cached
          & hold
         );
@@ -69,17 +72,28 @@ module riscv_bus_split #(
          & ~blocked;
    end
 
+   // The response never depends on the presented request (timing): with beats
+   // outstanding it comes from the registered target; otherwise only the target
+   // answering a same-cycle termination can respond, as the other one is idle.
    always_comb begin
-      target_rsp = rsp_cached ? cached_rsp : uncached_rsp;
+      if (local_pending) begin
+         target_rsp = '0;
+         target_rsp.Ack = !local_err;
+         target_rsp.Err = local_err;
+      end else if (count != 0) begin
+         target_rsp = cur_cached ? cached_rsp : uncached_rsp;
+      end else begin
+         target_rsp =
+              cached_rsp.Ack | cached_rsp.Err | cached_rsp.Rty
+            ? cached_rsp : uncached_rsp;
+         target_rsp.Ack = cached_rsp.Ack | uncached_rsp.Ack;
+         target_rsp.Err = cached_rsp.Err | uncached_rsp.Err;
+         target_rsp.Rty = cached_rsp.Rty | uncached_rsp.Rty;
+      end
       stall_rsp = sel_cached ? cached_rsp : uncached_rsp;
       // An uncached block has nothing to manage. Zero is only supported in
       // the RAM cache window; never turn an uncached CBO into an MMIO strobe.
-      if (local_cbo && count == 0) begin
-         target_rsp = '0;
-         stall_rsp = '0;
-         target_rsp.Ack = bus_req.Cyc && bus_req.Stb && bus_req.Tgc != riscv_pkg::CBO_ZERO;
-         target_rsp.Err = bus_req.Cyc && bus_req.Stb && bus_req.Tgc == riscv_pkg::CBO_ZERO;
-      end
+      if (local_cbo && count == 0) stall_rsp = '0;
       bus_rsp = target_rsp;
       bus_rsp.Stall = blocked || stall_rsp.Stall;
    end
@@ -87,7 +101,7 @@ module riscv_bus_split #(
    assign accept = bus_req.Cyc && bus_req.Stb && !bus_rsp.Stall;
    assign terminated =
         (  (count != 0)
-         | accept
+         | (accept & ~local_cbo)
         )
       & (  target_rsp.Ack
          | target_rsp.Err
@@ -96,8 +110,11 @@ module riscv_bus_split #(
 
    always_ff @(posedge clock) begin
       if (reset || !bus_req.Cyc) count <= '0;
-      else count <= count + 2'(accept) - 2'(terminated);
+      else count <= count + 2'(accept && !local_cbo) - 2'(terminated);
       if (accept) cur_cached <= sel_cached;
       if (reset) cur_cached <= 1'b0;
+      if (reset || !bus_req.Cyc) local_pending <= 1'b0;
+      else local_pending <= accept && local_cbo;
+      local_err <= bus_req.Tgc == riscv_pkg::CBO_ZERO;
    end
 endmodule

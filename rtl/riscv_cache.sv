@@ -70,13 +70,14 @@ module riscv_cache #(
          & (op == OP_FENCE_I)
         );
 
+   // Registered terms only, like inst_hold: nothing is stalled by maintenance
+   // until the cycle after a FENCE.I retires, and that retirement flushes fetch.
    assign busy =
         (L1I_LINES != 0 || L1D_LINES != 0)
       & (  (state != M_IDLE)
          | flush_pending
          | clean_pending
          | fence_pending
-         | fence_i
          | d_busy
          | i_busy
         );

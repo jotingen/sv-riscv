@@ -536,7 +536,7 @@ module riscv_exu_execute #(
             .clock(clock), .reset(reset), .flush(1'b0), .bus_pause(bus_pause),
             .req_vld(drain_claim), .req_rnw(1'b0), .req_addr(sb[0].addr), .req_data(sb[0].data),
             .req_sel(sb[0].sel), .req_ack(),
-            .rsp_vld(drain_done), .rsp_err(drain_err), .rsp_error(drain_error), .rsp_addr(drain_addr),
+            .rsp_vld(drain_done), .rsp_live(), .rsp_err(drain_err), .rsp_error(drain_error), .rsp_addr(drain_addr),
             .rsp_data(), .rsp_ack(1'b1), .idle(drain_idle), .fault(drain_fault),
             .ras_error(drain_driver_ras), .bus_req(drain_bus_req), .bus_rsp(drain_bus_rsp)
          );

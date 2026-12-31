@@ -150,6 +150,9 @@ module riscv_exu #(
    tag_t mem_fault_tag;
    riscv_pkg::trap_t mem_fault_trap;
    riscv_pkg::ras_error_t mem_fault_ras;
+   // Captured with the fault, so the vector is off the LSU writeback path. CSR
+   // writes and privilege changes serialize, so it cannot change before retirement.
+   logic [31:0] mem_fault_vector;
    // ROB entries waiting for each mul/div unit and their destinations.
    logic [MD_UNITS-1:0] md_valid, md_free;
    tag_t md_tag[MD_UNITS];
@@ -515,8 +518,6 @@ module riscv_exu #(
       wb[WB_LSU].no_write = mem_trap.valid || mem_lost;
       wb[WB_LSU].data = mem_rvfi.rd_wdata;
       wb[WB_LSU].rvfi = mem_rvfi;
-      if (mem_trap.valid)
-         wb[WB_LSU].rvfi.pc_wdata = riscv_pkg::trap_vector(csr, priv, mem_trap.cause);
       if (mem_lost) begin
          wb[WB_LSU].rvfi.trap = 1'b1;
          wb[WB_LSU].rvfi.rd_addr = '0;
@@ -593,6 +594,8 @@ module riscv_exu #(
          ret_trap = mem_fault_trap;
          ret_ras = mem_fault_ras;
          ret_flush = 1'b1;
+         ret_rvfi.pc_wdata = mem_fault_vector;
+         ret_flush_addr = mem_fault_vector;
       end
       if (rob_lost[head]) begin
          ret_trap = '0;
@@ -756,6 +759,7 @@ module riscv_exu #(
          mem_fault_tag <= '0;
          mem_fault_trap <= '0;
          mem_fault_ras <= '0;
+         mem_fault_vector <= '0;
          for (int u = 0; u < MD_UNITS; u++) begin
             md_tag[u] <= '0;
             md_pd[u] <= '0;
@@ -788,6 +792,7 @@ module riscv_exu #(
             mem_fault_tag <= mem_tag;
             mem_fault_trap <= mem_trap;
             mem_fault_ras <= mem_ras;
+            mem_fault_vector <= riscv_pkg::trap_vector(csr, priv, mem_trap.cause);
          end
          if (mem_lost && !flush) begin
             rob_lost[mem_tag] <= 1'b1;

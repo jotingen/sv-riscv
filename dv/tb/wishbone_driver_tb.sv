@@ -6,7 +6,7 @@ module wishbone_driver_tb;
    logic req_vld, req_rnw, req_ack;
    logic [31:0] req_addr, req_data;
    logic [3:0] req_sel;
-   logic rsp_vld, rsp_err, rsp_ack, idle, fault;
+   logic rsp_vld, rsp_live, rsp_err, rsp_ack, idle, fault;
    riscv_pkg::bus_error_t rsp_error;
    riscv_pkg::ras_error_t ras_error;
    // Every RERI event the driver reports, checked against the expected count.

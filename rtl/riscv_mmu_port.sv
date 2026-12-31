@@ -40,6 +40,8 @@ module riscv_mmu_port #(
    // acknowledged state anyway; keeps flush off their request-side paths.
    output logic req_take,
    output logic rsp_vld,
+   // rsp_vld before the flush gate, for paths that are unused when flushing.
+   output logic rsp_live,
    output logic rsp_err,
    output logic rsp_page_fault,
    output riscv_pkg::bus_error_t rsp_error,
@@ -73,7 +75,7 @@ module riscv_mmu_port #(
 
    logic hit, hit_megapage, permitted, too_high, negative_hit;
    logic [31:0] hit_pte, physical_addr;
-   logic forward, driver_req_ack, driver_rsp_vld, driver_rsp_err, driver_idle;
+   logic forward, driver_req_ack, driver_rsp_vld, driver_rsp_live, driver_rsp_err, driver_idle;
    logic fault_now, fault_take, walk_now;
    riscv_pkg::bus_error_t driver_rsp_error;
 
@@ -120,6 +122,7 @@ module riscv_mmu_port #(
       : fault_take;
    assign idle = state == IDLE && driver_idle;
    assign rsp_vld = (state == FAULT && !flush) || driver_rsp_vld;
+   assign rsp_live = state == FAULT || driver_rsp_live;
    assign rsp_err = state == FAULT ? fault_access : driver_rsp_err;
    assign rsp_page_fault = state == FAULT && !fault_access;
    assign rsp_error = state == FAULT ? '0 : driver_rsp_error;
@@ -145,6 +148,7 @@ module riscv_mmu_port #(
       .req_sel(req_sel),
       .req_ack(driver_req_ack),
       .rsp_vld(driver_rsp_vld),
+      .rsp_live(driver_rsp_live),
       .rsp_err(driver_rsp_err),
       .rsp_error(driver_rsp_error),
       .rsp_addr(),

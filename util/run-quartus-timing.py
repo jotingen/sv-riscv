@@ -17,6 +17,17 @@ ROOT = Path(__file__).resolve().parents[1]
 WORK = ROOT / "build" / "quartus-timing"
 PROJECT = "core_timing"
 COREMARK_MEMORY_BYTES = 1 << 18
+PATHS_TCL = f"""\
+project_open {PROJECT}
+create_timing_netlist
+read_sdc
+set_operating_conditions -model slow -temperature 100 -voltage 1100
+update_timing_netlist
+report_timing -setup -npaths 10 -detail full_path -file paths_full.rpt
+report_timing -setup -npaths 2000 -nworst 1 -detail summary -file paths_summary.rpt
+delete_timing_netlist
+project_close
+"""
 
 
 def quartus():
@@ -147,6 +158,15 @@ def main():
             print(f"Quartus output: {log.relative_to(ROOT)}", flush=True)
             with log.open("w") as stream:
                 result = subprocess.run(command, cwd=work, stdout=stream, stderr=subprocess.STDOUT)
+            if not result.returncode and not args.elaborate:
+                # Detailed worst setup paths, from the fitted netlist at the worst corner.
+                (work / "paths.tcl").write_text(PATHS_TCL)
+                with log.open("a") as stream:
+                    subprocess.run([tool.with_name("quartus_sta" + tool.suffix), "-t", "paths.tcl"],
+                                   cwd=work, stdout=stream, stderr=subprocess.STDOUT)
+                for name in ("paths_full.rpt", "paths_summary.rpt"):
+                    if (work / name).is_file():
+                        shutil.copyfile(work / name, results / name)
             for path in (work / "output").glob("*.rpt"):
                 shutil.copyfile(path, results / path.name)
             if result.returncode:

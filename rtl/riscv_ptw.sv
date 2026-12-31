@@ -99,6 +99,7 @@ module riscv_ptw #(
       .req_sel(4'b1111),
       .req_ack(pte_req_ready),
       .rsp_vld(pte_rsp_valid),
+      .rsp_live(),
       .rsp_err(pte_rsp_error),
       .rsp_error(pte_error),
       .rsp_addr(),
