@@ -29,8 +29,7 @@ module riscv_top #(
    parameter bit ZICBOZ = 1,
    // Enable only when the L1D line port reaches the platform's point of
    // coherence for noncoherent agents.
-   parameter bit ZICBOM = 0,
-   parameter bit FPU = 0
+   parameter bit ZICBOM = 0
 ) (
    input logic clock,
    input logic reset,
@@ -77,8 +76,6 @@ module riscv_top #(
    wishbone_pkg::bus_rsp_t lsu_bus_rsp;
    logic lsu_bus_fault, ptw_bus_fault;
    logic csr_write_en;
-   logic fp_commit;
-   logic [4:0] fp_flags;
    logic [11:0] csr_write_addr;
    logic [31:0] csr_write_data;
    logic ifu_vld, ifu_ready, idu_vld, idu_ready;
@@ -148,7 +145,7 @@ module riscv_top #(
    // ---------------------------
    // Privilege and pipeline units
    // ---------------------------
-   riscv_csr #(.ZICBOZ(ZICBOZ && CBO_WINDOW), .ZICBOM(ZICBOM && CBO_WINDOW), .FPU(FPU)) riscv_csr (
+   riscv_csr #(.ZICBOZ(ZICBOZ && CBO_WINDOW), .ZICBOM(ZICBOM && CBO_WINDOW)) riscv_csr (
       .clock(clock),
       .reset(core_reset),
       .trap(trap),
@@ -158,7 +155,6 @@ module riscv_top #(
       .csr_write_en(csr_write_en),
       .csr_write_addr(csr_write_addr),
       .csr_write_data(csr_write_data),
-      .fp_commit(fp_commit), .fp_flags(fp_flags),
       .irq_software(irq_software),
       .irq_timer(irq_timer),
       .irq_external(irq_external),
@@ -190,7 +186,7 @@ module riscv_top #(
       .ifu_vld(ifu_vld),
       .ifu(ifu)
    );
-   riscv_idu #(.QUEUE_DEPTH(FETCH_LINES ? 4 : 1), .FPU(FPU)) riscv_idu (
+   riscv_idu #(.QUEUE_DEPTH(FETCH_LINES ? 4 : 1)) riscv_idu (
       .clock(clock),
       .reset(core_reset),
       .idu_ready(idu_ready),
@@ -203,7 +199,6 @@ module riscv_top #(
       .idu(idu)
    );
    riscv_exu #(
-      .FPU(FPU),
       .ZICBOZ(ZICBOZ && CBO_WINDOW), .ZICBOM(ZICBOM && CBO_WINDOW),
       .BUS_TIMEOUT(BUS_TIMEOUT), .DTLB_ENTRIES(DTLB_ENTRIES),
       .RAM_BASE(EXU_RAM_BASE), .RAM_BYTES(EXU_RAM_BYTES),
@@ -234,7 +229,6 @@ module riscv_top #(
       .csr_write_en(csr_write_en),
       .csr_write_addr(csr_write_addr),
       .csr_write_data(csr_write_data),
-      .fp_commit(fp_commit), .fp_flags(fp_flags),
       .idu_vld(idu_vld),
       .idu_ready(idu_ready),
       .unsupported_instruction(unsupported_instruction),

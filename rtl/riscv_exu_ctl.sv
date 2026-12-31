@@ -1,8 +1,6 @@
 // Branches, jumps, serialized fences, Zicsr, WFI, trap returns, SFENCE.VMA, and
 // synchronous instruction exceptions, with M/S/U privilege checks.
-module riscv_exu_ctl #(
-   parameter bit FPU = 0
-) (
+module riscv_exu_ctl (
    input logic clock,
    input logic reset,
    input riscv_pkg::csr_t csr,
@@ -73,10 +71,6 @@ module riscv_exu_ctl #(
         riscv_csr_pkg::csr_access_legal(csr_addr, priv, csr_writes)
       && counter_enabled
       && stimecmp_enabled
-      && (  csr_addr != riscv_csr_pkg::CSR_ADDR_FFLAGS && csr_addr != riscv_csr_pkg::CSR_ADDR_FRM
-         && csr_addr != riscv_csr_pkg::CSR_ADDR_FCSR
-         || (FPU && csr.mstatus.FS != 0)
-         )
       &&!(csr_addr == riscv_csr_pkg::CSR_ADDR_SATP && priv == PRIV_S && csr.mstatus.TVM);
    assign csr_old = riscv_csr_pkg::csr_read(csr, csr_addr);
    always_comb begin

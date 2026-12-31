@@ -11,7 +11,6 @@ import tempfile
 import zipfile
 
 from tool_env import setup_tool_path
-import hardfloat
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -38,34 +37,6 @@ def quartus():
     raise ValueError("quartus_sh not found; add it to PATH or set QUARTUS_ROOTDIR")
 
 
-def stage_hardfloat(work, ref):
-    source = ROOT / hardfloat.SOURCE_DIR
-    target = work / hardfloat.SOURCE_DIR
-    if not (source.parent / ".git").exists():
-        raise ValueError(r"HardFloat is missing; run: git submodule update --init -- vendor\hardfloat")
-    if ref:
-        submodule = hardfloat.SOURCE_DIR.parent.as_posix()
-        entry = subprocess.check_output(
-            ["git", "ls-tree", ref, "--", submodule], cwd=ROOT, text=True,
-        ).split("\t", 1)[0].split()
-        if len(entry) != 3 or entry[:2] != ["160000", "commit"]:
-            raise ValueError(f"{ref} does not pin the HardFloat submodule")
-        revision = entry[2]
-        archive = subprocess.run(
-            ["git", "archive", "--format=zip", revision, source.name],
-            cwd=source.parent, capture_output=True,
-        )
-        if archive.returncode:
-            raise ValueError(f"Unable to archive HardFloat at {revision}; "
-                             f"fetch the pinned revision in {submodule}: "
-                             f"{archive.stderr.decode(errors='replace').strip()}")
-        with zipfile.ZipFile(io.BytesIO(archive.stdout)) as snapshot:
-            snapshot.extractall(target.parent)
-    else:
-        shutil.copytree(source, target)
-    hardfloat.prepare(work)
-
-
 def prepare(work, ref, goal_mhz, parameters):
     config = ROOT / "fpga" / "timing"
     sources = work / "dv" / "sim" / "riscv.prj"
@@ -84,20 +55,10 @@ def prepare(work, ref, goal_mhz, parameters):
     (work / f"{PROJECT}.qpf").write_text(f'PROJECT_REVISION = "{PROJECT}"\n')
     qsf = [config.joinpath("core.qsf").read_text(),
            "set_global_assignment -name SDC_FILE core.sdc"]
-    rtl_paths = [fields[2] for line in sources.read_text().splitlines()
-                 if len(fields := line.split()) == 3 and fields[0] == "sv"]
-    fp_paths = ("../../vendor/hardfloat/", "../../build/hardfloat/")
-    use_hardfloat = parameters.get("FPU") and any(path.startswith(fp_paths) for path in rtl_paths)
-    if use_hardfloat:
-        stage_hardfloat(work, ref)
-        for directory in (hardfloat.SOURCE_DIR, hardfloat.SOURCE_DIR / "RISCV"):
-            qsf.append(f"set_global_assignment -name SEARCH_PATH {directory.as_posix()}")
-    if work.joinpath("rtl", "hardfloat").is_dir():
-        qsf.append("set_global_assignment -name SEARCH_PATH rtl/hardfloat")
     qsf.extend(f"set_parameter -name {name} {value}" for name, value in parameters.items())
-    for relative in rtl_paths:
-        if relative.startswith("../../rtl/") or (use_hardfloat and relative.startswith(fp_paths)):
-            path = (sources.parent / relative).resolve().relative_to(work.resolve())
+    for line in sources.read_text().splitlines():
+        if len(fields := line.split()) == 3 and fields[0] == "sv" and fields[2].startswith("../../rtl/"):
+            path = (sources.parent / fields[2]).resolve().relative_to(work.resolve())
             qsf.append(f'set_global_assignment -name SYSTEMVERILOG_FILE "{path.as_posix()}"')
     (work / f"{PROJECT}.qsf").write_text("\n".join(qsf) + "\n")
 
@@ -115,9 +76,7 @@ def timing_summary(report):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    stage = parser.add_mutually_exclusive_group()
-    stage.add_argument("--elaborate", action="store_true", help="analysis and elaboration only; no fit or STA")
-    stage.add_argument("--synth", action="store_true", help="analysis and synthesis only; no fit or STA")
+    parser.add_argument("--elaborate", action="store_true", help="analysis and elaboration only; no fit or STA")
     parser.add_argument("--ref", help="fit a Git revision instead of the working tree")
     parser.add_argument("--goal-mhz", type=int, default=150, help="target core clock in MHz (default: 150)")
     parser.add_argument("--ram-bytes", type=lambda value: int(value, 0), default=0,
@@ -126,7 +85,6 @@ def main():
                         help="fit the core with the branch predictor disabled")
     parser.add_argument("--fetch-lines", action="store_true", help="enable the 128-bit instruction-line frontend")
     parser.add_argument("--store-buffer", action="store_true", help="buffer stores to the 256 KiB CoreMark window")
-    parser.add_argument("--fpu", action="store_true", help="enable scalar RV32 F+D")
     parser.add_argument("--no-bus-timeout", action="store_true", help="match the SoC with the bus watchdog disabled")
     parser.add_argument("--l1-lines", type=int, default=0,
                         help="cache the 256 KiB CoreMark window in L1I/L1D caches of this many 16-byte lines each")
@@ -162,9 +120,6 @@ def main():
         if args.store_buffer:
             config += "-sb"
             parameters["STORE_BUFFER_BYTES"] = COREMARK_MEMORY_BYTES
-        if args.fpu:
-            config += "-fp"
-            parameters["FPU"] = 1
         if args.no_bus_timeout:
             config += "-no-watchdog"
             parameters["BUS_TIMEOUT"] = 0
@@ -174,13 +129,12 @@ def main():
         if args.dtlb_entries is not None:
             config += f"-dtlb{args.dtlb_entries}"
             parameters["DTLB_ENTRIES"] = args.dtlb_entries
-        phase = "elaborate" if args.elaborate else "synth" if args.synth else "fit"
-        results = WORK / phase / (ref[:12] if ref else "worktree") / config
+        results = WORK / ("elaborate" if args.elaborate else "fit") / (ref[:12] if ref else "worktree") / config
         results.mkdir(parents=True, exist_ok=True)
         report = results / f"{PROJECT}.sta.rpt"
-        if args.elaborate or args.synth:
+        if args.elaborate:
             mapper = tool.with_name("quartus_map" + tool.suffix)
-            command = [mapper, PROJECT, *(["--analysis_and_elaboration"] if args.elaborate else [])]
+            command = [mapper, PROJECT, "--analysis_and_elaboration"]
         else:
             report.unlink(missing_ok=True)
             command = [tool, "--flow", "compile", PROJECT]
@@ -198,11 +152,7 @@ def main():
             if result.returncode:
                 print("\n".join(log.read_text(errors="replace").splitlines()[-24:]))
                 result.check_returncode()
-            if args.synth:
-                summary = work / "output" / f"{PROJECT}.map.summary"
-                shutil.copyfile(summary, results / summary.name)
-                print(summary.read_text(errors="replace"), end="")
-        if phase == "fit":
+        if not args.elaborate:
             fmax, setup, hold = timing_summary(report)
             print(f"Worst core_clock Fmax: {fmax:.2f} MHz")
             print(f"Worst slack at {args.goal_mhz} MHz: {setup:+.3f} ns setup, {hold:+.3f} ns hold")

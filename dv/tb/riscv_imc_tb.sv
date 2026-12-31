@@ -31,7 +31,6 @@ module riscv_imc_tb;
    riscv_pkg::ras_error_t expect_ras = '0;
    logic [31:0] fetch_fault_addr = '0;
    riscv_pkg::op seen = '0;
-   riscv_pkg::op expected_ops = '1;
    logic [31:0] register_write_data;
    logic register_write_en;
    logic [4:0] register_write;
@@ -51,8 +50,8 @@ module riscv_imc_tb;
 
    riscv_idu decode (.*);
    logic bus_pause = 1'b0;
-   riscv_exu execute (.br_update(), .fp_commit(), .fp_flags(), .*);
-   riscv_csr csrs (.fp_commit(1'b0), .fp_flags('0), .*);
+   riscv_exu execute (.br_update(), .*);
+   riscv_csr csrs (.*);
    // Every trap/interrupt entry and RERI event must be one the test registered.
    riscv_event_checker events (
       .clock(clock), .reset(reset), .trap(trap), .ras_error(ras_error),
@@ -478,7 +477,6 @@ module riscv_imc_tb;
       run_insn(rr(7, 7, 5, 1, 0), 5, 'h80000081, pc+4);
       // Traps: mtvec is still 0, so each trapping instruction jumps to address 0.
       run_insn('h0040a00f, 0, 0, 0, 2, 'h0040a00f); // CBO.ZERO without an L1D
-      run_insn('hf0000053, 0, 0, 0, 2, 'hf0000053); // FMV.W.X with FPU disabled
       run_insn(i(5, 5, 1, 'h620), 0, 0, 0, 2, i(5, 5, 1, 'h620)); // RV64-only RORI shamt[5]
       run_insn(i(1, 5, 1, 'h2a0), 0, 0, 0, 2, i(1, 5, 1, 'h2a0)); // RV64-only BSETI shamt[5]
       run_insn('h00000073, 0, 0, 0, 11, 0);
@@ -756,8 +754,7 @@ module riscv_imc_tb;
       run_insn('h30200073, 0, 0, csr.mepc);
       run_insn(i(0, 0, 0, 0), 0, 0, pc+4);
       irq_timer = 0;
-      expected_ops.FP = 1'b0;
-      if (seen !== expected_ops) $fatal(1, "unexpected RV32IMAC operation coverage: %h", seen ^ expected_ops);
+      if (&seen !== 1'b1) $fatal(1, "missing RV32IMAC operation coverage: %h", ~seen);
       events.check("riscv_imc_tb");
       $display("riscv_imc_tb passed (%0d instructions, all RV32IMAC/Zicsr/Zifencei operations plus MRET, WFI, interrupts, and traps)", retired);
       $finish;

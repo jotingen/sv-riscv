@@ -540,7 +540,7 @@ package riscv_csr_pkg;
       logic SUM; // rw
       logic MPRV; // rw
       logic [1:0] XS; // ro
-      logic [1:0] FS; // rw
+      logic [1:0] FS; // ro
       logic [1:0] MPP; // rw, legal 0, 1, 3
       logic [1:0] VS; // ro
       logic SPP; // rw
@@ -554,7 +554,7 @@ package riscv_csr_pkg;
       logic RSVD_0_0;
    } csr_mstatus_t;
    localparam logic [31:0] CSR_MSTATUS_RESET = 32'h0000_1800;
-   localparam logic [31:0] CSR_MSTATUS_WMASK = 32'h007E_79AA;
+   localparam logic [31:0] CSR_MSTATUS_WMASK = 32'h007E_19AA;
 
    // mstatush (Machine Status High), layout from vendor/riscv-unified-db/spec/std/isa/csr/mstatush.yaml.
    typedef struct packed {
@@ -955,30 +955,9 @@ package riscv_csr_pkg;
    localparam logic [31:0] CSR_SATP_RESET = 32'h0000_0000;
    localparam logic [31:0] CSR_SATP_WMASK = 32'h803F_FFFF;
 
-   // fcsr (Floating-point control and status register (`frm` + `fflags`)), layout from vendor/riscv-unified-db/spec/std/isa/csr/F/fcsr.yaml.
-   typedef struct packed {
-      logic [23:0] RSVD_31_8;
-      logic [2:0] FRM; // rw
-      logic NV; // rw
-      logic DZ; // rw
-      logic OF; // rw
-      logic UF; // rw
-      logic NX; // rw
-   } csr_fcsr_t;
-   localparam logic [31:0] CSR_FCSR_RESET = 32'h0000_0000;
-   localparam logic [31:0] CSR_FCSR_WMASK = 32'h0000_00FF;
-
-   // frm (Floating-Point Dynamic Rounding Mode), layout from vendor/riscv-unified-db/spec/std/isa/csr/F/frm.yaml.
-   typedef struct packed {
-      logic [28:0] RSVD_31_3;
-      logic [2:0] ROUNDINGMODE; // rw
-   } csr_frm_t;
-   localparam logic [31:0] CSR_FRM_RESET = 32'h0000_0000;
-   localparam logic [31:0] CSR_FRM_WMASK = 32'h0000_0007;
-
    // sstatus: masked view of mstatus (no storage).
-   localparam logic [31:0] CSR_SSTATUS_RMASK = 32'h800C_6122;
-   localparam logic [31:0] CSR_SSTATUS_WMASK = 32'h000C_6122;
+   localparam logic [31:0] CSR_SSTATUS_RMASK = 32'h000C_0122;
+   localparam logic [31:0] CSR_SSTATUS_WMASK = 32'h000C_0122;
 
    // sie: masked view of mie (no storage).
    localparam logic [31:0] CSR_SIE_RMASK = 32'h0000_0222;
@@ -987,10 +966,6 @@ package riscv_csr_pkg;
    // sip: masked view of mip (no storage).
    localparam logic [31:0] CSR_SIP_RMASK = 32'h0000_0222;
    localparam logic [31:0] CSR_SIP_WMASK = 32'h0000_0002;
-
-   // fflags: masked view of fcsr (no storage).
-   localparam logic [31:0] CSR_FFLAGS_RMASK = 32'h0000_001F;
-   localparam logic [31:0] CSR_FFLAGS_WMASK = 32'h0000_001F;
 
    typedef struct packed {
       csr_mvendorid_t mvendorid;
@@ -1030,8 +1005,6 @@ package riscv_csr_pkg;
       csr_scause_t scause;
       csr_stval_t stval;
       csr_satp_t satp;
-      csr_fcsr_t fcsr;
-      csr_frm_t frm;
    } csr_regs_t;
 
    localparam csr_regs_t CSR_RESET = {
@@ -1071,9 +1044,7 @@ package riscv_csr_pkg;
       CSR_SEPC_RESET,
       CSR_SCAUSE_RESET,
       CSR_STVAL_RESET,
-      CSR_SATP_RESET,
-      CSR_FCSR_RESET,
-      CSR_FRM_RESET
+      CSR_SATP_RESET
    };
 
    // Software access is legal for implemented CSRs at or below the current
@@ -1122,8 +1093,6 @@ package riscv_csr_pkg;
          CSR_ADDR_SCAUSE: implemented = 1'b1;
          CSR_ADDR_STVAL: implemented = 1'b1;
          CSR_ADDR_SATP: implemented = 1'b1;
-         CSR_ADDR_FCSR: implemented = 1'b1;
-         CSR_ADDR_FRM: implemented = 1'b1;
          CSR_ADDR_CYCLE: implemented = 1'b1;
          CSR_ADDR_CYCLEH: implemented = 1'b1;
          CSR_ADDR_INSTRET: implemented = 1'b1;
@@ -1131,7 +1100,6 @@ package riscv_csr_pkg;
          CSR_ADDR_SSTATUS: implemented = 1'b1;
          CSR_ADDR_SIE: implemented = 1'b1;
          CSR_ADDR_SIP: implemented = 1'b1;
-         CSR_ADDR_FFLAGS: implemented = 1'b1;
          default: implemented = 1'b0;
       endcase
       return implemented
@@ -1181,8 +1149,6 @@ package riscv_csr_pkg;
          CSR_ADDR_SCAUSE: return regs.scause;
          CSR_ADDR_STVAL: return regs.stval;
          CSR_ADDR_SATP: return regs.satp;
-         CSR_ADDR_FCSR: return regs.fcsr;
-         CSR_ADDR_FRM: return regs.frm;
          CSR_ADDR_CYCLE: return regs.mcycle;
          CSR_ADDR_CYCLEH: return regs.mcycleh;
          CSR_ADDR_INSTRET: return regs.minstret;
@@ -1190,7 +1156,6 @@ package riscv_csr_pkg;
          CSR_ADDR_SSTATUS: return regs.mstatus & CSR_SSTATUS_RMASK;
          CSR_ADDR_SIE: return regs.mie & CSR_SIE_RMASK;
          CSR_ADDR_SIP: return regs.mip & CSR_SIP_RMASK;
-         CSR_ADDR_FFLAGS: return regs.fcsr & CSR_FFLAGS_RMASK;
          default: return '0;
       endcase
    endfunction
@@ -1328,14 +1293,6 @@ package riscv_csr_pkg;
             if (!(next.satp.MODE == 0 || next.satp.MODE == 1))
                next.satp.MODE = regs.satp.MODE;
          end
-         CSR_ADDR_FCSR: begin
-            next.fcsr = (regs.fcsr & ~CSR_FCSR_WMASK)
-               | (value & CSR_FCSR_WMASK);
-         end
-         CSR_ADDR_FRM: begin
-            next.frm = (regs.frm & ~CSR_FRM_WMASK)
-               | (value & CSR_FRM_WMASK);
-         end
          CSR_ADDR_SSTATUS:
             next.mstatus = (regs.mstatus & ~CSR_SSTATUS_WMASK)
                | (value & CSR_SSTATUS_WMASK);
@@ -1345,9 +1302,6 @@ package riscv_csr_pkg;
          CSR_ADDR_SIP:
             next.mip = (regs.mip & ~CSR_SIP_WMASK)
                | (value & CSR_SIP_WMASK);
-         CSR_ADDR_FFLAGS:
-            next.fcsr = (regs.fcsr & ~CSR_FFLAGS_WMASK)
-               | (value & CSR_FFLAGS_WMASK);
          default: ;
       endcase
       return next;

@@ -12,7 +12,6 @@ param(
       'riscv_store_buffer_tb',
       'riscv_l1_cache_tb',
       'riscv_cbo_tb',
-      'riscv_fp_tb',
       'riscv_br_tage_tb',
       'riscv_branch_tb',
       'riscv_imc_tb',
@@ -48,7 +47,6 @@ $tests = @(
    'riscv_store_buffer_tb',
    'riscv_l1_cache_tb',
    'riscv_cbo_tb',
-   'riscv_fp_tb',
    'riscv_br_tage_tb',
    'riscv_branch_tb',
    'riscv_imc_tb',
@@ -109,19 +107,11 @@ if ($Simulator -eq 'Questa') {
 }
 
 $randomized = $Test -in @('randomized', 'randomized_compile')
-if ($randomized) {
-   $tests = @('tb')
-} elseif ($Test -ne 'all') {
-   $tests = @($Test)
-}
-$fpu = 'riscv_fp_tb' -in $tests
 $sources = @()
 foreach ($line in Get-Content (Join-Path $root 'dv\sim\riscv.prj')) {
    if ($line -match '^\s*sv\s+\S+\s+(\S+)\s*$') {
       $relative = $Matches[1] -replace '/', '\'
-      $fpSource = $relative -match '^\.\.\\\.\.\\(vendor|build)\\hardfloat\\'
-      if (!$fpu -and $fpSource) { continue }
-      if ($randomized -or $fpSource -or $relative -match '^\.\.\\(\.\.\\rtl|asserts)\\') {
+      if ($randomized -or $relative -match '^\.\.\\(\.\.\\rtl|asserts)\\') {
          $sources += [System.IO.Path]::GetFullPath((Join-Path (Join-Path $root 'dv\sim') $relative))
       }
    }
@@ -130,7 +120,12 @@ if ($sources.Count -eq 0) {
    throw 'No source files found in dv\sim\riscv.prj.'
 }
 
-if (!$randomized) {
+if ($randomized) {
+   $tests = @('tb')
+} else {
+   if ($Test -ne 'all') {
+      $tests = @($Test)
+   }
    $sources += Join-Path $root 'dv\tb\riscv_rvfimon.v'
    $sources += Join-Path $root 'dv\tb\riscv_event_checker.sv'
 }
@@ -194,12 +189,6 @@ if ($Simulator -eq 'Verilator') {
 }
 
 $compileArgs = @('-sv', '-work', 'work', "+incdir+$(Join-Path $root 'dv\tb')")
-if ($fpu) {
-   & python (Join-Path $root 'util\hardfloat.py')
-   if ($LASTEXITCODE -ne 0) { throw 'HardFloat preparation failed.' }
-   $compileArgs += @("+incdir+$(Join-Path $root 'vendor\hardfloat\source')",
-      "+incdir+$(Join-Path $root 'vendor\hardfloat\source\RISCV')")
-}
 
 $workDir = Join-Path $root "dv\sim\questa-$([Guid]::NewGuid().ToString('N'))"
 New-Item -ItemType Directory -Path $workDir | Out-Null

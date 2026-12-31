@@ -8,7 +8,5 @@ dv/sim/*
 /sim/riscv-tests/work/
 /build/quartus-timing/
 /build/memory-bench/
-/build/hardfloat/
-/build/float-bench/
 __pycache__
 .venv-decode/

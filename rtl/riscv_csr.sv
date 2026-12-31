@@ -4,8 +4,7 @@
 import riscv_pkg::*;
 
 module riscv_csr #(
-   parameter bit ZICBOZ = 0, ZICBOM = 0,
-   parameter bit FPU = 0
+   parameter bit ZICBOZ = 0, ZICBOM = 0
 ) (
    input logic clock,
    input logic reset,
@@ -16,8 +15,6 @@ module riscv_csr #(
    input logic csr_write_en,
    input logic [11:0] csr_write_addr,
    input logic [31:0] csr_write_data,
-   input logic fp_commit,
-   input logic [4:0] fp_flags,
    input logic irq_software,
    input logic irq_timer,
    input logic irq_external,
@@ -29,14 +26,6 @@ module riscv_csr #(
    riscv_pkg::csr_t next;
    logic [1:0] priv_next;
    logic stip_sw, stip_sw_next;
-
-   function automatic riscv_pkg::csr_t reset_csrs();
-      riscv_pkg::csr_t regs;
-      regs = riscv_csr_pkg::CSR_RESET;
-      regs.misa.F = FPU;
-      regs.misa.D = FPU;
-      return regs;
-   endfunction
 
    // Counter, interrupt, and privilege next state
    always_comb begin
@@ -102,37 +91,12 @@ module riscv_csr #(
          {next.menvcfg.CBIE, next.menvcfg.CBCFE} = '0;
          {next.senvcfg.CBIE, next.senvcfg.CBCFE} = '0;
       end
-      if (FPU) begin
-         if (csr_write_en && !trap.valid) begin
-            case (csr_write_addr)
-               riscv_csr_pkg::CSR_ADDR_FRM: begin
-                  next.fcsr.FRM = next.frm.ROUNDINGMODE;
-                  next.mstatus.FS = 2'b11;
-               end
-               riscv_csr_pkg::CSR_ADDR_FCSR, riscv_csr_pkg::CSR_ADDR_FFLAGS:
-                  next.mstatus.FS = 2'b11;
-               default: ;
-            endcase
-         end
-         next.frm.ROUNDINGMODE = next.fcsr.FRM;
-         if (fp_commit) begin
-            {next.fcsr.NV, next.fcsr.DZ, next.fcsr.OF, next.fcsr.UF, next.fcsr.NX} =
-                 {csr.fcsr.NV, csr.fcsr.DZ, csr.fcsr.OF, csr.fcsr.UF, csr.fcsr.NX}
-               | fp_flags;
-            next.mstatus.FS = 2'b11;
-         end
-         next.mstatus.SD = next.mstatus.FS == 2'b11;
-      end else begin
-         next.mstatus.FS = '0;
-         next.fcsr = '0;
-         next.frm = '0;
-      end
    end
 
    // Architectural state
    always_ff @(posedge clock) begin
       if (reset) begin
-         csr <= reset_csrs();
+         csr <= riscv_csr_pkg::CSR_RESET;
          priv <= riscv_pkg::PRIV_M;
          stip_sw <= 1'b0;
       end else begin

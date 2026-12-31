@@ -55,7 +55,6 @@ csrs:
          SUM: {access: rw}
          MPRV: {access: rw}
          MPP: {access: rw, reset: 3, legal: [0, 1, 3]}
-         FS: {access: rw}
          SPP: {access: rw}
          MPIE: {access: rw}
          SPIE: {access: rw}
@@ -169,8 +168,6 @@ csrs:
    sstatus:
       view: mstatus
       fields:
-         SD: {}
-         FS: {access: rw}
          MXR: {access: rw}
          SUM: {access: rw}
          SPP: {access: rw}
@@ -226,25 +223,5 @@ csrs:
       fields:
          MODE: {access: rw, legal: [0, 1]}
          PPN: {access: rw}
-
-   fcsr:
-      fields:
-         FRM: {access: rw}
-         NV: {access: rw}
-         DZ: {access: rw}
-         OF: {access: rw}
-         UF: {access: rw}
-         NX: {access: rw}
-   fflags:
-      view: fcsr
-      fields:
-         NV: {access: rw}
-         DZ: {access: rw}
-         OF: {access: rw}
-         UF: {access: rw}
-         NX: {access: rw}
-   frm:
-      fields:
-         ROUNDINGMODE: {access: rw}
 
 custom: {}

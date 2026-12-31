@@ -2,19 +2,6 @@ sv  riscv ../../rtl/wishbone_pkg.svh
 sv  riscv ../../rtl/riscv_csr_pkg.svh
 sv  riscv ../../rtl/riscv_pkg.svh
 
-sv  riscv ../../vendor/hardfloat/source/HardFloat_primitives.v
-sv  riscv ../../vendor/hardfloat/source/HardFloat_rawFN.v
-sv  riscv ../../vendor/hardfloat/source/RISCV/HardFloat_specialize.v
-sv  riscv ../../vendor/hardfloat/source/isSigNaNRecFN.v
-sv  riscv ../../vendor/hardfloat/source/fNToRecFN.v
-sv  riscv ../../vendor/hardfloat/source/recFNToFN.v
-sv  riscv ../../vendor/hardfloat/source/recFNToRecFN.v
-sv  riscv ../../vendor/hardfloat/source/recFNToIN.v
-sv  riscv ../../vendor/hardfloat/source/iNToRecFN.v
-sv  riscv ../../vendor/hardfloat/source/compareRecFN.v
-sv  riscv ../../vendor/hardfloat/source/mulAddRecFN.v
-sv  riscv ../../build/hardfloat/divSqrtRecFN_small.v
-
 sv  riscv ../../rtl/riscv_top.sv
 sv  riscv ../../rtl/riscv_csr.sv
 sv  riscv ../../rtl/riscv_ifu.sv
@@ -28,8 +15,6 @@ sv  riscv ../../rtl/riscv_exu_read.sv
 sv  riscv ../../rtl/riscv_exu_execute.sv
 sv  riscv ../../rtl/riscv_ram_reads.sv
 sv  riscv ../../rtl/riscv_exu_alu.sv
-sv  riscv ../../rtl/riscv_exu_fp.sv
-sv  riscv ../../rtl/riscv_fp_arithmetic.sv
 sv  riscv ../../rtl/riscv_exu_muldiv.sv
 sv  riscv ../../rtl/riscv_exu_ctl.sv
 sv  riscv ../../rtl/riscv_exu_lsu.sv

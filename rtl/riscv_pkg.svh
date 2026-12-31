@@ -260,7 +260,6 @@ package riscv_pkg;
       logic BNE;
       logic BIT_ALU;
       logic CBO;
-      logic FP;
       logic CSRRC;
       logic CSRRCI;
       logic CSRRS;
@@ -320,102 +319,6 @@ package riscv_pkg;
       BIT_SEXT_B, BIT_SEXT_H, BIT_ZEXT_H, BIT_ROL, BIT_ROR, BIT_ORC_B, BIT_REV8,
       BIT_BCLR, BIT_BEXT, BIT_BINV, BIT_BSET, BIT_CZERO_EQZ, BIT_CZERO_NEZ
    } bit_op_t;
-
-   typedef enum logic [4:0] {
-      FP_NONE, FP_LOAD, FP_STORE, FP_ADD, FP_SUB, FP_MUL, FP_FMA, FP_DIV, FP_SQRT,
-      FP_SIGN, FP_MINMAX, FP_COMPARE, FP_CLASS, FP_TO_INT, INT_TO_FP,
-      FP_TO_FP, FP_MOVE_X, FP_MOVE_F
-   } fp_op_t;
-
-   typedef struct packed {
-      fp_op_t op;
-      logic wide, rounds, int_src, int_dst;
-      logic [2:0] mode;
-      logic [4:0] rs1, rs2, rs3, rd;
-      logic [31:0] offset;
-   } fp_dec_t;
-
-   function automatic fp_dec_t decode_fp(input logic [31:0] insn);
-      fp_dec_t d;
-      d = '0;
-      d.rs1 = insn[19:15];
-      d.rs2 = insn[24:20];
-      d.rs3 = insn[31:27];
-      d.rd = insn[11:7];
-      d.mode = insn[14:12];
-      d.wide = insn[25];
-      case (insn[1:0])
-         2'b00, 2'b10: begin
-            case (insn[15:13])
-               3'b001, 3'b011: d.op = FP_LOAD;
-               3'b101, 3'b111: d.op = FP_STORE;
-               default: d.op = FP_NONE;
-            endcase
-            d.wide = !insn[14];
-            d.rs1 = insn[1] ? 5'd2 : {2'b01, insn[9:7]};
-            d.rs2 = insn[1] ? insn[6:2] : {2'b01, insn[4:2]};
-            d.rd = insn[1] ? insn[11:7] : {2'b01, insn[4:2]};
-            if (!insn[1])
-               d.offset =
-                    d.wide ? {24'b0, insn[6:5], insn[12:10], 3'b0}
-                  : {25'b0, insn[5], insn[12:10], insn[6], 2'b0};
-            else if (d.op == FP_LOAD)
-               d.offset =
-                    d.wide ? {23'b0, insn[4:2], insn[12], insn[6:5], 3'b0}
-                  : {24'b0, insn[3:2], insn[12], insn[6:4], 2'b0};
-            else
-               d.offset =
-                    d.wide ? {23'b0, insn[9:7], insn[12:10], 3'b0}
-                  : {24'b0, insn[8:7], insn[12:9], 2'b0};
-         end
-         2'b11: case (insn[6:0])
-            7'h07, 7'h27: begin
-               if (d.mode == 3'd2 || d.mode == 3'd3)
-                  d.op = insn[5] ? FP_STORE : FP_LOAD;
-               d.wide = d.mode[0];
-               d.offset =
-                    insn[5] ? {{20{insn[31]}}, insn[31:25], insn[11:7]}
-                  : {{20{insn[31]}}, insn[31:20]};
-            end
-            7'h43, 7'h47, 7'h4b, 7'h4f: begin
-               if (!insn[26]) d.op = FP_FMA;
-               d.rounds = 1'b1;
-            end
-            7'h53: if (!insn[26]) begin
-               case (insn[31:27])
-                  5'h00: d.op = FP_ADD;
-                  5'h01: d.op = FP_SUB;
-                  5'h02: d.op = FP_MUL;
-                  5'h03: d.op = FP_DIV;
-                  5'h04: if (d.mode <= 2) d.op = FP_SIGN;
-                  5'h05: if (d.mode <= 1) d.op = FP_MINMAX;
-                  5'h08: if (d.rs2 == {4'b0, !d.wide}) d.op = FP_TO_FP;
-                  5'h0b: if (d.rs2 == 0) d.op = FP_SQRT;
-                  5'h14: if (d.mode <= 2) d.op = FP_COMPARE;
-                  5'h18: if (d.rs2 <= 1) d.op = FP_TO_INT;
-                  5'h1a: if (d.rs2 <= 1) d.op = INT_TO_FP;
-                  5'h1c: if (d.rs2 == 0) begin
-                     if (d.mode == 1) d.op = FP_CLASS;
-                     if (d.mode == 0 && !d.wide) d.op = FP_MOVE_X;
-                  end
-                  5'h1e: if (d.rs2 == 0 && d.mode == 0 && !d.wide) d.op = FP_MOVE_F;
-                  default: ;
-               endcase
-               case (d.op)
-                  FP_ADD, FP_SUB, FP_MUL, FP_DIV, FP_SQRT, FP_TO_FP, FP_TO_INT, INT_TO_FP:
-                     d.rounds = 1'b1;
-                  default: ;
-               endcase
-            end
-            default: ;
-         endcase
-         default: ;
-      endcase
-      if (d.rounds && (d.mode == 5 || d.mode == 6)) d.op = FP_NONE;
-      d.int_src = d.op == FP_LOAD || d.op == FP_STORE || d.op == INT_TO_FP || d.op == FP_MOVE_F;
-      d.int_dst = d.op == FP_COMPARE || d.op == FP_CLASS || d.op == FP_TO_INT || d.op == FP_MOVE_X;
-      return d;
-   endfunction
 
    // Internal core-to-L1D Wishbone Tgc values, never sent to the uncached bus.
    typedef enum logic [3:0] {
