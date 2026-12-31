@@ -77,6 +77,9 @@ module riscv_exu #(
    output logic flush,
    output logic [31:0] flush_addr,
    output logic [63:0] flush_seq,
+   output logic frontend_flush,
+   output logic [31:0] frontend_flush_addr,
+   output logic [63:0] frontend_flush_seq,
    output riscv_pkg::br_update_t br_update,
    output logic [riscv_pkg::REGISTER_PORTS-1:0] rvfi_valid,
    output riscv_pkg::rvfi_t [riscv_pkg::REGISTER_PORTS-1:0] rvfi
@@ -86,6 +89,10 @@ module riscv_exu #(
    typedef logic [TAG_BITS-1:0] tag_t;
    typedef logic [PTAG_BITS-1:0] ptag_t;
    typedef enum logic [1:0] { UNIT_ALU, UNIT_CTL, UNIT_LSU, UNIT_MD } unit_t;
+   logic redirect_pick, redirect_pulse, redirect_live, retire_recovered;
+   tag_t redirect_tag, redirect_pick_tag;
+   logic [31:0] redirect_addr, redirect_pick_addr;
+   logic [63:0] redirect_seq, redirect_pick_seq;
    typedef struct packed {
       riscv_pkg::idu_t idu;
       unit_t unit_sel;
@@ -652,6 +659,49 @@ module riscv_exu #(
    assign br_update.target = ret_rvfi.pc_wdata;
    assign br_update.history = rob_br_history[head];
 
+   // Redirect fetch as soon as the oldest known misprediction resolves. The
+   // ROB and rename state still recover at retirement, so an older trap or
+   // misprediction can override this redirect without rolling back live work.
+   always_comb begin
+      redirect_pick = 1'b0;
+      redirect_pick_tag = redirect_tag;
+      redirect_pick_addr = '0;
+      redirect_pick_seq = '0;
+      for (int u = 0; u < ALU_UNITS; u++) begin
+         if (SPECULATE_ALU && alu_branch_valid[u] && alu_branch_mispred[u]
+            && ((!redirect_live && !redirect_pick)
+               || tag_t'(exec[u].uop.tag - head) < tag_t'(redirect_pick_tag - head))) begin
+            redirect_pick = 1'b1;
+            redirect_pick_tag = exec[u].uop.tag;
+            redirect_pick_addr = alu_rvfi[u].pc_wdata;
+            redirect_pick_seq = alu_rvfi[u].order + 1'b1;
+         end
+      end
+   end
+   assign retire_recovered =
+        ~int_pending
+      & ~ret_trap.valid
+      & rob_br_mispred[head]
+      & redirect_live
+      & (redirect_tag == head);
+   assign frontend_flush = (flush && !retire_recovered) || redirect_pulse;
+   assign frontend_flush_addr = flush && !retire_recovered ? flush_addr : redirect_addr;
+   assign frontend_flush_seq = flush && !retire_recovered ? flush_seq : redirect_seq;
+   always_ff @(posedge clock) begin
+      if (reset || flush) begin
+         redirect_live <= 1'b0;
+         redirect_pulse <= 1'b0;
+      end else begin
+         redirect_pulse <= redirect_pick;
+         if (redirect_pick) begin
+            redirect_live <= 1'b1;
+            redirect_tag <= redirect_pick_tag;
+            redirect_addr <= redirect_pick_addr;
+            redirect_seq <= redirect_pick_seq;
+         end
+      end
+   end
+
    // Pipeline stages
    riscv_exu_rename #(.PHYS_REGS(PHYS_REGS), .WAKE_PORTS(WB_PORTS)) rename_stage (
       .clock(clock), .reset(reset), .flush(flush), .dispatch(dispatch), .commit(commit),
@@ -678,7 +728,9 @@ module riscv_exu #(
       .ps1_ready(renamed_ps1_ready), .ps2_ready(renamed_ps2_ready),
       .wake_valid(wake_valid), .wake_pd(wake_pd),
       .early_valid(alu_exec_valid), .early_pd(alu_early_pd),
-      .ordered_eligible(ordered_eligible[ordered.unit_sel]), .ordered_pending(ordered_pending), .ordered(ordered),
+      .ordered_unit(renamed.unit_sel),
+      .ordered_load(idu.op.LB | idu.op.LBU | idu.op.LH | idu.op.LHU | idu.op.LW),
+      .ordered_eligible(ordered_eligible), .ordered_pending(ordered_pending), .ordered(ordered),
       .read_valid(read_valid), .read_uop(read_packet)
    );
    riscv_exu_read #(

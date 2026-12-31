@@ -50,7 +50,7 @@ module riscv_imc_tb;
 
    riscv_idu decode (.*);
    logic bus_pause = 1'b0;
-   riscv_exu execute (.br_update(), .*);
+   riscv_exu execute (.br_update(), .frontend_flush(), .frontend_flush_addr(), .frontend_flush_seq(), .*);
    riscv_csr csrs (.*);
    // Every trap/interrupt entry and RERI event must be one the test registered.
    riscv_event_checker events (

@@ -30,6 +30,7 @@ match the DE10-Nano project's 32-bit Wishbone package.
 | Cached core with Zba/Zbb/Zbs, Zicond, Zcb, Zihintpause, Sstc, and optional cache-block operations | Performance: 151.575 (3 iterations). Validation: 150.644 (1 iteration). Both matched reference CRCs; preliminary (<10 guest seconds). | 1.516 (preliminary) | Not measured (synthesis only) | N/A |
 | Cached core with BTB-directed instruction lookahead and buffered redirect targets | Performance: 172.757 (3 iterations). Validation: 171.748 (1 iteration). Both matched reference CRCs; preliminary (<10 guest seconds). Frontend-empty cycles: 42.5% before, 25.3% after. | 1.728 (preliminary) | 57.74 MHz | 99.77 |
 | Timing pass (`d5bbefa`): registered local-CBO response and memory-fault vector, FENCE.I-independent fetch pause, registered fetch translation context, redirect-independent predictor lookup | Performance: 172.757 (1,736,541 timed cycles, 3 iterations). Validation: 171.748 (582,250 timed cycles, 1 iteration). Both matched reference CRCs. | 1.728 (preliminary) | 71.83 MHz | 124.09 |
+| Shared issue queue with load bypass, buffered branch-target delivery, and execute-stage fetch recovery | Performance: 184.899 (1,622,505 timed cycles, 3 iterations). Validation: 183.972 (543,560 timed cycles, 1 iteration). Both matched reference CRCs. | 1.849 (preliminary) | 67.92 MHz | 125.58 |
 
 The baseline used Verilator 5.054 and xPack GCC 15.2.0 with
 `-O2 -march=rv32imc_zicsr -mabi=ilp32`. CoreMark/MHz is performance
@@ -46,9 +47,18 @@ The ISA-extension row uses the same CoreMark binary for comparison. Quartus
 25.1std synthesis reported 26,926 registers, 152,768 RAM
 bits, and 3 DSP blocks; ALM usage and Fmax require a fit.
 
+Against `d5bbefa`, the shared issue queue, buffered target delivery, and early
+fetch recovery cut timed CoreMark cycles by 6.6%. In the simulator profile,
+shared-lane dispatch stalls fell from 376,032 to 259,743 cycles, and cycles
+waiting for frontend refill after a flush fell from 96,048 to 64,595.
+The comparable core-only fit grew from 28,160 to 28,822 ALMs (+662), with
+28 M10Ks and three DSP blocks in the updated core. The highest estimated
+CoreMark throughput rose 1.2% after accounting for the lower Fmax.
+
 Branches now resolve on ALU lanes, so the former control-pending dispatch stall
 is nearly eliminated; a resolved misprediction blocks dispatch until its ROB
-entry retires. A ten-iteration line-fetch smoke run took 6,412,539 cycles
+entry retires, but fetch can start the corrected stream earlier. A ten-iteration
+line-fetch smoke run took 6,412,539 cycles
 with one ALU lane and 6,368,264 with two (about 0.7% fewer). The 2-ALU run
 reduced ready ALU/branch operations left waiting from 690,466 to 83,294
 op-cycles, but the small total-cycle gain does not justify widening the
@@ -139,14 +149,19 @@ up to two lines through the existing single-outstanding Wishbone port. A
 16-entry line-indexed BTB learns taken cross-line targets at retirement and
 steers lookahead; it does not override the instruction-level TAGE prediction.
 Two tagged line slots retain successful cache replies for sequential fetch
-and redirect reuse. Decode still takes one instruction per cycle in order.
+and redirect reuse. A predicted target in a retained line can supply its first
+word on the redirect edge. A complete instruction in that word can deliver
+without a feed bubble unless it needs a fresh direction or indirect target
+lookup. Decode still takes one instruction per cycle in order.
 Cache maintenance and frontend invalidation clear the retained lines.
 
 Conditional branches and jumps execute on the ALU lanes. In line mode, ALU,
 load, and mul/div operations may dispatch behind unresolved branches, and
-multiple branches can be in flight. A resolved misprediction stops further
-dispatch; in-order retirement redirects and discards younger work, restoring
-the committed register map. Word-only mode (`FETCH_LINES=0`, the default)
+multiple branches can be in flight. A resolved misprediction redirects fetch
+and stops further dispatch. In-order retirement discards younger work and
+restores the committed register map without refetching the corrected stream.
+An older trap or misprediction overrides the early redirect.
+Word-only mode (`FETCH_LINES=0`, the default)
 waits for each branch to resolve before dispatching younger instructions.
 System and privilege-control operations remain serialized.
 
@@ -154,9 +169,11 @@ Instructions dispatch in program order into a 16-entry reorder buffer (ROB)
 and retire from it in order. Rename maps the sources and allocates each
 nonzero destination in a 48-entry physical register file. Issue selects up to
 `ALU_UNITS` of the oldest ready ALU and branch operations from an 8-entry
-queue, one per ALU lane; a separate in-order slot feeds control, load/store, and mul/div
-operations to an ordered lane that feeds control, the memory queue, and
-`MD_UNITS` mul/div units. A register-read stage captures operands before
+queue, one per ALU lane. A separate three-entry queue feeds control, the
+memory queue, and `MD_UNITS` mul/div units through a shared lane. Ready plain
+loads can pass queued mul/div operations; memory operations still enter the
+memory queue in program order for alias checking, forwarding, and precise
+exceptions. A register-read stage captures operands before
 execution. Tagged writeback ports let units finish independently. The ALU and
 mul/div counts are `riscv_exu` parameters (one of each by default).
 The stages live in `riscv_exu_rename.sv`, `riscv_exu_issue.sv`,
@@ -460,12 +477,12 @@ The instruction coverage is split across these suites:
 | `riscv_l1_cache_tb` | Back-to-back L1D hits sustain one `Ack` per cycle at two-cycle latency, a miss stalls only later requests, store-then-load to one line returns the store data, dirty victims write back, and 20,000 random requests match a reference model under random line-side stalls with concurrent flushes and selective cleans. |
 | `riscv_cbo_tb` | Addresses within a block, store-buffer ordering, zero allocation without a fill, clean/flush/invalidate behavior, uncached isolation, and Sv32 permissions. |
 | `riscv_store_buffer_tb` | With every load on the serial path and the store buffer enabled, a load takes a buffered word, a load bypasses buffered stores, a partial overlap waits, an MMIO store waits for the buffer to drain, wrong-path stores are dropped on a mispredict, and a drain error raises an imprecise RERI event without a trap. Checks write order and byte selects. |
-| `riscv_memory_queue_tb` | Non-overlapping byte lanes bypass a buffered store, overlapping loads wait, two RAM requests are outstanding, and the oldest fault wins. Checks timeout cancellation and handler recovery. |
+| `riscv_memory_queue_tb` | A ready load passes a dependent divide; a disjoint load bypasses a store, an overlapping load waits, two RAM requests are outstanding, and the oldest fault wins. Checks timeout cancellation and handler recovery. |
 | `riscv_br_tage_tb` | Standalone TAGE checks same-edge training visibility, long/short table selection, indirect target tags and invalidation, and direct target line replay. |
-| `riscv_branch_tb` | Full-core mixed word/line replies, same-line replay, a cross-line instruction, warm loop predictions and exit recovery, stale indirect targets, multiple unresolved branches, and speculative ALU, load, and mul/div dispatch with precise recovery. |
+| `riscv_branch_tb` | Mixed word/line replies, replay, straddling instructions, stale indirect targets, and speculative issue across branches. Checks one early redirect without a second redirect at retirement, and an older trap overriding a younger redirect. |
 | `riscv_exu_lsu_tb` | Load/store widths and byte lanes, sign extension, backpressure, data traps and recovery, LR/SC reservations, all AMOs, and atomic misalignment and bus errors. |
 | `riscv_csr_tb` | Generated CSR reset values, access checks, write masks and WARL retention, aliases, `mip`/`mie`, counters and inhibit, the `time` input, and `mstatus` updates on trap entry and `MRET`. |
-| `riscv_ifu_wishbone_tb` | Word and line modes: fetch backpressure and redirects, precise faults on straddling instructions, recovery, and uncorrected deferred (UED) events for discarded fetch errors. |
+| `riscv_ifu_wishbone_tb` | Fetch backpressure, bubble-free delivery of a saved halfword-aligned branch target, precise faults on straddling instructions, and uncorrected deferred (UED) events for discarded fetch errors. |
 | `riscv_clint_tb` | CLINT `msip`, byte lanes, `mtime` counting and carry, `mtimecmp` comparison, and `Err` on unmapped offsets. |
 | `riscv_reri_tb` | RERI bank header, record-writing rules across CE/UED/UEC (severity, priority, `mo`, lost events, sticky history), info/supplemental registers, per-class signaling, `sinv`/`srdp`, status write protection, and logging disable. |
 
@@ -705,6 +722,11 @@ selects the smaller configuration. On the cached Cyclone V timing project,
 Quartus synthesis went from 27,888 to 27,986 combinational ALUTs and from
 25,600 to 26,802 registers, with unchanged block memory use. Pass
 `--dtlb-entries 8` or `--dtlb-entries 32` to the Quartus runner to compare.
+
+With the same eight-cycle backing-memory delay, pipelined draining, and the
+default DTLB, the three pipeline updates changed startup from 398,345 to
+406,245 cycles (+2.0%), render from 557,129 to 565,309 (+1.5%), and Sv32
+from 18,131 to 18,122 (effectively unchanged) versus `d5bbefa`.
 
 ### Quartus timing on Cyclone V
 

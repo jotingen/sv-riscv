@@ -74,8 +74,12 @@ module riscv_ifu #(
       && LOOKAHEAD_BASE[3:0] == 0 && LOOKAHEAD_BYTES[3:0] == 0;
    logic lookahead_active, ahead_request, request_ahead, save_response, reuse_response;
    logic use_saved, install_line, saved_hit, ahead_hit;
+   logic redirect_hit, redirect_seed;
+   logic redirect_seeded, uses_lookup, lookup_wait, lookahead_paused;
    logic [31:0] request_addr, install_addr, ahead_pc;
    logic [127:0] install_data, saved_data;
+   logic [127:0] redirect_data, redirect_line_data;
+   logic [31:0] redirect_word;
    logic [1:0] ahead_left;
    logic ahead_demand, demand_pending;
    riscv_pkg::ras_error_t ahead_ras;
@@ -108,16 +112,22 @@ module riscv_ifu #(
       & line_valid
       & (buffer_addr[0][31:4] == line_addr)
       & (prediction_held ? held_same_line : same_line);
-   assign bus_redirect = restart || (predict_redirect && !replay_line && !reuse_response);
+   assign bus_redirect =
+        restart
+      | (predict_redirect && !replay_line && (!reuse_response || redirect_seed));
+   assign redirect_seed = !flush && predict_redirect && (replay_line || redirect_hit);
+   assign redirect_line_data = replay_line ? line_data : redirect_data;
+   assign redirect_word = redirect_line_data[fetch_target[3:2]*32+:32];
    assign consumed = ifu_vld && ifu_ready ? (compressed || buffer_fault[0] ? 1 : 2) : 0;
    // Buffer contents shift without waiting for flush or prediction; a redirect
    // only clears the count.
-   assign ifu_present = count != 0 && (buffer_fault[0] || compressed || count >= 2);
+   assign lookup_wait = redirect_seeded && uses_lookup;
+   assign ifu_present = count != 0 && (buffer_fault[0] || compressed || count >= 2) && !lookup_wait;
    assign popped = ifu_present && ifu_ready ? (compressed || buffer_fault[0] ? 1 : 2) : 0;
 
    // Word and cache-line feed
    assign line_pending = FETCH_LINES && line_valid && !line_word[2];
-   assign lookahead_active = LOOKAHEAD && !mmu.translate && !bus_pause;
+   assign lookahead_active = LOOKAHEAD && !mmu.translate && !lookahead_paused;
    assign ahead_request = lookahead_active && line_pending && cacheable(line_addr)
       && ahead_left != 0 && cacheable(ahead_pc[31:4]);
    assign request_addr = ahead_request ? ahead_pc : pc;
@@ -156,8 +166,9 @@ module riscv_ifu #(
    // assumes the head pops whenever it is present, keeping decode's ifu_ready off
    // the lookup path: if decode stalls instead, the head's prediction is held
    // (prediction_held), so the next lookup is unused. The fed address uses the
-   // response before the bus_redirect gate: a redirect empties the buffer, so
-   // the lookup is then unused, and the prediction's target add stays off it.
+   // response before the bus_redirect gate. At a seeded target only a branch
+   // that needs the tables waits one cycle for lookup, keeping redirect targets
+   // off the combinational path into the predictor.
    assign lookup_pop = ifu_present ? (compressed || buffer_fault[0] ? 1 : 2) : 0;
    assign lookup_take_line =
         FETCH_LINES
@@ -175,8 +186,7 @@ module riscv_ifu #(
       : (use_saved || (lookup_take_line && request_ahead)) ? pc
       : rsp_addr;
    assign lookup_pc =
-        lookup_pop < count
-      ? buffer_addr[lookup_pop]
+        lookup_pop < count ? buffer_addr[lookup_pop]
       : {lookup_feed_addr[31:2], feed_skip, 1'b0};
 
    generate
@@ -184,12 +194,14 @@ module riscv_ifu #(
          riscv_br_tage predictor (
             .clock(clock), .reset(reset), .invalidate(br_clear),
             .pc(buffer_addr[0]), .insn(insn), .next_pc(lookup_pc), .update(br_train),
-            .prediction(prediction), .fallthrough(fallthrough), .same_line(same_line)
+            .prediction(prediction), .fallthrough(fallthrough), .same_line(same_line),
+            .uses_lookup(uses_lookup)
          );
       end else begin : g_no_br
          assign prediction = '0;
          assign fallthrough = 1'b1;
          assign same_line = 1'b0;
+         assign uses_lookup = 1'b0;
       end
    endgenerate
 
@@ -296,6 +308,16 @@ module riscv_ifu #(
 
       flushed_ras_next = '0;
       if (fetch_redirect) count_next = '0;
+      if (redirect_seed) begin
+         count_next = fetch_target[1] ? 2'd1 : 2'd2;
+         buffer_data_next[0] = fetch_target[1] ? redirect_word[31:16] : redirect_word[15:0];
+         buffer_data_next[1] = redirect_word[31:16];
+         buffer_addr_next[0] = fetch_target;
+         buffer_addr_next[1] = {fetch_target[31:2], 2'b10};
+         buffer_fault_next = '0;
+         buffer_page_fault_next = '0;
+         buffer_error_next = '0;
+      end
       // Buffered faults are logged when the flush is seen; the restart cycle
       // then discards whatever the flush cycle left behind.
       if ((flush || predict_redirect) && !restart) begin
@@ -324,21 +346,33 @@ module riscv_ifu #(
          logic [31:1] btb_target[16];
          logic [3:1] btb_offset[16];
          logic [3:0] install_index, train_index;
+         logic [31:4] start_line;
+         logic [3:1] start_offset, seeded_offset;
+         logic seeded_install;
          logic btb_hit;
 
          assign saved_hit = valid[pc[4]] && tag[pc[4]] == pc[31:4];
          assign saved_data = data[pc[4]];
          assign ahead_hit = valid[ahead_pc[4]] && tag[ahead_pc[4]] == ahead_pc[31:4];
-         assign install_index = install_addr[7:4];
+         assign redirect_hit =
+              lookahead_active
+            & valid[fetch_target[4]]
+            & (tag[fetch_target[4]] == fetch_target[31:4]);
+         assign redirect_data = data[fetch_target[4]];
+         assign start_line = seeded_install ? line_addr : install_addr[31:4];
+         assign start_offset = seeded_install ? seeded_offset : {install_addr[3:2], feed_skip};
+         assign install_index = start_line[7:4];
          assign train_index = br_train.pc[7:4];
          assign btb_hit = btb_valid[install_index]
-            && btb_tag[install_index] == install_addr[31:8]
-            && btb_offset[install_index] >= {install_addr[3:2], feed_skip}
-            && btb_target[install_index][31:4] != install_addr[31:4];
+            && btb_tag[install_index] == start_line[31:8]
+            && btb_offset[install_index] >= start_offset
+            && btb_target[install_index][31:4] != start_line;
 
          always_ff @(posedge clock) begin
             ahead_ras <= '0;
-            if (reset || br_clear || br_invalidate || !lookahead_active) begin
+            seeded_install <= !reset && redirect_seed && !replay_line;
+            if (redirect_seed && !replay_line) seeded_offset <= fetch_target[3:1];
+            if (reset || br_clear || br_invalidate || bus_pause || !lookahead_active) begin
                valid <= '0;
                ahead_left <= '0;
             end else begin
@@ -355,8 +389,11 @@ module riscv_ifu #(
                   valid[install_addr[4]] <= 1'b1;
                   tag[install_addr[4]] <= install_addr[31:4];
                   data[install_addr[4]] <= install_data;
+               end
+               if (redirect_seed && !replay_line) ahead_left <= '0;
+               else if ((seeded_install || install_line) && cacheable(start_line)) begin
                   ahead_pc <= btb_hit ? {btb_target[install_index][31:4], 4'b0}
-                     : {install_addr[31:4], 4'b0} + 32'd16;
+                     : {start_line, 4'b0} + 32'd16;
                   ahead_left <= 2;
                end else if (ahead_request && (ahead_hit || req_take)) begin
                   ahead_pc <= ahead_pc + 32'd16;
@@ -380,6 +417,8 @@ module riscv_ifu #(
          assign saved_hit = 1'b0;
          assign saved_data = '0;
          assign ahead_hit = 1'b0;
+         assign redirect_hit = 1'b0;
+         assign redirect_data = '0;
          assign ahead_pc = '0;
          assign ahead_left = '0;
          assign ahead_ras = '0;
@@ -395,6 +434,10 @@ module riscv_ifu #(
       if (reset || br_invalidate) br_train <= '0;
       else br_train <= br_update;
       br_clear <= !reset && br_invalidate;
+      // Invalidate saved lines on the pause edge; only the request-address
+      // steering sees the registered pause, not the cache's busy tree.
+      lookahead_paused <= reset || bus_pause;
+      redirect_seeded <= !reset && redirect_seed;
       restart <= !reset && flush;
       restart_addr <= flush_addr;
    end
@@ -440,7 +483,15 @@ module riscv_ifu #(
             response_line_data <= bus_line_data;
          end
          // Fetch restarts at the aligned word; an odd-halfword target drops its low half.
-         if (fetch_redirect && !replay_line) begin
+         if (redirect_seed && !replay_line) begin
+            pc <= {fetch_target[31:4], 4'b0} + 32'd16;
+            skip_first_half <= 1'b0;
+            line_addr <= fetch_target[31:4];
+            line_data <= redirect_line_data;
+            line_valid <= 1'b1;
+            line_word <= {1'b0, fetch_target[3:2]} + 1'b1;
+            line_skip <= 1'b0;
+         end else if (fetch_redirect && !replay_line) begin
             pc <= {fetch_target[31:2], 2'b00};
             skip_first_half <= fetch_target[1];
             line_valid <= 1'b0;
@@ -458,8 +509,8 @@ module riscv_ifu #(
             line_valid <= 1'b0;
          end
          if (replay_line) begin
-            line_word <= {1'b0, fetch_target[3:2]};
-            line_skip <= fetch_target[1];
+            line_word <= {1'b0, fetch_target[3:2]} + {2'b0, redirect_seed};
+            line_skip <= fetch_target[1] && !redirect_seed;
          end else if (line_pending && feed_accept) begin
             line_word <= line_word + 1'b1;
             line_skip <= 1'b0;

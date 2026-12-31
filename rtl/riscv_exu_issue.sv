@@ -1,8 +1,7 @@
 // Issue stage. ALU and branch operations wait in an IQ_DEPTH-entry queue (index 0 oldest)
 // and up to ALU_UNITS of the oldest ready ones issue each cycle, one per ALU
-// lane. Control, load/store, and mul/div operations wait in a single in-order
-// slot and issue on the ordered lane (ALU_UNITS) once the unit class they need
-// is eligible; execute steers them to a free unit of that class.
+// lane. The shared memory/control/mul-div lane has its own queue. A ready
+// plain load can pass stalled arithmetic, but never another memory operation.
 // Lanes 0..ALU_UNITS-1 are ALU lanes; lane ALU_UNITS is the ordered lane.
 module riscv_exu_issue #(
    parameter int PHYS_REGS = 48,
@@ -25,7 +24,9 @@ module riscv_exu_issue #(
    // ALU results in execute, written to the PRF on this edge.
    input logic [ALU_UNITS-1:0] early_valid,
    input logic [$clog2(PHYS_REGS)-1:0] early_pd[ALU_UNITS],
-   input logic ordered_eligible,
+   input logic [1:0] ordered_unit,
+   input logic ordered_load,
+   input logic [3:0] ordered_eligible,
    output logic ordered_pending,
    output logic [PAYLOAD_BITS-1:0] ordered,
    output logic [ALU_UNITS:0] read_valid,
@@ -36,6 +37,8 @@ module riscv_exu_issue #(
    localparam int IQ_BITS = $clog2(IQ_DEPTH);
    localparam int SEL_BITS = $clog2(ALU_UNITS + 1);
    localparam int ORDERED_LANE = ALU_UNITS;
+   localparam int ORDER_DEPTH = 3;
+   localparam logic [1:0] MD_UNIT = 2'd3;
    // The scheduler treats the payload as opaque; only the two source tags matter.
    typedef struct packed {
       logic [PAYLOAD_BITS-1:0] payload;
@@ -44,16 +47,67 @@ module riscv_exu_issue #(
    logic [IQ_DEPTH-1:0] iq_valid, iq_pick, iq_valid_next;
    // Source ready bits, before (iq_r*) and after (iq_r*_next) compaction.
    logic [IQ_DEPTH-1:0] iq_r1, iq_r2, iq_r1_woken, iq_r2_woken, iq_r1_next, iq_r2_next;
-   logic ordered_r1, ordered_r2, renamed_r1, renamed_r2;
+   typedef struct packed {
+      queued_t packet;
+      logic [1:0] unit_sel;
+      logic load, r1, r2;
+   } ordered_t;
+   ordered_t oq[ORDER_DEPTH], oq_next[ORDER_DEPTH];
+   logic [$clog2(ORDER_DEPTH+1)-1:0] oq_count, oq_count_next;
+   logic ordered_pick, skip_md;
+   logic renamed_r1, renamed_r2;
    queued_t incoming;
-   queued_t iq[IQ_DEPTH], iq_next[IQ_DEPTH], ordered_entry, selected[LANES];
+   queued_t iq[IQ_DEPTH], iq_next[IQ_DEPTH], selected[LANES];
+   queued_t ordered_selected;
    // Number of picked entries older than each entry: its lane, and how far
    // the entry moves down when the picked ones leave.
    logic [SEL_BITS-1:0] older_picks[IQ_DEPTH];
    logic [SEL_BITS-1:0] picks;
    logic [IQ_BITS:0] iq_count, iq_slot;
    logic [LANES-1:0] select_valid;
-   assign ordered = ordered_entry.payload;
+   assign ordered = oq[0].packet.payload;
+   assign ordered_pending = oq_count != 0;
+   assign ordered_ready = int'(oq_count) < ORDER_DEPTH || ordered_pick;
+
+   always_comb begin
+      ordered_pick = 1'b0;
+      ordered_selected = '0;
+      skip_md = 1'b1;
+      oq_count_next = oq_count;
+      for (int i = 0; i < ORDER_DEPTH; i++) oq_next[i] = oq[i];
+      for (int i = 0; i < ORDER_DEPTH; i++) begin
+         if (i < int'(oq_count)) begin
+            if (!ordered_pick && (i == 0 || (skip_md && oq[i].load))
+               && ordered_eligible[oq[i].unit_sel]
+               && source_available(oq[i].r1, oq[i].packet.ps1)
+               && source_available(oq[i].r2, oq[i].packet.ps2)) begin
+               ordered_pick = 1'b1;
+               ordered_selected = oq[i].packet;
+               oq_count_next = oq_count - 1'b1;
+            end else begin
+               oq_next[ordered_pick ? i-1 : i] = {
+                  oq[i].packet, oq[i].unit_sel, oq[i].load,
+                  oq[i].r1 | woken(oq[i].packet.ps1),
+                  oq[i].r2 | woken(oq[i].packet.ps2)
+               };
+            end
+            skip_md &= oq[i].unit_sel == MD_UNIT;
+         end
+      end
+   end
+
+   always_ff @(posedge clock) begin
+      if (reset || flush) oq_count <= '0;
+      else begin
+         oq_count <= oq_count_next;
+         for (int i = 0; i < ORDER_DEPTH; i++) begin
+            if (dispatch && !to_alu && i == int'(oq_count_next))
+               oq[i] <= {incoming, ordered_unit, ordered_load, renamed_r1, renamed_r2};
+            else oq[i] <= oq_next[i];
+         end
+         if (dispatch && !to_alu) oq_count <= oq_count_next + 1'b1;
+      end
+   end
 
    // Operand readiness and forwarding
    // A selected consumer reads after the current ALU results reach the PRF.
@@ -136,21 +190,15 @@ module riscv_exu_issue #(
       end
       iq_slot = iq_count - (IQ_BITS + 1)'(picks);
 
-      selected[ORDERED_LANE] = ordered_entry;
-      select_valid[ORDERED_LANE] =
-           ordered_pending
-         & ordered_eligible
-         & source_available(ordered_r1, ordered_entry.ps1)
-         & source_available(ordered_r2, ordered_entry.ps2);
+      selected[ORDERED_LANE] = ordered_selected;
+      select_valid[ORDERED_LANE] = ordered_pick;
       alu_ready = !iq_valid[IQ_DEPTH-1] || picks != 0;
-      ordered_ready = !ordered_pending || select_valid[ORDERED_LANE];
    end
 
    // Queue and read-lane state
    always_ff @(posedge clock) begin
       if (reset || flush) begin
          iq_valid <= '0;
-         ordered_pending <= 1'b0;
          read_valid <= '0;
       end else begin
          read_valid <= select_valid;
@@ -161,19 +209,7 @@ module riscv_exu_issue #(
          for (int i = 0; i < IQ_DEPTH; i++) iq[i] <= iq_next[i];
          iq_r1 <= iq_r1_next;
          iq_r2 <= iq_r2_next;
-         ordered_r1 <= ordered_r1 | woken(ordered_entry.ps1);
-         ordered_r2 <= ordered_r2 | woken(ordered_entry.ps2);
-         if (select_valid[ORDERED_LANE]) ordered_pending <= 1'b0;
-         if (dispatch) begin
-            if (to_alu) begin
-               iq_valid[iq_slot[IQ_BITS-1:0]] <= 1'b1;
-            end else begin
-               ordered_pending <= 1'b1;
-               ordered_entry <= incoming;
-               ordered_r1 <= renamed_r1;
-               ordered_r2 <= renamed_r2;
-            end
-         end
+         if (dispatch && to_alu) iq_valid[iq_slot[IQ_BITS-1:0]] <= 1'b1;
       end
       // The first free slot after compaction holds no valid entry, so its payload
       // is written every cycle; only the valid bit waits on dispatch.

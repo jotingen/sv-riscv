@@ -89,6 +89,9 @@ module riscv_top #(
    logic flush;
    logic [31:0] flush_addr;
    logic [63:0] flush_seq;
+   logic frontend_flush;
+   logic [31:0] frontend_flush_addr;
+   logic [63:0] frontend_flush_seq;
    logic br_invalidate;
    riscv_pkg::br_update_t br_update;
    riscv_pkg::ras_error_t ifu_ras, exu_ras, ptw_ras;
@@ -191,8 +194,8 @@ module riscv_top #(
       .walk_ready(ifu_walk_ready),
       .walk_rsp(ifu_walk_rsp),
       .ifu_ready(ifu_ready),
-      .flush(flush),
-      .flush_addr(flush_addr),
+      .flush(frontend_flush),
+      .flush_addr(frontend_flush_addr),
       .br_update(br_update), .br_invalidate(br_invalidate),
       .ifu_vld(ifu_vld),
       .ifu(ifu)
@@ -202,8 +205,8 @@ module riscv_top #(
       .reset(core_reset),
       .idu_ready(idu_ready),
       .ifu_ready(ifu_ready),
-      .flush(flush),
-      .flush_seq(flush_seq),
+      .flush(frontend_flush),
+      .flush_seq(frontend_flush_seq),
       .ifu_vld(ifu_vld),
       .ifu(ifu),
       .idu_vld(idu_vld),
@@ -250,6 +253,9 @@ module riscv_top #(
       .flush(flush),
       .flush_addr(flush_addr),
       .flush_seq(flush_seq),
+      .frontend_flush(frontend_flush),
+      .frontend_flush_addr(frontend_flush_addr),
+      .frontend_flush_seq(frontend_flush_seq),
       .br_update(br_update),
       .rvfi_valid(rvfi_valid),
       .rvfi(rvfi)

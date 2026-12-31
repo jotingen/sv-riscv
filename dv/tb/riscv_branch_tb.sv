@@ -17,6 +17,7 @@ module riscv_branch_tb;
    logic saw_speculative_load = 0;
    logic saw_speculative_md = 0;
    logic saw_multiple_branches = 0;
+   logic saw_early_redirect = 0, saw_squashed_redirect = 0, saw_older_trap = 0;
    int pending_branches;
    logic [31:0] expected_pc = 'h200;
    logic [63:0] expected_order = 0;
@@ -64,6 +65,11 @@ module riscv_branch_tb;
          'h24c: return jump(21'd22); // Target at the end of another line.
          'h260: return 32'h82930001; // c.nop + low half of addi x5,x1,42
          'h264: return 32'h000102a0; // high half + c.nop
+         'h268, 'h290: return 32'h0252c333; // div x6,x5,x5
+         'h26c: return 32'h26628067; // jalr x0,x5,0x266 -> 0x290
+         'h270: return 32'h00002023; // wrong-path store
+         'h294: return 32'h00102383; // misaligned lw x7,1(x0)
+         'h298: return 32'h27628067; // younger jalr -> 0x2a0
          default: return 32'h00000013;
       endcase
    endfunction
@@ -104,7 +110,11 @@ module riscv_branch_tb;
             && dut.riscv_exu.md_supported)
             saw_speculative_md <= 1;
          if (pending_branches > 1) saw_multiple_branches <= 1;
-         if (unsupported_instruction || ras_error.valid || dut.trap.valid)
+         if (dut.frontend_flush && !dut.flush) begin
+            if (dut.frontend_flush_addr == 'h290) saw_early_redirect <= 1;
+            if (dut.frontend_flush_addr == 'h2a0) saw_squashed_redirect <= 1;
+         end
+         if (unsupported_instruction || ras_error.valid || (dut.trap.valid && dut.trap.pc != 'h294))
             $fatal(1, "wrong-path effect or unexpected trap: pc=%h insn=%h cause=%h value=%h ras=%b unsupported=%b",
                dut.idu.addr, dut.idu.data, dut.trap.cause, dut.trap.value, ras_error.valid,
                unsupported_instruction);
@@ -148,10 +158,21 @@ module riscv_branch_tb;
                         branches, hits, indirects, compressed_jumps, line_replays, data_requests,
                         saw_speculative_alu, saw_speculative_load, saw_speculative_md,
                         saw_multiple_branches);
+               end
+               'h26c: if (!saw_early_redirect || !dut.flush || dut.frontend_flush)
+                  $fatal(1, "misprediction did not redirect early exactly once");
+               'h294: begin
+                  if (!saw_squashed_redirect || !rvfi[0].trap || dut.trap.cause != 4
+                     || !dut.frontend_flush || dut.frontend_flush_addr != 0)
+                     $fatal(1, "older trap did not override the speculative redirect");
+                  saw_older_trap <= 1;
+               end
+               'h000: begin
+                  if (!saw_older_trap) $fatal(1, "unexpected trap handler entry");
                   $display("riscv_branch_tb passed (%0d of 15 taken branches correctly predicted)", hits);
                   $finish;
                end
-               'h21c: $fatal(1, "wrong-path store retired");
+               'h21c, 'h270, 'h298, 'h2a0: $fatal(1, "wrong-path instruction retired");
                default: ;
             endcase
          end

@@ -11,7 +11,8 @@ module riscv_br_tage (
    // The predicted target is the sequential successor, so no redirect is needed.
    output logic fallthrough,
    // The predicted target lies in the same 16-byte line as pc.
-   output logic same_line
+   output logic same_line,
+   output logic uses_lookup
 );
    // ---------------
    // Predictor state
@@ -150,6 +151,7 @@ module riscv_br_tage (
       : {{21{insn[12]}}, insn[8], insn[10:9], insn[6], insn[7], insn[2], insn[11], insn[5:3], 1'b0};
    assign offset = word_insn ? word_offset : compressed_offset;
    assign prediction.history = history;
+   assign uses_lookup = conditional || indirect;
    assign prediction.taken = direct || (conditional && lookup.taken) || (indirect && btb_hit);
    assign prediction.target = indirect ? {btb_hit_target, 1'b0} : pc + offset;
    assign fallthrough =

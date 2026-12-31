@@ -7,7 +7,7 @@ module riscv_br_tage_tb;
    logic fallthrough, same_line;
    // Lookups are registered from next_pc; the tests hold pc steady.
    wire [31:0] next_pc = pc;
-   riscv_br_tage dut (.*);
+   riscv_br_tage dut (.uses_lookup(), .*);
    always #5 clock = ~clock;
 
    // Training helpers

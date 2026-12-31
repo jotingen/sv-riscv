@@ -17,6 +17,7 @@ endmodule
 
 module riscv_ifu_lookahead_case (output bit done);
    logic clock = 0, reset = 1, flush = 0, br_invalidate = 0, ifu_vld;
+   logic ifu_ready = 0;
    logic [31:0] flush_addr = 0;
    riscv_pkg::br_update_t br_update = '0;
    riscv_pkg::ifu_t ifu;
@@ -29,7 +30,7 @@ module riscv_ifu_lookahead_case (output bit done);
       .clock(clock), .reset(reset), .bus_pause(1'b0), .bus_rsp(bus_rsp),
       .bus_line_valid(bus_rsp.Ack), .bus_line_data(bus_line_data), .bus_req(bus_req),
       .bus_fault(), .ras_error(), .mmu('0), .tlb_flush(1'b0), .walk_req(),
-      .walk_ready(1'b0), .walk_rsp('0), .ifu_ready(1'b0), .flush(flush),
+      .walk_ready(1'b0), .walk_rsp('0), .ifu_ready(ifu_ready), .flush(flush),
       .flush_addr(flush_addr), .br_invalidate(br_invalidate), .br_update(br_update),
       .ifu_vld(ifu_vld), .ifu(ifu)
    );
@@ -40,10 +41,12 @@ module riscv_ifu_lookahead_case (output bit done);
       if (!reset && bus_req.Cyc && bus_req.Stb) begin
          requests <= requests + 1;
          if (bus_req.Adr[31:4] == 'h25) target_requests <= target_requests + 1;
-         // The target starts at the high halfword of its second word.
-         bus_line_data <= bus_req.Adr[31:4] == 'h25
-            ? {64'h0001000100010001, 32'h42950001, 32'h00010001}
-            : {8{16'h0001}};
+         case (bus_req.Adr[31:4])
+            'h20: bus_line_data <= {96'h000100010001000100010001, 32'h0560006f}; // jal x0,0x256
+            // 0x256: c.li; 0x258: jal -> 0x25e; 0x25e: c.bnez.
+            'h25: bus_line_data <= {32'he0090001, 32'h0060006f, 32'h42950001, 32'h00010001};
+            default: bus_line_data <= {8{16'h0001}};
+         endcase
       end
    end
 
@@ -62,7 +65,7 @@ module riscv_ifu_lookahead_case (output bit done);
       reset = 0;
       br_update.valid = 1;
       br_update.taken = 1;
-      br_update.pc = 'h204;
+      br_update.pc = 'h200;
       br_update.target = 'h256;
       @(negedge clock);
       br_update = '0;
@@ -70,6 +73,20 @@ module riscv_ifu_lookahead_case (output bit done);
       repeat (16) @(negedge clock);
       if (target_requests != 1 || requests > 3 || !ifu_vld || ifu.addr != 'h200)
          $fatal(1, "BTB lookahead did not fetch a bounded target stream");
+      ifu_ready = 1;
+      @(negedge clock);
+      ifu_ready = 0;
+      if (target_requests != 1 || !ifu_vld || ifu.addr != 'h256 || ifu.data != 'h4295)
+         $fatal(1, "predicted redirect bubbled or used the wrong halfword");
+      ifu_ready = 1;
+      @(negedge clock);
+      if (!ifu_vld || ifu.addr != 'h258) $fatal(1, "missing jump after seeded target");
+      @(negedge clock);
+      if (ifu_vld) $fatal(1, "seeded conditional branch delivered with a stale lookup");
+      @(negedge clock);
+      ifu_ready = 0;
+      if (!ifu_vld || ifu.addr != 'h25e || ifu.data != 'he009 || ifu.br.taken)
+         $fatal(1, "seeded conditional branch did not use its own predictor lookup");
       redirect('h256, 0);
       if (target_requests != 1 || ifu.addr != 'h256 || ifu.data != 'h4295)
          $fatal(1, "buffered redirect target did not preserve its halfword offset");

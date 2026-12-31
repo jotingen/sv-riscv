@@ -313,7 +313,7 @@ module riscv_tests_tb
    longint unsigned empty_rob[FE_COUNT];
 
    function automatic frontend_cause_t frontend_cause();
-      if (dut.riscv_exu.flush || dut.riscv_ifu.restart) return FE_RESTART;
+      if (dut.frontend_flush || dut.riscv_ifu.restart) return FE_RESTART;
       if (dut.ifu_vld) return FE_DECODE;
       if (dut.riscv_ifu.take_line && dut.riscv_ifu.rsp_ack) return FE_LINE_INSTALL;
       if (dut.riscv_ifu.feed_accept) return FE_WORD_FEED;
@@ -359,7 +359,8 @@ module riscv_tests_tb
             else if (dut.riscv_exu.lsu_supported) prof[D_LSU]++;
             else prof[D_MD]++;
          end else if (!dut.riscv_exu.idu_vld) prof[S_FRONTEND]++;
-         else if (dut.riscv_exu.int_pending || dut.riscv_exu.hw_ras.valid || dut.riscv_exu.irq_block)
+         else if (dut.riscv_exu.int_pending || dut.riscv_exu.irq_block
+            || (dut.riscv_exu.rob_empty && dut.riscv_exu.hw_ras.valid))
             prof[S_HW_IRQ]++;
          else if (dut.riscv_exu.rob_full) prof[S_ROB_FULL]++;
          else if (dut.riscv_exu.control_pending) prof[S_CONTROL]++;
@@ -403,7 +404,7 @@ module riscv_tests_tb
             if (dut.riscv_exu.rob_empty) empty_rob[cause]++;
          end
          // Redirect context lasts until the IFU delivers the first new instruction.
-         if (dut.riscv_exu.flush) frontend_context = FE_FLUSH;
+         if (dut.frontend_flush) frontend_context = FE_FLUSH;
          else if (dut.riscv_ifu.predict_redirect)
             frontend_context = dut.riscv_ifu.replay_line ? FE_REPLAY : FE_REDIRECT;
          else if (dut.ifu_vld && dut.ifu_ready) frontend_context = FE_STREAM;
@@ -433,7 +434,7 @@ module riscv_tests_tb
             "dispatch mul/div", "stall: frontend empty", "stall: interrupt/hw error",
             "stall: ROB full", "stall: control op in issue/read/execute",
             "stall: control/LSU effect until retire", "stall: free list", "stall: ALU queue full",
-            "stall: ordered slot occupied", "stall: system op waits for empty ROB", "stall: other",
+            "stall: shared issue queue full", "stall: system op waits for empty ROB", "stall: other",
             "ordered wait: lane busy", "ordered wait: older memory/control in flight",
             "ordered wait: unit busy", "ordered wait: memory queue full", "ordered wait: operands",
             "memory work pending cycles", "mul/div busy cycles", "ALU result cycles",
